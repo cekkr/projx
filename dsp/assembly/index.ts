@@ -11,3 +11,18 @@ export {
   fftSpectrumPtr,
 } from './fft';
 export { meterAnalyze, meterBlockPtr, meterMaxFrames, meterPeak, meterSumSquares } from './meter';
+export {
+  xcorrCompute,
+  xcorrFirstPeak,
+  xcorrInit,
+  xcorrInputPtr,
+  xcorrMax,
+  xcorrMaxLog2,
+  xcorrMean,
+  xcorrMinLog2,
+  xcorrOutputPtr,
+  xcorrPeakValue,
+  xcorrReferenceEnergy,
+  xcorrSetReference,
+  xcorrSize,
+} from './xcorr';

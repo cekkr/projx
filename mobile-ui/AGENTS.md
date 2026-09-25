@@ -25,7 +25,7 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 - **Relative URLs only.** The page is served from different origins and path prefixes on each platform.
 - **Mobile first:** a 375 px width must work without horizontal scrolling. Colors are CSS custom properties with a `prefers-color-scheme: dark` override. The native shells handle safe-area insets.
 - **Pure modules are testable.** Keep logic that can run without a DOM (`bridge.js`, `format.js`, `party.js`, `preview-party.js`) free of `document` access, so it runs under `node --test`.
-- **Simulated data only in the browser.** `preview-party.js` is used only when `bridge.platform === 'browser'`, and the screen labels it "Browser preview". Never use it as a fallback inside the apps.
+- **Simulated data only in the browser.** `preview-party.js` is used only when `bridge.platform === 'browser'`, and the screen labels it "Browser preview". Never use it as a fallback inside the apps. The [simulator](../simulator/AGENTS.md) is different: it injects an `AppXNative` bridge, so the UI runs its real app path against simulated native answers.
 - **No persistence.** Preferences (auto-join) and left parties live in memory for the current launch only, following the root privacy rule. Use no `localStorage`.
 - **Stable controls while polling.** Screens that poll redraw only when the displayed content changes, and reuse long-lived buttons (such as Leave), so a tap is never lost to a redraw.
 
@@ -33,7 +33,9 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 
 ### [`package.json`](package.json)
 
-Development-only manifest for npm workspace `appx-mobile-ui` (`"type": "module"`, Node ≥ 24, no dependencies). It is not shipped. `npm run check` is the same as `npm test`.
+Development-only manifest for npm workspace `appx-mobile-ui` `0.1.0` (`"type": "module"`, Node ≥ 24, no dependencies). It is not shipped. `npm run check` is the same as `npm test`.
+
+- `exports`: `./party` (the discovery logic, reused by the simulator's auto players) and `./www/*` (so the [simulator](../simulator/AGENTS.md) can serve `www/` with a simulated bridge).
 
 - `npm test`: `node --test "test/**/*.test.js"`.
 - `npm run serve`: static server on `127.0.0.1:8080` for browser previews. It is the same server as the root [`.claude/launch.json`](../.claude/launch.json) `mobile-ui` entry.
@@ -139,6 +141,7 @@ Run from the repository root. Requires Node ≥ 24.
 ```sh
 npm test -w appx-mobile-ui        # verified 2026-09-25
 npm run serve -w appx-mobile-ui   # then open http://127.0.0.1:8080 (browser preview: simulated parties, no native bridge)
+npm start -w appx-simulator       # then open http://127.0.0.1:8790/phone/?device=p1 (a simulated native bridge on a simulated hill)
 ```
 
 To see the UI with real native data, build and run either app. For debugging:

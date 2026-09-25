@@ -5,7 +5,7 @@
 - §2–§4: the timing math is implemented and unit-tested in both native cores.
 - §6: the helper protocol is implemented in [`node/`](../node). The DJ app uses it as host (session create and peer list); the phone apps do not speak it yet.
 - §5: the direct device-to-device transport is **Planned**.
-- §7: automatic calibration (microphone and location) is **Planned**.
+- §7: automatic calibration (microphone and location) is **Planned**. A prototype runs in the [simulator](../simulator/AGENTS.md), with the detection kernel in [`dsp/`](../dsp).
 - §8: nearby discovery and reach is **Planned**. The phone UI already displays it, using simulated data in desktop-browser previews only.
 
 This document is the cross-platform contract between the iOS app ([`ios/`](../ios)), the Android app ([`android/`](../android)), the DJ desktop app ([`dj-app/`](../dj-app)), and the Node.js helper ([`node/`](../node)). A DJ device and speaker devices from different platforms must interoperate, so every implementation MUST produce the same results for the same inputs. Change this document first, then every implementation and its tests, in the same change. The separate web-UI↔native contract is [`BRIDGE.md`](BRIDGE.md).
@@ -107,7 +107,7 @@ The helper keeps no persistent state. Sessions live in memory and disappear when
 
 ## 7. Automatic calibration — Planned
 
-Status: **Planned** (design intent). Nothing below is implemented except the FFT kernel in [`dsp/`](../dsp) that it will build on.
+Status: **Planned** (design intent). In product code, only the `dsp` kernels exist: the FFT, and the band-limited cross-correlation that detects probes. The [simulator](../simulator/AGENTS.md) runs a prototype of everything below on a simulated hill, and its findings are recorded under "Ranging design" below.
 
 Speaker placement and the per-speaker delay and gain MUST be detected automatically. Manual entry is a fallback for failures and a debugging aid, never the normal flow.
 
@@ -118,6 +118,14 @@ Speaker placement and the per-speaker delay and gain MUST be detected automatica
   4. `arrival − emission` gives the acoustic delay from the PA to that phone. Converted with `c(T)` (§3), it gives the distance.
   5. The same method with each phone emitting a short probe measures that device's actual output latency (§4). Bluetooth latency varies too much to trust nominal values.
   - Accuracy target: < 1 ms (≈ 34 cm).
+- **Ranging design (from the simulator; still Planned):**
+  - **Two-way ranging** between devices whose microphone sits at their loudspeaker (phones). Each device emits the probe in its own slot, and every device timestamps every arrival on its own clock. Then `d = c/2 · ((t_A←B − t_A←A) − (t_B←B − t_B←A)) + (self_A + self_B)/2`, where `self` is the loudspeaker-to-microphone distance. Clock offsets and output latency cancel.
+  - **One-way ranging from the PA.** The DJ app holds the reference clock, and its microphone is not at the PA, so PA pairs use `c · (arrival on the reference clock − estimated emission)`. The receiver's §2 clock-sync residual enters the result.
+  - **Output latency** comes from each device hearing its own probe: `arrival − command − self/c`.
+  - **Detection:** a band-limited matched filter on the correlation envelope. An arrival must exceed 5 × the envelope's mean noise floor, and the first arrival is the earliest peak at or above 0.3 × the strongest peak. GCC-PHAT suits reverberant rooms, but outdoors it discards the time-bandwidth gain and fails.
+  - **Location gate:** a range that disagrees with the coarse location distance by more than 4σ (at least 15 m) is a false detection.
+  - **Masking:** every device knows the program audio, so it subtracts it before detection, like acoustic echo cancellation.
+  - **Range:** air absorbs about 0.38 dB/m at 19 kHz, so a phone's near-ultrasonic probe reaches about 50 m. See the open decision in §8.
 - **Location (coarse, secondary):** OS location and proximity signals (GPS, Wi-Fi/BLE ranging, UWB where available) group devices, detect when a phone has moved enough to need recalibration, and seed the acoustic search window. GPS alone (≈ 5 m, i.e. ≈ 15 ms) is too coarse to set delays.
 - **Temperature:** from the DJ app's configuration or a weather lookup by location, default 20 °C. It enters only through `c(T)`.
 - **Continuous refinement (later):** re-estimate from the program material itself (cross-correlating the known transmitted audio against the microphone signal) so drift and movement are corrected without new probe sounds.
@@ -134,4 +142,5 @@ Phones are **players** (speakers) by default. They find DJ sets around them and 
 - **Joining:** a phone joins through helper protocol `session.join` (§6) with the set's session code. Discovery by location needs new helper messages, which are not designed yet. A party code typed by the user is the fallback when location is off.
 - **When a phone plays:** joining starts clock sync (§2) and automatic calibration (§7). A phone plays only once both are done, scheduled as in §4.
 - **Where the math runs:** the reach test and distances are computed natively, with shared test vectors like the rest of this document. The phone web UI only displays `reachable` and `distanceMeters`.
+- **Open decision: reach versus probe range.** A 100 m reach exceeds the ~50 m range of a phone's near-ultrasonic probe (§7). Phones can then join but not calibrate. Choose between a shorter `R`, louder or longer probes, a lower (audible but masked) probe band, and relaying calibration through intermediate phones.
 - **Open decision: privacy of the reach test.** The test needs member positions, but precise coordinates MUST NOT leave a device. Candidates: members publish only coarse cells (for example geohash cells) and reach is tested at cell granularity; proximity comes from BLE or acoustic signals instead of GPS; or a combination. Decide before implementing.

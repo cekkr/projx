@@ -16,6 +16,13 @@ export interface Session {
   readonly members: Map<string, PeerSummary>;
 }
 
+/** Plain copy of a session, detached from the registry's live state. */
+export interface SessionSnapshot {
+  code: string;
+  hostPeerId: string;
+  members: PeerSummary[];
+}
+
 export type RegistryResult =
   | { ok: true; session: Session }
   | { ok: false; code: ErrorCode; message: string };
@@ -55,6 +62,15 @@ export class SessionRegistry {
 
   get sessionCount(): number {
     return this.#sessions.size;
+  }
+
+  /** Snapshot of every session and its members (host first), for in-process observers. */
+  list(): SessionSnapshot[] {
+    return [...this.#sessions.values()].map((session) => ({
+      code: session.code,
+      hostPeerId: session.hostPeerId,
+      members: [...session.members.values()].map((member) => ({ ...member })),
+    }));
   }
 
   sessionOf(peerId: string): Session | undefined {

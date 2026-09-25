@@ -73,3 +73,19 @@ test('randomSessionCode produces valid codes', () => {
     assert.ok(isSessionCode(randomSessionCode()));
   }
 });
+
+test('list returns detached snapshots with the host first', () => {
+  const registry = new SessionRegistry(limits, sequence('AAAAAA', 'BBBBBB'));
+  registry.create('h1', 'DJ');
+  registry.join('AAAAAA', 's1', 'Hill');
+  registry.create('h2', '');
+  const snapshot = registry.list();
+  assert.deepEqual(snapshot, [
+    { code: 'AAAAAA', hostPeerId: 'h1', members: [{ peerId: 'h1', role: 'host', name: 'DJ' }, { peerId: 's1', role: 'speaker', name: 'Hill' }] },
+    { code: 'BBBBBB', hostPeerId: 'h2', members: [{ peerId: 'h2', role: 'host', name: '' }] },
+  ]);
+  snapshot[0]?.members.pop();
+  assert.equal(registry.list()[0]?.members.length, 2);
+  registry.leave('h1');
+  assert.deepEqual(registry.list().map((session) => session.code), ['BBBBBB']);
+});

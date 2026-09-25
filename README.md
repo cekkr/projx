@@ -9,6 +9,7 @@ AppX turns a DJ's computer and the guests' phones into one distributed sound sys
 - [`mobile-ui/`](mobile-ui) — shared HTML/CSS/JS interface shown by both phone apps
 - [`ios/`](ios) — iOS speaker app (Swift, WKWebView) and the `AppXCore` Swift package
 - [`android/`](android) — Android speaker app (Kotlin, WebView) and the `:core` module
+- [`simulator/`](simulator) — development tool: a simulated hill venue with speakers, echoes and noise, phones running the real mobile UI, and an embedded helper for testing the DJ app
 - [`docs/`](docs) — synchronization protocol, calibration and web↔native bridge contracts
 
 Status: early scaffold; music transmission, phone playback and automatic calibration are not implemented yet. Contributors and AI agents: start with [`AGENTS.md`](AGENTS.md).

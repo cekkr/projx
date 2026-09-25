@@ -2,18 +2,25 @@
 
 Scope: everything under `dsp/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 4.5 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
+`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 6.5 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
 
 The same module runs in:
 
-- Node, for tests.
+- Node, for tests and in the [simulator](../simulator/AGENTS.md), which detects calibration probes with it.
 - The Electron DJ app, in its AudioWorklet (verified end to end).
 - The mobile WebViews (**Planned**).
 - Natively on mobile through an embedded WebAssembly runtime (**Planned**, needs user approval).
 
 This is the project's "write generic code, compile it for speed" layer.
 
-**Status:** `fftSpectrumDb` (radix-2 FFT, Hann window, dBFS magnitude) and the block level meter are implemented and tested. The calibration cross-correlation (GCC-PHAT), the transport codec, dynamics processing, and ML are **Planned** (see [Planned kernels](#planned-kernels)).
+**Status:**
+
+- **Implemented and tested:**
+  - `fftSpectrumDb` (radix-2 FFT, Hann window, dBFS magnitude).
+  - The block level meter.
+  - Band-limited cross-correlation for calibration probes (`xcorr*`: GCC-PHAT or matched filter, analytic envelope, first-peak search).
+- The cross-correlation kernel's first user is the simulator; no product code calls it yet.
+- **Planned** (see [Planned kernels](#planned-kernels)): the transport codec, dynamics processing, and ML.
 
 ## Compute tiering (project rule)
 
@@ -62,7 +69,7 @@ Editor typing for AssemblyScript sources (extends `assemblyscript/std/assembly.j
 
 ### [`assembly/index.ts`](assembly/index.ts)
 
-The export surface: `linearToDb`, the `fft*` functions, and the `meter*` functions.
+The export surface: `linearToDb`, the `fft*` functions, the `meter*` functions, and the `xcorr*` functions.
 
 ### [`assembly/fft.ts`](assembly/fft.ts)
 
@@ -80,6 +87,37 @@ In-place iterative radix-2 FFT.
 - **Common mistakes:**
   - Using a symmetric Hann window (`/(n−1)`); it breaks the 0 dBFS calibration.
   - Changing `MAX_LOG2` without resizing every `memory.data` literal.
+
+### [`assembly/xcorr.ts`](assembly/xcorr.ts)
+
+Band-limited circular cross-correlation of a recording block against a probe, for acoustic calibration ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
+
+- **Static memory:**
+  - Buffers: `input`, `refRe`/`refIm` (probe spectrum), `re`/`im`, `output`, `bitReversed`, and `cosTable`/`sinTable`, each sized for `MAX_LOG2 = 13` (8192 points; minimum 256).
+  - About 256 KB of extra static memory per instance (7 × 32 KB + 2 × 16 KB), including every DJ-app analyzer instance.
+- **Key symbols:**
+  - `xcorrInit(log2)`: builds the tables and clears the reference.
+  - `xcorrSetReference(length, low, high)`:
+    - Transforms `input[0..length)`, zero-padded, as the probe.
+    - Limits correlation to bins `low..high`, with 1 ≤ low ≤ high < n/2.
+    - Stores the band-limited probe energy (`xcorrReferenceEnergy`).
+    - Returns `false` for invalid arguments.
+  - `xcorrCompute(phat)` writes the **envelope** |z| of the analytic correlation, keeping positive frequencies only:
+    - With `phat`, each bin is whitened and a perfect match peaks at 1.
+    - Without it, the output is divided by the probe energy, so the peak reads the probe copy's gain.
+    - Lags `0..n − length` are free of wrap-around (overlap-save).
+  - `xcorrMax(from, to)`, `xcorrMean(from, to)` (the noise floor, for CFAR thresholds), and `xcorrFirstPeak(from, to, threshold)`. The last returns the earliest local maximum at or above `threshold`, with parabolic sub-sample refinement, and `xcorrPeakValue`.
+  - `xcorrInputPtr`, `xcorrOutputPtr`, `xcorrSize`, and `xcorrMin/MaxLog2`.
+- **Tests:** [`test/xcorr.test.ts`](test/xcorr.test.ts):
+  - Parity with an O(n²) analytic-correlation reference, in both modes.
+  - A fractional-delay near-ultrasonic chirp in noise: within 1 sample, with its gain within 5 %.
+  - The direct path found ahead of a louder echo.
+  - Matched-filter detection 4 dB under band noise.
+  - Validation of sizes and bands.
+- **Common mistakes:**
+  - Thresholding the raw correlation instead of the envelope: a narrow-band probe's carrier makes an early cycle look like the arrival.
+  - Using PHAT at low SNR. Whitening discards the time-bandwidth gain, so outdoors use the matched filter with a threshold on `xcorrMean`.
+  - With PHAT, using a first-arrival threshold above about 0.2 × the strongest peak: whitening compresses a weaker direct path.
 
 ### [`assembly/meter.ts`](assembly/meter.ts)
 
@@ -100,12 +138,15 @@ Wrapper class `Dsp`.
   - `computeSpectrum()`.
   - `analyzeLevel(samples, into?)`: chunked through the 4096-frame block.
   - `linearToDb`, `minFftSize`, and `maxFftSize`.
+  - `configureXcorr(size)`: returns `{ input, output }` views, and throws `RangeError` for unsupported sizes.
+  - `setXcorrReference(length, lowBin, highBin)`: returns the probe energy, and throws `RangeError` for an invalid band.
+  - `computeXcorr(phat)`, `xcorrMax`, `xcorrMean`, `xcorrFirstPeak` (`CorrelationPeak | null`), and `minXcorrSize`/`maxXcorrSize`.
   - `DspExports` types the raw module.
 - **Common mistakes:** Holding a `spectrum` view across a later `configureFft` with a different size. The view's length is then wrong.
 
-### [`test/dsp.test.ts`](test/dsp.test.ts)
+### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts)
 
-`node:test` suite that loads `build/appx-dsp.wasm` from disk.
+`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, and cross-correlation.
 
 ### [`tsconfig.json`](tsconfig.json)
 
@@ -126,7 +167,7 @@ Inspect the generated code in `build/appx-dsp.wat` when optimizing.
 
 Each item below needs a reference implementation and parity tests when added.
 
-- **GCC-PHAT cross-correlation** (automatic acoustic calibration, [`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)): FFT of the probe and the recording, a phase-transform weighting, an inverse FFT, and the peak index with sub-sample interpolation. It needs an inverse FFT and a real-input FFT.
+- **Real-input FFT** for `xcorr`: it transforms real signals with a complex FFT today. Add it only if profiling shows a need.
 - **Probe signal generation:** exponential sine sweep or MLS, deterministic across platforms.
 - **Dynamics:** a limiter/compressor for the DJ master bus. This is audio dynamics, not data compression.
 - **Transport codec:** use platform Opus (tier 4) rather than a hand-written kernel.

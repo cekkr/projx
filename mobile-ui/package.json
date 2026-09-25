@@ -1,8 +1,13 @@
 {
   "name": "appx-mobile-ui",
+  "version": "0.1.0",
   "private": true,
   "description": "Shared HTML/CSS/JS user interface shown by the iOS and Android apps in a WebView.",
   "type": "module",
+  "exports": {
+    "./party": "./www/js/party.js",
+    "./www/*": "./www/*"
+  },
   "engines": {
     "node": ">=24"
   },

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'">
+  <meta name="color-scheme" content="dark">
+  <title>AppX Simulator</title>
+  <link rel="stylesheet" href="/web/dashboard.css">
+  <script type="module" src="/web/dashboard.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>AppX venue simulator</h1>
+    <div class="helper">
+      <span class="muted">DJ app → Network → Remote helper</span>
+      <code id="helper-url">…</code>
+      <button type="button" id="copy-helper" class="secondary">Copy</button>
+    </div>
+    <span id="status" class="status" role="status"></span>
+    <button type="button" id="calibrate">Calibrate now</button>
+  </header>
+  <main class="layout">
+    <section class="map-column">
+      <div class="toolbar">
+        <label>Map <select id="overlay">
+          <option value="terrain">Terrain only</option>
+          <option value="spread" selected>Sync spread</option>
+          <option value="echo">Echo risk</option>
+          <option value="level">Sound level</option>
+        </select></label>
+        <label>Playback <select id="playback">
+          <option value="estimated">Estimated calibration</option>
+          <option value="ideal">Ideal (true) alignment</option>
+          <option value="none">No acoustic alignment</option>
+        </select></label>
+        <label class="check"><input type="checkbox" id="arrows" checked> Sound direction</label>
+        <label class="check"><input type="checkbox" id="reach" checked> Party reach</label>
+      </div>
+      <div class="map-frame"><canvas id="map" aria-label="Map of the venue"></canvas></div>
+      <p id="legend" class="legend"></p>
+      <p class="muted hint">Drag any device to move it. Click a phone to open its screen.</p>
+      <div id="summary" class="summary"></div>
+      <div class="table-frame"><table id="results"></table></div>
+      <h2>Ranging between devices</h2>
+      <p class="muted">Two-way ranging needs all four probe detections; one-way uses the §2 clock estimate and inherits its error.</p>
+      <div id="pairs" class="pairs"></div>
+    </section>
+    <aside class="side">
+      <section class="panel">
+        <div id="device-info"></div>
+        <div id="phone-slot"></div>
+      </section>
+      <section class="panel">
+        <h2>Air and probes</h2>
+        <form id="settings" class="settings"></form>
+      </section>
+      <section class="panel">
+        <h2>Parties</h2>
+        <ul id="parties" class="parties"></ul>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

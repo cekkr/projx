@@ -114,6 +114,8 @@ describe('sessions over WebSocket', () => {
         { peerId: speaker.peerId, role: 'speaker', name: 'Kitchen' },
       ]);
     }
+    const snapshot = server.sessions().find((entry) => entry.code === code);
+    assert.deepEqual(snapshot?.members.map((member) => member.role), ['host', 'speaker']);
     host.close();
     speaker.close();
   });

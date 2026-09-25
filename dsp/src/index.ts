@@ -17,6 +17,25 @@ export interface DspExports {
   meterMaxFrames(): number;
   meterPeak(): number;
   meterSumSquares(): number;
+  xcorrCompute(phat: number): void;
+  xcorrFirstPeak(from: number, to: number, threshold: number): number;
+  xcorrInit(log2: number): number;
+  xcorrInputPtr(): number;
+  xcorrMax(from: number, to: number): number;
+  xcorrMaxLog2(): number;
+  xcorrMean(from: number, to: number): number;
+  xcorrMinLog2(): number;
+  xcorrOutputPtr(): number;
+  xcorrPeakValue(): number;
+  xcorrReferenceEnergy(): number;
+  xcorrSetReference(length: number, low: number, high: number): number;
+  xcorrSize(): number;
+}
+
+/** A correlation peak: fractional lag in samples and the output value there. */
+export interface CorrelationPeak {
+  lag: number;
+  value: number;
 }
 
 export interface BlockLevel {
@@ -111,6 +130,68 @@ export class Dsp {
       into.sumSquares += this.#exports.meterSumSquares();
     }
     return into;
+  }
+
+  get maxXcorrSize(): number {
+    return 1 << this.#exports.xcorrMaxLog2();
+  }
+
+  get minXcorrSize(): number {
+    return 1 << this.#exports.xcorrMinLog2();
+  }
+
+  /**
+   * Configures band-limited cross-correlation for `size` points (a power of two within min..max).
+   * Returns the `input` view (write the probe, then each recording block) and the `output` view
+   * (correlation by lag). Views alias WebAssembly memory; do not keep them across a new call.
+   */
+  configureXcorr(size: number): { input: Float32Array; output: Float32Array } {
+    const log2 = Math.log2(size);
+    if (!Number.isInteger(log2) || !this.#exports.xcorrInit(log2)) {
+      throw new RangeError(`cross-correlation size must be a power of two between ${this.minXcorrSize} and ${this.maxXcorrSize}`);
+    }
+    const buffer = this.#exports.memory.buffer;
+    return {
+      input: new Float32Array(buffer, this.#exports.xcorrInputPtr(), size),
+      output: new Float32Array(buffer, this.#exports.xcorrOutputPtr(), size),
+    };
+  }
+
+  /**
+   * Takes input[0..length) as the probe and limits correlation to FFT bins lowBin..highBin
+   * (inclusive). Zero-pads the rest of `input`. Returns the band-limited probe energy.
+   */
+  setXcorrReference(length: number, lowBin: number, highBin: number): number {
+    if (!this.#exports.xcorrSetReference(length, lowBin, highBin)) {
+      throw new RangeError('invalid probe length or band for the configured cross-correlation size');
+    }
+    return this.#exports.xcorrReferenceEnergy();
+  }
+
+  /**
+   * Correlates `input` with the probe and writes the correlation envelope (analytic magnitude) to
+   * `output`. `phat: true` gives GCC-PHAT: a perfect match peaks at 1; use it to detect arrivals.
+   * `phat: false` gives the matched filter normalized by the probe energy: the peak reads the probe
+   * copy's gain; use it for levels.
+   */
+  computeXcorr(phat: boolean): void {
+    this.#exports.xcorrCompute(phat ? 1 : 0);
+  }
+
+  /** Largest output value over lags from..to − 1. */
+  xcorrMax(from: number, to: number): number {
+    return this.#exports.xcorrMax(from, to);
+  }
+
+  /** Mean output value over lags from..to − 1 (the envelope's noise floor, for adaptive thresholds). */
+  xcorrMean(from: number, to: number): number {
+    return this.#exports.xcorrMean(from, to);
+  }
+
+  /** Earliest local maximum ≥ threshold over lags from..to − 1, with sub-sample lag; null if none. */
+  xcorrFirstPeak(from: number, to: number, threshold: number): CorrelationPeak | null {
+    const lag = this.#exports.xcorrFirstPeak(from, to, threshold);
+    return lag < 0 ? null : { lag, value: this.#exports.xcorrPeakValue() };
   }
 
   /** Linear amplitude to dBFS with the kernel's −120 dB floor. */

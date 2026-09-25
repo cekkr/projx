@@ -20,6 +20,7 @@ It speaks helper protocol v0 ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-p
 
 - Implemented and tested end to end with WebSocket clients.
 - The DJ desktop app ([`dj-app/`](../dj-app)) uses it in two ways: it **embeds** it in LAN mode (via `createHelperServer`), and it connects to it as host in both modes.
+- The [simulator](../simulator/AGENTS.md) embeds it too. The DJ app connects to it in remote mode, and simulated phones join as speakers.
 - The phone apps do not talk to it yet.
 - Not hardened for public exposure: there is no authentication, rate limiting, or TLS (see [Known gaps](#known-gaps)).
 
@@ -43,7 +44,7 @@ The helper is **not** a music source, a user-account system, or a timing authori
   - Add validation for any new message type in the parser, with tests.
 - **Clock:** only `helperNowNanos` (monotonic `process.hrtime`). Never use `Date.now()` for protocol timestamps. `Date` is used only for `/health` uptime.
 - **Dependencies:** the only runtime dependency is `ws`. Adding one requires user approval. This package is an npm workspace; the lockfile is the root [`package-lock.json`](../package-lock.json). Install with `npm ci` at the repository root.
-- **Embeddable:** [`dj-app`](../dj-app/AGENTS.md) imports `appx-node-helper/app`, `/config`, and `/protocol` and bundles them into Electron's main process. Keep those modules free of process-level side effects (no `process.env` reads, signal handlers, or `console` output outside `server.ts`), and keep the `exports` map in [`package.json`](package.json) current.
+- **Embeddable:** [`dj-app`](../dj-app/AGENTS.md) and [`simulator`](../simulator/AGENTS.md) import `appx-node-helper/app`, `/config`, and `/protocol` and bundles them into Electron's main process. Keep those modules free of process-level side effects (no `process.env` reads, signal handlers, or `console` output outside `server.ts`), and keep the `exports` map in [`package.json`](package.json) current.
 - **Protocol changes:** update [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) §6 first, bump `PROTOCOL_VERSION` for breaking changes, and extend [`test/server.test.ts`](test/server.test.ts).
 
 ## Configuration
@@ -91,7 +92,9 @@ Process entry.
 
 ### [`src/app.ts`](src/app.ts)
 
-`createHelperServer(config, now = helperNowNanos)` returns `{ httpServer, listen(), close() }`.
+`createHelperServer(config, now = helperNowNanos)` returns `{ httpServer, listen(), close(), sessions() }`.
+
+- `sessions()` is an **in-process** snapshot (`SessionSnapshot[]`) for an embedding program; the simulator uses it to place the DJ app's party. It is deliberately never served over HTTP or the WebSocket.
 
 - **Key subparts:**
   - `SessionRegistry` instance.
@@ -125,6 +128,7 @@ Process entry.
   - `join` (the speaker role; enforces `maxPeersPerSession`).
   - `leave` (a host leaving removes everyone and returns `closed: true`).
   - `sessionOf` and `sessionCount`.
+  - `list()`: detached `SessionSnapshot` copies (`code`, `hostPeerId`, and `members` with the host first).
   - `randomSessionCode` (`crypto.randomInt` over `SESSION_CODE_ALPHABET`). `#uniqueCode` retries collisions up to 16 times, then reports `server_full`.
 - **Tests:** [`test/sessions.test.ts`](test/sessions.test.ts).
 
@@ -154,7 +158,7 @@ Wire types and validation.
 
 End-to-end suite. It starts a helper on port 0 with a deterministic clock and drives it with Node's built-in `WebSocket` client.
 
-- **Covers:** `/health`, 404, create/join/peers, unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, and binary fan-out.
+- **Covers:** `/health`, 404, create/join/peers (and the `sessions()` snapshot), unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, and binary fan-out.
 - **Helpers:** `connect()` returns a peer whose `next(type)` waits for the next message of that type, skipping others, with a 2 s timeout.
 
 ## Commands

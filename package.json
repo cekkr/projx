@@ -1,12 +1,13 @@
 {
   "name": "appx",
   "private": true,
-  "description": "AppX JavaScript workspaces: helper server, DSP kernels, DJ desktop app and shared mobile UI.",
+  "description": "AppX JavaScript workspaces: helper server, DSP kernels, DJ desktop app, shared mobile UI and the venue simulator.",
   "workspaces": [
     "node",
     "dsp",
     "dj-app",
-    "mobile-ui"
+    "mobile-ui",
+    "simulator"
   ],
   "engines": {
     "node": ">=24"

@@ -8,7 +8,7 @@ import packageJson from '../package.json' with { type: 'json' };
 import { helperNowNanos } from './clock.ts';
 import type { HelperConfig } from './config.ts';
 import { PROTOCOL_VERSION } from './protocol.ts';
-import { SessionRegistry } from './sessions.ts';
+import { SessionRegistry, type SessionSnapshot } from './sessions.ts';
 import { attachSignaling } from './signaling.ts';
 
 export const WEBSOCKET_PATH = '/ws';
@@ -19,6 +19,11 @@ export interface HelperServer {
   listen(): Promise<AddressInfo>;
   /** Disconnects every peer and stops listening. */
   close(): Promise<void>;
+  /**
+   * In-process snapshot of the live sessions, for an embedding program such as the simulator.
+   * Deliberately not served over HTTP: the helper never lists sessions to peers.
+   */
+  sessions(): SessionSnapshot[];
 }
 
 export function createHelperServer(config: HelperConfig, now: () => number = helperNowNanos): HelperServer {
@@ -60,6 +65,7 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
 
   return {
     httpServer,
+    sessions: () => registry.list(),
     listen() {
       return new Promise((resolve, reject) => {
         httpServer.once('error', reject);
