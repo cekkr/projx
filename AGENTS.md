@@ -86,7 +86,7 @@ No roadmap, ADR (architecture decision record), product specification, contribut
 ### Automatic calibration, not manual setup
 
 - Users MUST NOT be asked to enter distances, delays, or volumes. Placement and per-speaker delay come from **microphone-based acoustic time of flight** (precise), assisted by **location and proximity signals** (coarse); see [`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned).
-- Manual inputs exist only as diagnostics or failure fallbacks: today's speaker and DJ preview screens, and the `acoustics.preview` / `alignment.compute` bridge methods.
+- Manual inputs exist only as diagnostics or failure fallbacks: the `acoustics.preview` / `alignment.compute` bridge methods, which no phone screen uses. Phones find and join parties by location and reach ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)); a typed party code is the only manual fallback.
 
 ### Any device joins any party
 
@@ -170,7 +170,7 @@ Implemented paths:
 Target party flow (**Planned** beyond the steps marked done):
 
 1. The DJ app creates the party (done).
-2. Phones discover the party (session code, QR code, or LAN discovery) and join through the helper.
+2. Phones discover parties nearby by location and join the nearest one in reach automatically, since reach grows with each joined speaker ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)). A session code, QR code, or LAN discovery is the fallback. Joining goes through the helper. The phone UI for this exists; the native and helper parts do not.
 3. Clock probes produce a `ClockEstimate`.
 4. Automatic calibration: the DJ app emits probes, and each phone's microphone measures time of flight with GCC-PHAT from `dsp`. The result feeds `SpeakerAlignment`.
 5. The DJ app encodes the audio (Opus via WebCodecs) with reference-clock timestamps; the helper fans it out (done in the helper).
@@ -210,10 +210,11 @@ Normative synchronization model:
 - §5 connection modes, with the DJ app as host and the embedded LAN helper.
 - §6 helper protocol v0.
 - §7 automatic calibration (**Planned**).
+- §8 nearby discovery and reach: phones are players by default and auto-join the nearest party in reach (**Planned**).
 
 ### [`docs/BRIDGE.md`](docs/BRIDGE.md)
 
-Phone web UI ↔ native bridge v1: origins, envelopes, error codes, and methods. The current methods are **diagnostics only**.
+Phone web UI ↔ native bridge v1: origins, envelopes, error codes, and methods. The v1 methods are `app.info` plus **diagnostics only**. §4 lists the **Planned** discovery methods (`party.nearby`, `party.join`, `party.leave`) that the player screen already calls.
 
 ### [`dj-app/AGENTS.md`](dj-app/AGENTS.md)
 
@@ -262,6 +263,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Behavior:**
   - Start/stop a party in one of two modes: an embedded LAN helper on a chosen port, or a remote helper URL.
   - Show the state, session code, speaker join URLs, and the live speaker list.
+  - A one-column, always-dark "booth" layout for a busy DJ: a sticky status bar with one big start/stop button (a second click confirms the stop), then Music in and Speakers. Network setup and the spectrum are folded away ([`dj-app/AGENTS.md`](dj-app/AGENTS.md)).
 - **Owners:** [`party.ts`](dj-app/src/main/party.ts), [`party-panel.ts`](dj-app/src/renderer/ui/party-panel.ts).
 - **Tests:** [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts) and the smoke test.
 - **Gaps:** No QR code for joining, and no speaker health (RTT, clock quality) yet.
@@ -279,11 +281,15 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Tests:** [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts).
 - **Gaps:** GCC-PHAT, inverse and real-input FFT, dynamics, and SIMD.
 
-### Phone role picker and diagnostic previews — Experimental/scaffold
+### Phone player and settings — Scaffold
 
-- **Owners:** [`mobile-ui/www/js/views/`](mobile-ui/www/js/views).
-- **Behavior:** Manual distance and temperature previews through the bridge. These are diagnostics only; the automatic-calibration principle applies.
-- **Open question:** whether phones keep a "Be the DJ" role now that the DJ app is the host.
+- **Owners:** [`mobile-ui/www/js/views/`](mobile-ui/www/js/views), [`party.js`](mobile-ui/www/js/party.js).
+- **Behavior:**
+  - Every phone is a player (speaker) by default. The home screen lists nearby parties with their reach, auto-joins the nearest one in reach, and offers a party-code fallback.
+  - Settings holds auto-join and the phone DJ mode, marked "Coming later".
+  - There are no manual distance or temperature screens.
+- **Tests:** [`mobile-ui/test/party.test.js`](mobile-ui/test/party.test.js).
+- **Gaps:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the screen shows "Coming soon"; only a desktop-browser preview runs, on simulated data.
 
 ### Web↔native bridge — Implemented (v1)
 
@@ -302,7 +308,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 ### Pitfall: manual setup creeping back
 
 - **Symptom:** A new screen asks users for a distance, delay, or offset.
-- **Rule:** Placement comes from automatic calibration. Manual values are diagnostics or failure fallbacks, clearly labelled.
+- **Rule:** Placement comes from automatic calibration, and joining comes from nearby discovery. Manual values are diagnostics or failure fallbacks, clearly labelled, and never shown on the phone's main flow.
 - **Status:** Regression risk.
 
 ### Pitfall: logic creeping into UI code
@@ -341,7 +347,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Helper:** HTTP `GET /health` in [`node/src/app.ts`](node/src/app.ts); WebSocket messages in [`node/src/signaling.ts`](node/src/signaling.ts) and [`protocol.ts`](node/src/protocol.ts). Package exports `./app`, `./config`, and `./protocol`.
 - **iOS entry:** [`ios/AppX/AppXApp.swift`](ios/AppX/AppXApp.swift).
 - **Android launcher:** [`MainActivity.kt`](android/app/src/main/java/com/appx/app/MainActivity.kt).
-- **Phone screens (`#/`, `#/host`, `#/speaker`):** [`mobile-ui/www/js/main.js`](mobile-ui/www/js/main.js).
+- **Phone screens (`#/` player, `#/settings`):** [`mobile-ui/www/js/main.js`](mobile-ui/www/js/main.js).
 - **Bridge methods:** the `BridgeRouter.handle` switch in [`BridgeRouter.swift`](ios/Packages/AppXCore/Sources/AppXCore/BridgeRouter.swift) and [`BridgeRouter.kt`](android/core/src/main/kotlin/com/appx/core/BridgeRouter.kt).
 
 ## Build, Run, Test, Debug, and Release
@@ -372,6 +378,7 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 Verification record (2026-09-25):
 
 - **JavaScript workspaces:** root `npm run check` passes (helper, dsp, dj-app, mobile-ui).
+- **UIs in a browser preview:** the mobile player flow (locate, auto-join, sync states, leave, settings) at 375 px, and the DJ booth layout at 1280 and 900 px with a stubbed `appxDj` (test tone meters, spectrum, two-click stop).
 - **DJ app smoke test (Electron 44.4.5, macOS arm64):** passes. Tone analysis matches −6.02 / −9.03 dBFS, the LAN party goes live, and `crossOriginIsolated` is true.
 - **iOS:** `swift test` passes. The app sources typecheck with `swiftc`. `xcodebuild` needs `sudo xcodebuild -runFirstLaunch`.
 - **Android:** the Gradle build and tests pass.
@@ -384,7 +391,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Contract | Tests |
 | --- | --- |
 | Clock sync, acoustics, alignment, scheduling, bridge routing | Swift [`AppXCoreTests/`](ios/Packages/AppXCore/Tests/AppXCoreTests) ⇄ Kotlin [`core/src/test/`](android/core/src/test/kotlin/com/appx/core) (mirrored names) |
-| Phone bridge client, formatting | [`mobile-ui/test/`](mobile-ui/test) |
+| Phone bridge client, player discovery logic, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter | [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts) |
 | DJ party service, app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
@@ -432,8 +439,8 @@ Known test gaps:
 
 ### Experimental / Scaffold
 
-- Phone app shells with diagnostic previews.
-- The DJ app UI (no menu, no packaging).
+- Phone app shells. The player screen runs in a desktop browser on simulated parties; inside the apps it waits for the discovery bridge methods.
+- The DJ app booth UI (no menu, no packaging).
 
 ### Known Gaps
 
@@ -441,9 +448,10 @@ Known test gaps:
 - No automatic calibration yet ([`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned)); it needs the GCC-PHAT kernel, a probe signal, and phone microphone capture.
 - **Open decisions:**
   1. Clock authority in helper sessions. The helper clock was proposed; in LAN mode it is the DJ app's own process.
-  2. Whether phones keep a DJ role.
+  2. How to test reach without sharing precise coordinates: coarse cells, BLE or acoustic proximity, or a combination ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)).
   3. Which ML model(s), and for what purpose.
   4. "Audio compression": the transport codec (Opus) vs. dynamics processing. Both are planned; confirm priorities.
+- **Decided:** phones keep a DJ mode for later, hidden in Settings. Players are the default, and the DJ desktop app is the host today.
 - The DJ app has no packaging, signing, or update pipeline, and has not been tested on Windows or Linux. Multichannel capture per device may be limited by Chromium.
 - `xcodebuild` needs `sudo xcodebuild -runFirstLaunch` on this machine. The phone apps have never run on a simulator, emulator, or device.
 - AGP is pinned at 9.0.0 (9.4.1 exists).
@@ -455,9 +463,10 @@ Known test gaps:
 1. Transmission: DJ app Opus encoding (WebCodecs) with reference-clock timestamps → helper fan-out → native decode and scheduled playback on phones.
 2. Clock authority decision and implementation, including a TypeScript clock-sync implementation for the DJ app with shared vectors.
 3. Automatic calibration: the GCC-PHAT kernel in `dsp`, probe emission from the DJ app, microphone capture on phones, and location-assisted grouping.
-4. Phone helper client and party join (session code, QR code, LAN discovery).
-5. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
-6. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
+4. Phone helper client and party join: the discovery bridge methods, location-based discovery with the reach rule and auto-join ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)), and session code, QR code, and LAN discovery fallbacks.
+5. Phone DJ mode (hosting from a phone), reached from Settings.
+6. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
+7. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
 
 ## Task Start and Handoff Checklist
 

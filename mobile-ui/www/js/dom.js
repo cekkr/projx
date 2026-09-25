@@ -22,7 +22,7 @@ export function h(tag, props = {}, ...children) {
   return element;
 }
 
-/** Link back to the role picker. */
+/** Link back to the player screen. */
 export function backLink() {
-  return h('a', { class: 'back', href: '#/' }, '‹ Roles');
+  return h('a', { class: 'back', href: '#/' }, '‹ Back');
 }

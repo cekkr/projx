@@ -51,7 +51,7 @@ Numbers are JSON numbers. Nanosecond values fit exactly in a double for the magn
 
 ### Diagnostics only
 
-`acoustics.preview` and `alignment.compute` take manually entered distances. They exist to exercise the native math from the UI and MUST NOT become the user-facing setup flow; placement comes from automatic calibration ([`PROTOCOL.md` §7](PROTOCOL.md#7-automatic-calibration--planned)).
+`acoustics.preview` and `alignment.compute` take manually entered distances. They exist to exercise the native math and MUST NOT become the user-facing setup flow; placement comes from automatic calibration ([`PROTOCOL.md` §7](PROTOCOL.md#7-automatic-calibration--planned)). No phone screen calls them any more; they remain covered by the router tests.
 
 ### `acoustics.preview`
 
@@ -68,3 +68,27 @@ Numbers are JSON numbers. Nanosecond values fit exactly in a double for the magn
 - **Result:** `{ "speakers": [ { "id", "delayNanos", "gainDb", "linearGain" } ] }`, in input order. Computed by `SpeakerAlignment.compensate`.
 
 Parameter limits are `BridgeRouter` constants. Keep both platforms and this table identical.
+
+## 4. Planned: party discovery
+
+Status: **Planned**, not part of bridge version 1. The player screen ([`mobile-ui/www/js/views/player.js`](../mobile-ui/www/js/views/player.js)) already calls these methods. Today both apps answer `unknown_method`, and the screen shows "Coming soon". In a desktop browser, [`preview-party.js`](../mobile-ui/www/js/preview-party.js) simulates them. Implementing them bumps the bridge to version 2 and needs this section, both `BridgeRouter`s, both platform hosts, and their tests in one change. Behavior follows [`PROTOCOL.md` §8](PROTOCOL.md#8-nearby-discovery-and-reach--planned).
+
+A **set** is `{ "sessionCode": string, "name": string, "speakerCount": number, "distanceMeters": number | null, "reachable": boolean }`. It contains no coordinates: location stays on the device.
+
+### `party.nearby`
+
+- **Params:** none.
+- **Result:** `{ "location": "searching" | "ready" | "denied" | "unavailable", "sets": [set], "joined": null | set + { "sync": "joining" | "calibrating" | "in_sync" } }`.
+  - `sets` is ordered nearest first, and `reachable` follows the reach rule of `PROTOCOL.md` §8.
+  - Native requests location permission when discovery starts, not earlier.
+- **Polling:** the screen calls it every 2 s while visible. A later version may push updates instead.
+
+### `party.join`
+
+- **Params:** `sessionCode`: string, validated by native with the helper's session-code rule (`PROTOCOL.md` §6).
+- **Result:** `{}`. It switches parties if the phone is already in one. Helper errors (for example `session_not_found`) come back as bridge errors with the same code.
+
+### `party.leave`
+
+- **Params:** none.
+- **Result:** `{}`.

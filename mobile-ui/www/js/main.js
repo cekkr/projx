@@ -1,22 +1,26 @@
 import { createBridge } from './bridge.js';
-import { renderHost } from './views/host.js';
-import { renderRoles } from './views/roles.js';
-import { renderSpeaker } from './views/speaker.js';
+import { createPartySource } from './party.js';
+import { renderPlayer } from './views/player.js';
+import { renderSettings } from './views/settings.js';
 
 const routes = {
-  '': renderRoles,
-  host: renderHost,
-  speaker: renderSpeaker,
+  '': renderPlayer,
+  settings: renderSettings,
 };
 
 const bridge = createBridge();
+const party = createPartySource(bridge);
+// Kept in memory only (no persistence): auto-join preference and the parties left during this visit.
+const player = { autoJoin: true, declined: new Set() };
 const root = document.getElementById('app');
+let cleanup;
 
 function route() {
   const name = location.hash.replace(/^#\/?/, '');
-  const render = routes[name] ?? renderRoles;
+  const render = routes[name] ?? renderPlayer;
+  cleanup?.();
   root.replaceChildren();
-  render(root, { bridge });
+  cleanup = render(root, { bridge, party, player });
 }
 
 window.addEventListener('hashchange', route);

@@ -9,7 +9,12 @@ This is the **single user interface** of AppX. It is plain HTML, CSS, and JavaSc
 
 Native capabilities are reached only through the bridge defined in [`docs/BRIDGE.md`](../docs/BRIDGE.md).
 
-Phones are **speakers**; the party host is the DJ desktop app ([`dj-app/`](../dj-app)). The current `#/host` and `#/speaker` screens take manual distances and are **diagnostics only**. The user-facing setup flow must use automatic calibration ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)). Whether phones keep a DJ role is an open question in the root handbook.
+Phones are **players** (speakers) by default; the party host is the DJ desktop app ([`dj-app/`](../dj-app)).
+
+- **Player screen (`#/`):** finds DJ sets nearby and joins the nearest one in reach automatically, or lets the user pick one. A set's reach grows with its speakers ([`PROTOCOL.md` §8](../docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)). A party code is the fallback when location is off.
+- **Settings (`#/settings`):** auto-join, and the phone **DJ mode**, which is shown as "Coming later" and kept out of the main flow.
+- There are **no manual distance, delay, or temperature inputs**. Placement comes from location, the helper, and inaudible acoustic tests ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
+- **Status:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the player screen shows "Coming soon"; in a desktop browser it runs on simulated parties.
 
 ## Local Rules
 
@@ -19,7 +24,10 @@ Phones are **speakers**; the party host is the DJ desktop app ([`dj-app/`](../dj
 - **No `innerHTML` with dynamic data.** Build DOM with `h()` from [`dom.js`](www/js/dom.js), which inserts text as text nodes.
 - **Relative URLs only.** The page is served from different origins and path prefixes on each platform.
 - **Mobile first:** a 375 px width must work without horizontal scrolling. Colors are CSS custom properties with a `prefers-color-scheme: dark` override. The native shells handle safe-area insets.
-- **Pure modules are testable.** Keep logic that can run without a DOM (`bridge.js`, `format.js`) free of `document` access, so it runs under `node --test`.
+- **Pure modules are testable.** Keep logic that can run without a DOM (`bridge.js`, `format.js`, `party.js`, `preview-party.js`) free of `document` access, so it runs under `node --test`.
+- **Simulated data only in the browser.** `preview-party.js` is used only when `bridge.platform === 'browser'`, and the screen labels it "Browser preview". Never use it as a fallback inside the apps.
+- **No persistence.** Preferences (auto-join) and left parties live in memory for the current launch only, following the root privacy rule. Use no `localStorage`.
+- **Stable controls while polling.** Screens that poll redraw only when the displayed content changes, and reuse long-lived buttons (such as Leave), so a tap is never lost to a redraw.
 
 ## Linked File Reference
 
@@ -40,12 +48,18 @@ The single page. It holds the CSP meta tag, `color-scheme`, the stylesheet, the 
 
 All styles.
 
-- **Tokens:** `--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--accent-text`, `--border`, `--danger`, `--radius`, `--gap`, with a dark-mode override.
-- **Components:** `.card`, `.row`/`.value`, `.back`, `.muted`/`.error`, buttons (`.secondary`), tables, and `.speaker-row` (a grid of name, distance, remove).
+- **Tokens:** `--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--accent-text`, `--border`, `--danger`, `--live` (in sync, playing), `--warn` (connecting, calibrating), `--radius`, `--gap`, with a dark-mode override.
+- **Components:** `.card`, `.row`/`.value`, `.back`, `.muted`/`.error`, buttons (`.secondary`, 44 px minimum height), `.badge`.
+- **Player:** `.top` header with the `.icon-link` settings button, `.hero` (styled by `data-phase`) with the decorative `.radar` pulse (disabled by `prefers-reduced-motion`), `.sync` (`data-sync`), the `.sets` list of `.set` rows (`data-reachable`), and the `.code` fallback form.
+- **Settings:** `.switch-row`.
 
 ### [`www/js/main.js`](www/js/main.js)
 
-Entry module. It creates the bridge once (`createBridge()`) and runs a hash router. `routes` maps `''` → `renderRoles`, `host` → `renderHost`, and `speaker` → `renderSpeaker`; unknown hashes fall back to roles. Each view is called as `render(root, { bridge })` after the root is cleared. Register new screens here.
+Entry module. It creates the bridge and the party source once, holds the in-memory `player` state (`{ autoJoin: true, declined: Set }`), and runs a hash router.
+
+- `routes` maps `''` → `renderPlayer` and `settings` → `renderSettings`; unknown hashes fall back to the player.
+- Each view is called as `render(root, { bridge, party, player })` after the root is cleared. It may return a cleanup function, which runs before the next route renders (the player uses it to stop polling).
+- Register new screens here.
 
 ### [`www/js/bridge.js`](www/js/bridge.js)
 
@@ -66,34 +80,57 @@ Bridge client ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §1–§2).
 ### [`www/js/dom.js`](www/js/dom.js)
 
 - `h(tag, props, ...children)`: element builder. `on*` props become listeners, `class` sets `className`, `true`/`false` are boolean attributes, and children become text nodes or elements.
-- `backLink()`: the "‹ Roles" link.
+- `backLink()`: the "‹ Back" link to the player screen.
 
 ### [`www/js/format.js`](www/js/format.js)
 
 Display helpers only:
 
 - `formatNumber(value, digits, locale)`: cached `Intl.NumberFormat` with fixed fraction digits.
+- `formatDistance(meters, locale)`: whole metres below 1 km, then kilometres with one decimal.
 - `nanosToMillis`.
 - `describeError`: user-facing text, including the browser-preview message.
 - **Tests:** [`test/format.test.js`](test/format.test.js).
 
-### [`www/js/views/roles.js`](www/js/views/roles.js)
+### [`www/js/party.js`](www/js/party.js)
 
-`renderRoles`: the two role cards (links to `#/host` and `#/speaker`) and a footer filled from `app.info`, or from the error text.
+Discovery logic for the player screen, with no DOM access.
 
-### [`www/js/views/speaker.js`](www/js/views/speaker.js)
+- **Key symbols:**
+  - `createPartySource(bridge)`: returns `{ preview, nearby(), join(sessionCode), leave() }`. In the apps it calls `party.nearby`, `party.join`, and `party.leave` ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)); in a browser it returns the preview source.
+  - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot.
+  - `describePlayer(snapshot, { autoJoin, declined })`: returns `{ phase, autoJoinCode }`. The phase is `joined`, `location_off`, `locating`, `nearby`, `out_of_reach`, or `none`. `autoJoinCode` is the first set in reach that was not declined. It does no distance math: order and `reachable` come from native.
+  - `POLL_INTERVAL_MS = 2000`: UI refresh only.
+- **Tests:** [`test/party.test.js`](test/party.test.js).
 
-`renderSpeaker`: distance (0–100 m, step 0.5) and temperature (−10 to 40 °C) sliders. On every `input` event it calls `acoustics.preview` and shows the speed of sound and delay. `latestRequest` discards stale replies.
+### [`www/js/preview-party.js`](www/js/preview-party.js)
 
-### [`www/js/views/host.js`](www/js/views/host.js)
+`createPreviewParty({ now })`: simulated parties for desktop-browser previews. It locates for 1.5 s, lists three canned sets (two in reach, one too far), and moves a joined set from `joining` through `calibrating` to `in_sync`. All values are canned, not computed.
 
-`renderHost`: an editable speaker list (`MAX_SPEAKERS = 16` in the UI; the bridge allows 64), a temperature slider, and a results table from `alignment.compute` showing delay in ms and gain in dB. It uses `latestRequest` for stale replies.
+### [`www/js/views/player.js`](www/js/views/player.js)
 
-- **Common mistakes:** Sending distances that are not numbers, such as an empty input (which becomes `0`) or text. The native router rejects invalid values with `invalid_params`, and the view shows the message.
+`renderPlayer`: the home screen. It returns a cleanup function.
 
-### [`test/bridge.test.js`](test/bridge.test.js), [`test/format.test.js`](test/format.test.js)
+- **Parts:** a hero card showing the current phase (or "Joining…"), the nearby list with Join / Playing / Too far, and the "Have a party code?" form.
+- **Behavior:**
+  - Polls `party.nearby`, and auto-joins `autoJoinCode`.
+  - A failed join adds that set to `declined`, so it is not retried automatically.
+  - Leave declines every set on screen, so only a new party can auto-join.
+  - `unknown_method` switches the screen to "Coming soon" and stops polling.
+  - A `generation` counter drops stale replies.
+  - The hero and the list redraw only when their content changes.
 
-`node:test` suites. They drive `bridge.js` with fake `webkit` and `AppXNative` environments (success, failure, out-of-order replies, malformed replies, timeout), and check formatting and error text.
+### [`www/js/views/settings.js`](www/js/views/settings.js)
+
+`renderSettings`: the "Join automatically" switch (turning it on clears `declined`), the DJ mode entry marked "Coming later", the privacy note, and the `app.info` footer.
+
+### [`test/bridge.test.js`](test/bridge.test.js), [`test/format.test.js`](test/format.test.js), [`test/party.test.js`](test/party.test.js)
+
+`node:test` suites:
+
+- They drive `bridge.js` with fake `webkit` and `AppXNative` environments (success, failure, out-of-order replies, malformed replies, timeout).
+- They check formatting and error text.
+- They cover player phases, auto-join choice (nearest in reach, declined, off), snapshot normalization, source selection, and the preview flow.
 
 ## Commands
 
@@ -101,7 +138,7 @@ Run from the repository root. Requires Node ≥ 24.
 
 ```sh
 npm test -w appx-mobile-ui        # verified 2026-09-25
-npm run serve -w appx-mobile-ui   # then open http://127.0.0.1:8080 (browser-preview mode, no native bridge)
+npm run serve -w appx-mobile-ui   # then open http://127.0.0.1:8080 (browser preview: simulated parties, no native bridge)
 ```
 
 To see the UI with real native data, build and run either app. For debugging:
@@ -115,4 +152,10 @@ To see the UI with real native data, build and run either app. For debugging:
 
 - **Symptom:** A view works in tests with a fake bridge, but the app shows `Unknown method`.
 - **Rule:** Every bridge method needs `docs/BRIDGE.md`, both `BridgeRouter`s, and both router tests in the same change.
+- **Status:** Regression risk.
+
+### Manual setup creeping back
+
+- **Symptom:** A screen asks for a distance, delay, temperature, or volume.
+- **Rule:** Placement and timing come from location, the helper, and acoustic calibration. The phone UI shows results only. The diagnostic bridge methods have no screen.
 - **Status:** Regression risk.

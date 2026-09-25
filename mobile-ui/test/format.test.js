@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeError, formatNumber, nanosToMillis } from '../www/js/format.js';
+import { describeError, formatDistance, formatNumber, nanosToMillis } from '../www/js/format.js';
 
 test('formatNumber uses a fixed number of fraction digits', () => {
   assert.equal(formatNumber(343.2, 1, 'en-US'), '343.2');
   assert.equal(formatNumber(2, 2, 'en-US'), '2.00');
   assert.equal(formatNumber(1234.5, 1, 'de-DE'), '1.234,5');
+});
+
+test('formatDistance switches to kilometres at 1 km', () => {
+  assert.equal(formatDistance(40.4, 'en-US'), '40 m');
+  assert.equal(formatDistance(999.4, 'en-US'), '999 m');
+  assert.equal(formatDistance(1250, 'en-US'), '1.3 km');
+  assert.equal(formatDistance(1250, 'de-DE'), '1,3 km');
 });
 
 test('nanosToMillis converts nanoseconds', () => {

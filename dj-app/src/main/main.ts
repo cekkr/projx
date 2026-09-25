@@ -119,7 +119,7 @@ function createWindow(): void {
     minWidth: 900,
     minHeight: 600,
     show: false,
-    backgroundColor: '#0f0e14',
+    backgroundColor: '#050507',
     title: 'AppX DJ',
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),

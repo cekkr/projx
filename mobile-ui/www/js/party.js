@@ -1,0 +1,77 @@
+// Nearby-party discovery for the player screen. Contract: docs/BRIDGE.md "Planned: party discovery"
+// and docs/PROTOCOL.md §8. Native code owns location, reach and joining; this module only reads its
+// snapshots and decides what the screen shows. No DOM access, so it runs under `node --test`.
+
+import { createPreviewParty } from './preview-party.js';
+
+/** How often the player screen asks for a fresh snapshot. UI refresh only, never audio timing. */
+export const POLL_INTERVAL_MS = 2_000;
+
+/**
+ * Returns `{ preview, nearby(), join(sessionCode), leave() }`. Inside the apps it calls the native
+ * bridge; in a desktop browser it returns simulated data so the screens can be previewed.
+ */
+export function createPartySource(bridge, { preview = createPreviewParty } = {}) {
+  if (bridge.platform === 'browser') {
+    return { preview: true, ...preview() };
+  }
+  return {
+    preview: false,
+    nearby: async () => normalizeSnapshot(await bridge.call('party.nearby')),
+    join: (sessionCode) => bridge.call('party.join', { sessionCode }),
+    leave: () => bridge.call('party.leave'),
+  };
+}
+
+const LOCATION_STATES = new Set(['searching', 'ready', 'denied', 'unavailable']);
+const SYNC_STATES = new Set(['joining', 'calibrating', 'in_sync']);
+
+/** Keeps only well-formed fields so a partial or newer native reply cannot break the screen. */
+export function normalizeSnapshot(value) {
+  const location = LOCATION_STATES.has(value?.location) ? value.location : 'unavailable';
+  const sets = Array.isArray(value?.sets) ? value.sets.map(normalizeSet).filter(Boolean) : [];
+  const joined = normalizeSet(value?.joined);
+  return {
+    location,
+    sets,
+    joined: joined && { ...joined, sync: SYNC_STATES.has(value.joined.sync) ? value.joined.sync : 'joining' },
+  };
+}
+
+function normalizeSet(value) {
+  if (value === null || typeof value !== 'object' || typeof value.sessionCode !== 'string') {
+    return null;
+  }
+  return {
+    sessionCode: value.sessionCode,
+    name: typeof value.name === 'string' && value.name.trim() ? value.name.trim() : 'Unnamed party',
+    speakerCount: Number.isFinite(value.speakerCount) ? value.speakerCount : 0,
+    distanceMeters: Number.isFinite(value.distanceMeters) ? value.distanceMeters : null,
+    reachable: value.reachable === true,
+  };
+}
+
+/**
+ * What the player screen shows for a snapshot:
+ * - `phase`: `joined`, `location_off`, `locating`, `nearby` (at least one party in reach),
+ *   `out_of_reach` (parties found, none in reach), or `none`.
+ * - `autoJoinCode`: the party to join automatically, or null. Native lists sets nearest first, so this
+ *   is the nearest one in reach that the user has not left during this visit.
+ */
+export function describePlayer(snapshot, { autoJoin = true, declined = new Set() } = {}) {
+  const { location, sets, joined } = snapshot;
+  let phase;
+  if (joined) {
+    phase = 'joined';
+  } else if (location === 'denied' || location === 'unavailable') {
+    phase = 'location_off';
+  } else if (sets.some((set) => set.reachable)) {
+    phase = 'nearby';
+  } else if (sets.length > 0) {
+    phase = 'out_of_reach';
+  } else {
+    phase = location === 'searching' ? 'locating' : 'none';
+  }
+  const target = !joined && autoJoin ? sets.find((set) => set.reachable && !declined.has(set.sessionCode)) : undefined;
+  return { phase, autoJoinCode: target?.sessionCode ?? null };
+}

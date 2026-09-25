@@ -21,6 +21,11 @@ export function nanosToMillis(nanos) {
   return nanos / 1_000_000;
 }
 
+/** Distance for display: whole metres below 1 km, then kilometres with one decimal. */
+export function formatDistance(meters, locale = undefined) {
+  return meters < 1000 ? `${formatNumber(Math.round(meters), 0, locale)} m` : `${formatNumber(meters / 1000, 1, locale)} km`;
+}
+
 /** Human-readable text for a BridgeError or any other thrown value. */
 export function describeError(error) {
   if (error?.code === 'bridge_unavailable') {

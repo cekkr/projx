@@ -9,6 +9,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
 - **Implemented and verified:**
   - Party start/stop in two modes: embedded LAN helper, or a remote helper.
   - Live session code, join URLs, and the speaker list.
+  - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `appx-dsp` WebAssembly kernels in an AudioWorklet.
   - A headless smoke test.
 - **Not implemented:**
@@ -43,6 +44,13 @@ Data flow:
 - **Cross-origin isolation:** the protocol sends COOP/COEP, and the smoke test asserts `crossOriginIsolated`. Keep it, because lock-free `SharedArrayBuffer` rings between the worklet and workers depend on it.
 - **Audio thread:** processing uses `appx-dsp` kernels, preallocated buffers, and reused result objects. Heavy or asynchronous work (ML, encoding, GPU) runs in dedicated workers, never in `process()`. Tiering follows [`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule).
 - **No DSP math in UI code:** panels only draw values delivered by the engine.
+- **Booth UI (the DJ is busy, in the dark):**
+  - One column, top to bottom. The sticky status bar (state, party code, speaker count, one large start/stop button) is always visible. It is followed by **Music in** and **Speakers**.
+  - Setup and analysis (Network, Spectrum) stay in folded `<details>` sections. New controls go there unless the DJ needs them mid-set.
+  - Always dark (`color-scheme: dark`, no light override). High contrast without pure white. Colour is reserved for state: green live, amber busy, red error and clipping.
+  - Large targets (the main button is at least 64 px tall, input rows at least 52 px). Keyboard focus is visible.
+  - Destructive actions need confirmation. Stopping a live party takes a second click within 4 s, and speaker-list pushes do not cancel that confirmation.
+  - The layout must work at the window's `minWidth` (900 px) without horizontal scrolling.
 - **Shared contracts:**
   - Party messages come from `appx-node-helper/protocol` ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-protocol-v0--implemented-in-node)).
   - Timing and alignment follow [`PROTOCOL.md`](../docs/PROTOCOL.md) §2–§4 and will need a TypeScript implementation here, with parity tests against the Swift and Kotlin test vectors (**Planned**).
@@ -128,11 +136,11 @@ Builds the `DjApi` object from `ipcRenderer.invoke`/`send`/`on` and exposes it a
 
 ### [`src/renderer/index.html`](src/renderer/index.html), [`src/renderer/styles.css`](src/renderer/styles.css)
 
-The shell page, with module entry `main.js`, and the styles (dark by default, with a light-scheme override). The CSP comes from the protocol headers, not a meta tag.
+The shell page, with module entry `main.js`, and the booth styles: always dark, with the tokens `--bg`, `--surface`, `--raised`, `--text`, `--muted`, `--border`, `--accent`, `--live`, `--busy`, and `--danger`. The CSP comes from the protocol headers, not a meta tag. `main.ts`'s window `backgroundColor` matches `--bg`.
 
 ### [`src/renderer/main.ts`](src/renderer/main.ts)
 
-Reads `app.info`, lays out the header and the two panels, and runs `runSmokeTest` when `info.smokeTest` is set. It declares `window.appxDj: DjApi`.
+Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, then the Music in and Speakers sections, then the folded Network and Spectrum sections and a version footer. It runs `runSmokeTest` when `info.smokeTest` is set, and declares `window.appxDj: DjApi`.
 
 ### [`src/renderer/audio/engine.ts`](src/renderer/audio/engine.ts)
 
@@ -166,11 +174,20 @@ Registers the `appx-analyzer` processor.
 
 ### [`src/renderer/ui/party-panel.ts`](src/renderer/ui/party-panel.ts)
 
-Mode selection (LAN port or remote URL), start/stop, a state badge, the session code, join URLs, and the speaker list. It subscribes to `party.onStatus`.
+`renderParty(api)` returns the pieces of the layout, all fed by one `party.onStatus` subscription:
+
+- `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
+- `speakers`: speaker chips, or a hint.
+- `network` and `networkSummary`: the mode radios (LAN port or remote URL), locked while live, and the join URLs.
 
 ### [`src/renderer/ui/inputs-panel.ts`](src/renderer/ui/inputs-panel.ts)
 
-Device checkboxes (refreshed on `devicechange`), a "test tone" button, per-channel meters (RMS bar, peak line, −60…0 dB), a source selector for the spectrum, and the `requestAnimationFrame` paint loop.
+`renderMusic(engine)` returns `{ music, spectrum }`:
+
+- `music`: one toggle row per input device (refreshed on `devicechange`), plus a 440 Hz test-tone row. Each active row shows horizontal per-channel meters: an RMS fill and a peak line over −60…0 dB. A peak at or above −1 dBFS turns the meter red for 1.5 s.
+- `spectrum`: a source `<select>` and the canvas. It is drawn only while its `<details>` is open.
+- Unplugging an active device stops its capture.
+- The `requestAnimationFrame` paint loop drives both.
 
 ### [`src/renderer/ui/spectrum.ts`](src/renderer/ui/spectrum.ts)
 
@@ -205,6 +222,8 @@ npm start -w appx-dj-app                # run the app
 ```
 
 Electron 44 no longer downloads its binary during `npm install`. Debugging: the renderer has DevTools (View → Toggle Developer Tools once a menu exists, or `--remote-debugging-port=9222`).
+
+To look at the renderer layout without Electron, serve a copy of `dist/renderer/` from a scratch directory, with a page that defines a stub `window.appxDj` before importing `main.js`. The test tone runs through the real worklet and WebAssembly. Keep such harnesses out of the repository.
 
 ## Known gaps and platform notes
 
