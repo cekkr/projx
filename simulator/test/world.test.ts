@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../src/world/atmosphere.ts';
-import { directivityDb, propagate } from '../src/world/propagation.ts';
+import { toneAt } from '../src/world/field.ts';
+import { directivityDb, propagate, responseDb } from '../src/world/propagation.ts';
 import { hillScene, type Scene } from '../src/world/scene.ts';
-import { obstruction, onGround, type TerrainSpec } from '../src/world/terrain.ts';
+import { aroundPaths, barrierAttenuationDb, convexHull, crossing, wallLossDb, type Structure } from '../src/world/structures.ts';
+import { groundReflection, obstruction, onGround, type TerrainSpec } from '../src/world/terrain.ts';
 
 const flat: TerrainSpec = { bounds: { minX: -200, maxX: 200, minY: -200, maxY: 200 }, base: 0, slopeX: 0, slopeY: 0, hills: [] };
 
 function flatScene(): Scene {
-  return { ...hillScene(), terrain: flat, reflectors: [] };
+  return { ...hillScene(), terrain: flat, reflectors: [], structures: [] };
 }
+
+/** A 20 × 10 m, 6 m high building centred on the origin. */
+const house: Structure = {
+  id: 'house', name: 'House', kind: 'building', height: 6, surfaceDensityKgM2: 250, reflectionDb: -3,
+  footprint: [{ x: -10, y: -5 }, { x: 10, y: -5 }, { x: 10, y: 5 }, { x: -10, y: 5 }],
+};
+const phoneAt = (x: number, y: number) => ({ kind: 'phone' as const, facingDeg: 0, x, y, above: 1.5 });
 
 describe('atmosphere', () => {
   test('speed of sound follows docs/PROTOCOL.md §3', () => {
@@ -57,5 +66,99 @@ describe('terrain and propagation', () => {
     assert.equal(directivityDb({ kind: 'pa', facingDeg: 0 }, from, { x: 0, y: 50, z: 1 }), 0);
     assert.equal(directivityDb({ kind: 'pa', facingDeg: 0 }, from, { x: 0, y: -50, z: 1 }), -25);
     assert.equal(directivityDb({ kind: 'phone', facingDeg: 0 }, from, { x: 0, y: -50, z: 1 }), 0);
+  });
+});
+
+describe('structures', () => {
+  test('a building in the way is crossed twice, a wall once, and passing beside or above is clear', () => {
+    const a = onGround(flat, 0, -30, 1.5);
+    const b = onGround(flat, 0, 30, 1.5);
+    assert.equal(crossing(flat, house, a, b)?.walls, 2);
+    assert.equal(crossing(flat, house, onGround(flat, 20, -30, 1.5), onGround(flat, 20, 30, 1.5)), null);
+    assert.equal(crossing(flat, house, onGround(flat, 0, -30, 12), onGround(flat, 0, 30, 12)), null);
+    const wall: Structure = { ...house, id: 'wall', kind: 'wall', height: 3, footprint: [{ x: -10, y: 0 }, { x: 10, y: 0 }] };
+    assert.equal(crossing(flat, wall, a, b)?.walls, 1);
+  });
+
+  test('mass law: heavier walls and higher frequencies lose more, capped', () => {
+    assert.ok(Math.abs(wallLossDb(100, 1000) - 53) < 1e-9);
+    assert.ok(wallLossDb(100, 100) < wallLossDb(100, 1000));
+    assert.equal(wallLossDb(1, 20), 0);
+    assert.equal(wallLossDb(1000, 20_000), 60);
+  });
+
+  test('ISO 9613-2 barrier attenuation grows with path difference and frequency, capped at 20 / 25 dB', () => {
+    assert.ok(Math.abs(barrierAttenuationDb(0, 0.34, 0) - 10 * Math.log10(3)) < 1e-9);
+    assert.ok(barrierAttenuationDb(1, 0.034, 0) > barrierAttenuationDb(1, 3.4, 0));
+    assert.equal(barrierAttenuationDb(100, 0.017, 0), 20);
+    assert.equal(barrierAttenuationDb(100, 0.017, 10), 25);
+  });
+
+  test('around the corners: the shortest detours past the footprint on each side', () => {
+    const a = onGround(flat, -30, 0, 1.5);
+    const b = onGround(flat, 30, 0, 1.5);
+    const paths = aroundPaths(house, a, b, 0.34);
+    assert.equal(paths.length, 2);
+    // Via (−10, ±5) and (10, ±5): 2 · √(20² + 5²) + 20.
+    for (const path of paths) assert.ok(Math.abs(path.lengthM - (2 * Math.hypot(20, 5) + 20)) < 1e-9, String(path.lengthM));
+    assert.deepEqual(convexHull([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0.5, y: 0.2 }, { x: 1, y: 1 }, { x: 0, y: 1 }]).length, 4);
+  });
+
+  test('behind a building: sound comes through the walls, over the roof and around; treble suffers most', () => {
+    const scene = flatScene();
+    scene.structures = [house];
+    const listener = onGround(scene.terrain, 0, 30, 1.5);
+    const paths = (frequency: number) => propagate(scene, phoneAt(0, -30), listener, frequency);
+    const low = paths(125);
+    const high = paths(8_000);
+    assert.deepEqual(low.map((path) => path.kind).sort(), ['around', 'around', 'over', 'transmitted']);
+    const through = (list: typeof low) => list.find((path) => path.kind === 'transmitted')!;
+    const over = (list: typeof low) => list.find((path) => path.kind === 'over')!;
+    // The straight path through the walls arrives first.
+    assert.ok(Math.abs(through(low).lengthM - 60) < 1e-9);
+    assert.ok(low.every((path) => path.delayS >= through(low).delayS));
+    // Over the 6 m roof: 1.5 m ears, edges above both walls.
+    assert.ok(Math.abs(over(low).lengthM - (2 * Math.hypot(25, 4.5) + 10)) < 1e-9);
+    // Two 250 kg/m² walls pass bass (−78 dB) but not treble (−120 dB); diffraction also favours bass.
+    assert.ok(through(low).gainDb - through(high).gainDb > 30);
+    assert.ok(over(low).gainDb - over(high).gainDb > 10);
+    // Without the house the treble keeps up with the bass; behind it the tone turns dull.
+    const playback = new Map([['p1', { delayS: 0, gainDb: 0, timingErrorS: 0 }]]);
+    scene.devices = [{ ...scene.devices.find((device) => device.id === 'p1')!, x: 0, y: -30, speaker: { lowCutHz: 20, highCutHz: 20_000, drive: 0 } }];
+    const behind = toneAt(scene, playback, listener);
+    scene.structures = [];
+    const open = toneAt(scene, playback, listener);
+    assert.ok(open - behind > 10, `open ${open} dB, behind ${behind} dB`);
+  });
+
+  test('facades reflect outwards only; a leg blocked by another structure loses the echo', () => {
+    const scene = flatScene();
+    scene.structures = [house];
+    const reflections = (x: number, y: number, rx: number, ry: number) => propagate(scene, phoneAt(x, y), onGround(scene.terrain, rx, ry, 1.5), 1000, { reflections: true })
+      .filter((path) => path.kind === 'reflection');
+    // South of the house: the south facade echoes.
+    const south = reflections(-15, -20, 15, -20);
+    assert.equal(south.length, 1);
+    assert.equal(south[0]!.via, 'house:0');
+    assert.ok(Math.abs(south[0]!.lengthM - Math.hypot(30, 30)) < 1e-9);
+    // A fence across the way from the source to that facade removes the echo.
+    scene.structures = [house, { ...house, id: 'fence', kind: 'wall', height: 3, footprint: [{ x: -12, y: -14 }, { x: -6, y: -14 }] }];
+    assert.equal(reflections(-15, -20, 15, -20).length, 0);
+  });
+});
+
+describe('ground and devices', () => {
+  test('grazing ground bounces come back nearly inverted, and the ground absorbs more steeply', () => {
+    const grazing = groundReflection(1000, (1 * Math.PI) / 180);
+    assert.ok(grazing.gainDb > -3 && Math.abs(Math.abs(grazing.phaseRad) - Math.PI) < 0.3, JSON.stringify(grazing));
+    assert.ok(groundReflection(1000, (30 * Math.PI) / 180).gainDb < grazing.gainDb);
+    // Soft grass reflects the high band less than hard-packed earth.
+    assert.ok(groundReflection(19_000, 0.2, 200).gainDb < groundReflection(19_000, 0.2, 20_000).gainDb);
+  });
+
+  test('loudspeaker response: −3 dB at each corner, flat between', () => {
+    assert.ok(Math.abs(responseDb(250, 250, 20_000) + 3.0103) < 0.01);
+    assert.ok(Math.abs(responseDb(2_000, 250, 20_000)) < 0.05);
+    assert.ok(responseDb(60, 250, 20_000) < -24);
   });
 });

@@ -1,0 +1,70 @@
+// End to end, docs/PROTOCOL.md §9 on the hill: phones join the booth party, a calibration round with
+// coded announces measures them, every device reports to the embedded helper's planner, each verifies
+// and acknowledges its plan, and the delays they accept line the speakers up where they were measured.
+
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { startSimulator, type Simulator } from '../src/server/app.ts';
+
+let simulator: Simulator;
+
+before(async () => {
+  simulator = await startSimulator({
+    port: 0,
+    helperPort: 0,
+    calibrationDebounceMs: 300,
+    plannerOptions: { debounceNanos: 0, minIntervalNanos: 0 },
+  });
+});
+
+after(() => simulator.close());
+
+async function eventually<T>(read: () => T, accept: (value: T) => boolean, timeoutMs = 30_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = read();
+    if (accept(value)) return value;
+    if (Date.now() > deadline) throw new Error(`condition not met: ${JSON.stringify(value).slice(0, 500)}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+test('the booth aligns through the helper planner: plans verified, acknowledged, and right at every microphone', async () => {
+  const simulation = simulator.simulation;
+  // Wait for the plans of a calibration that included every booth phone, and for their acks.
+  const view = await eventually(() => simulation.alignment(), (alignment) => {
+    const planner = alignment.planner;
+    const boothPhones = simulation.parties().find((party) => party.booth)?.phoneIds ?? [];
+    return Boolean(planner && planner.planVersion > 0 && boothPhones.length >= 5
+      && simulation.report?.deviceIds.length === boothPhones.length + 2
+      && planner.speakers.every((speaker) => speaker.state !== 'aligned' || speaker.ackedVersion === speaker.planVersion));
+  });
+
+  const planner = view.planner!;
+  assert.equal(planner.coherent, true);
+  const aligned = planner.speakers.filter((speaker) => speaker.state === 'aligned');
+  assert.ok(aligned.length >= 4, JSON.stringify(planner.speakers));
+  // Every aligned member accepted its plan; the others stay silent rather than echo.
+  const accepted = Object.entries(view.devices).filter(([, device]) => device.state === 'accepted').map(([id]) => id);
+  assert.equal(accepted.length, aligned.length);
+  assert.ok(accepted.includes('pa'));
+
+  // At every microphone, the speakers audible together now arrive together.
+  assert.ok(view.measuredPoints.length >= 3, JSON.stringify(view.measuredPoints));
+  for (const point of view.measuredPoints) {
+    assert.ok(point.plannedMs < 1, `${point.deviceId}: ${point.plannedMs} ms`);
+    assert.ok(point.unalignedMs > 50, `${point.deviceId}: ${point.unalignedMs} ms unaligned`);
+  }
+
+  // Phones play (and their screens say "in sync") only with an accepted plan.
+  const response = await fetch(`${simulator.url}api/state`);
+  const state = await response.json() as { phones: Record<string, { sync: string; sessionCode: string | null }> };
+  for (const [id, phone] of Object.entries(state.phones)) {
+    if (!phone.sessionCode) continue;
+    const expected = accepted.includes(id) ? 'in_sync' : 'calibrating';
+    await eventually(() => simulation.state().phones as Record<string, { sync: string }>, (phones) => phones[id]!.sync === expected);
+  }
+  const field = await fetch(`${simulator.url}api/field?mode=planned`);
+  assert.equal(field.status, 200);
+  assert.equal(((await field.json()) as { toneDb: number[] }).toneDb.length, 80 * 60);
+});

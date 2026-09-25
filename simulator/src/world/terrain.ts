@@ -31,6 +31,8 @@ export interface TerrainSpec {
   slopeX: number;
   slopeY: number;
   hills: Hill[];
+  /** Flow resistivity of the ground, kPa·s/m² (grass ≈ 200, packed earth ≈ 2000). Default 200. */
+  flowResistivityKPa?: number;
 }
 
 export function heightAt(terrain: TerrainSpec, x: number, y: number): number {
@@ -96,4 +98,33 @@ export function obstruction(terrain: TerrainSpec, a: Vec3, b: Vec3, wavelength: 
 export function groundImage(terrain: TerrainSpec, source: Vec3, receiver: Vec3): Vec3 {
   const ground = heightAt(terrain, (source.x + receiver.x) / 2, (source.y + receiver.y) / 2);
   return { x: source.x, y: source.y, z: 2 * ground - source.z };
+}
+
+/** Grass, when the terrain does not say. */
+export const DEFAULT_FLOW_RESISTIVITY_KPA = 200;
+
+/**
+ * Plane-wave reflection off porous ground at grazing angle `grazingRad`: magnitude in dB and phase in
+ * radians. The ground's impedance follows Delany and Bazley (1970); near grazing incidence the bounce
+ * comes back almost inverted, so it partly cancels the direct sound, more so at low frequencies.
+ */
+export function groundReflection(
+  frequencyHz: number,
+  grazingRad: number,
+  flowResistivityKPa = DEFAULT_FLOW_RESISTIVITY_KPA,
+): { gainDb: number; phaseRad: number } {
+  const x = (1.21 * frequencyHz) / (flowResistivityKPa * 1000);
+  // Normalized characteristic impedance Z = 1 + 0.0571·X^−0.754 − j·0.087·X^−0.732 (e^{jωt} convention).
+  const zr = 1 + 0.0571 * x ** -0.754;
+  const zi = -0.087 * x ** -0.732;
+  const sin = Math.max(Math.sin(grazingRad), 1e-6);
+  // R = (Z sinψ − 1) / (Z sinψ + 1)
+  const nr = zr * sin - 1;
+  const ni = zi * sin;
+  const dr = zr * sin + 1;
+  const di = zi * sin;
+  const denominator = dr * dr + di * di;
+  const rr = (nr * dr + ni * di) / denominator;
+  const ri = (ni * dr - nr * di) / denominator;
+  return { gainDb: 20 * Math.log10(Math.max(Math.hypot(rr, ri), 1e-6)), phaseRad: Math.atan2(ri, rr) };
 }

@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { Dsp } from 'appx-dsp';
 import { createHelperServer, WEBSOCKET_PATH } from 'appx-node-helper/app';
 import { DEFAULT_CONFIG } from 'appx-node-helper/config';
-import { Simulation } from '../party/simulation.ts';
+import type { PlannerOptions } from 'appx-node-helper/spatial';
+import { PLAYBACK_MODES, Simulation, type PlaybackMode } from '../party/simulation.ts';
 import type { Scene } from '../world/scene.ts';
 
 export interface SimulatorOptions {
@@ -21,6 +22,8 @@ export interface SimulatorOptions {
   helperPort?: number;
   scene?: Scene;
   calibrationDebounceMs?: number;
+  /** Tuning of the embedded helper's alignment planner (tests turn off its debounce). */
+  plannerOptions?: Partial<PlannerOptions>;
 }
 
 export interface Simulator {
@@ -53,7 +56,12 @@ class HttpError extends Error {
 
 export async function startSimulator(options: SimulatorOptions = {}): Promise<Simulator> {
   const host = options.host ?? '127.0.0.1';
-  const helper = createHelperServer({ ...DEFAULT_CONFIG, host, port: options.helperPort ?? 8788 });
+  const helper = createHelperServer({
+    ...DEFAULT_CONFIG,
+    host,
+    port: options.helperPort ?? 8788,
+    ...(options.plannerOptions ? { plannerOptions: options.plannerOptions } : {}),
+  });
   const helperAddress = await helper.listen();
   const helperUrl = `ws://${host}:${helperAddress.port}${WEBSOCKET_PATH}`;
   const wasm = await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm')));
@@ -100,8 +108,8 @@ async function handle(simulation: Simulation, request: IncomingMessage, response
     if (method === 'GET' && path === '/api/terrain') return sendJson(response, 200, simulation.terrainGrid());
     if (method === 'GET' && path === '/api/field') {
       const mode = url.searchParams.get('mode') ?? simulation.settings.playback;
-      if (mode !== 'estimated' && mode !== 'ideal' && mode !== 'none') throw new HttpError(400, 'unknown mode');
-      return sendJson(response, 200, simulation.field(mode));
+      if (!PLAYBACK_MODES.includes(mode as PlaybackMode)) throw new HttpError(400, 'unknown mode');
+      return sendJson(response, 200, simulation.field(mode as PlaybackMode));
     }
     if (method !== 'POST') throw new HttpError(405, 'method not allowed');
     const body = await readJson(request);

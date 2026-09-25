@@ -101,6 +101,10 @@ const OVERLAYS = {
     color: (f, k) => [...ramp([[50, BLUE], [80, GREEN], [100, YELLOW], [115, RED]], f.levelDb[k]), 140],
     legend: 'Sound level of the music. Blue 50 · green 80 · yellow 100 · red ≥ 115 dB SPL.',
   },
+  tone: {
+    color: (f, k) => [...ramp([[-30, BLUE], [-12, [148, 163, 184]], [0, GREEN], [12, YELLOW]], f.toneDb[k]), 150],
+    legend: 'Tone: treble (8 kHz) minus bass (100 Hz). Blue ≤ −30 dB dull (air, walls, diffraction) · green 0 faithful · yellow ≥ +12 thin (phones play no bass).',
+  },
   terrain: { color: null, legend: 'Terrain: contour lines every metre of altitude.' },
 };
 
@@ -151,6 +155,7 @@ const PARTY_COLORS = ['#a78bfa', '#60a5fa', '#f472b6', '#34d399'];
 function phoneColor(device) {
   const phone = state.phones[device.id];
   if (!phone?.sessionCode) return '#9794a6';
+  if (state.alignment.devices[device.id]?.state === 'rejected') return '#f87171';
   const party = state.parties.find((entry) => entry.sessionCode === phone.sessionCode);
   if (!party?.booth) return '#60a5fa';
   return phone.sync === 'in_sync' ? '#4ade80' : '#fbbf24';
@@ -211,6 +216,22 @@ function draw() {
   }
 
   context.font = `${11 * ratio}px -apple-system, sans-serif`;
+  for (const structure of state.scene.structures) {
+    const points = structure.footprint.map((point) => toCanvas(point.x, point.y));
+    context.beginPath();
+    points.forEach(([x, y], index) => (index ? context.lineTo(x, y) : context.moveTo(x, y)));
+    if (structure.kind === 'building') {
+      context.closePath();
+      context.fillStyle = 'rgba(148, 163, 184, 0.55)';
+      context.fill();
+    }
+    context.strokeStyle = '#cbd5e1';
+    context.lineWidth = (structure.kind === 'wall' ? 4 : 1.5) * ratio;
+    context.stroke();
+    const [lx, ly] = points[0];
+    context.fillStyle = '#e2e8f0';
+    context.fillText(`${structure.name} · ${structure.height} m`, lx + 4 * ratio, ly - 5 * ratio);
+  }
   for (const reflector of state.scene.reflectors) {
     const [x1, y1] = toCanvas(reflector.x1, reflector.y1);
     const [x2, y2] = toCanvas(reflector.x2, reflector.y2);
@@ -321,12 +342,22 @@ function renderSummary() {
   const ranged = report.pairs.filter((pair) => pair.estimatedM !== null && !pair.rejected);
   const errors = ranged.map((pair) => Math.abs(pair.errorM)).sort((a, b) => a - b);
   const two = ranged.filter((pair) => pair.method === 'two-way').length;
+  const planner = state.alignment.planner;
+  const aligned = Object.values(state.alignment.devices).filter((device) => device.state === 'accepted').length;
+  const points = state.alignment.measuredPoints;
+  const worst = points.length ? Math.max(...points.map((point) => point.plannedMs)) : null;
   const stats = [
-    [report.probe, 'Probe'],
-    [`${Math.round(report.detectionRate * 100)} %`, 'Probe detections'],
+    [report.mode === 'announce' ? `Announces, ${report.slots} slots` : `Probes, ${report.slots} slots`, report.probe],
+    [`${Math.round(report.detectionRate * 100)} %`, 'Detections'],
+    ...(report.announce ? [
+      [String(report.announce.misidentified), 'Wrong speaker named'],
+      [report.announce.selfCancellationDb === null ? '—' : `${report.announce.selfCancellationDb} dB`, 'Own announce cancelled'],
+    ] : []),
     [`${ranged.length}/${report.pairs.length}`, `Pairs ranged (${two} two-way)`],
     [errors.length ? `${(errors[errors.length >> 1] * 100).toFixed(0)} cm` : '—', 'Median range error'],
-    [`${report.listeningPointSpreadMs.toFixed(2)} ms`, 'Spread at the listening point'],
+    [planner ? `v${planner.planVersion}${planner.coherent ? ' ✓' : ''}` : '—', planner ? 'Helper plan (coherent ✓)' : 'Plan (DJ app plans)'],
+    [String(aligned), 'Devices playing a plan'],
+    [worst === null ? '—' : `${worst.toFixed(2)} ms`, 'Worst spread where aligned'],
     [`${report.temperatureC} / ${report.assumedTemperatureC} °C`, 'Air / assumed temperature'],
     [`${report.computeMs} ms`, 'Simulation time'],
   ];
@@ -336,15 +367,18 @@ function renderSummary() {
 function renderResults() {
   const report = state.report;
   if (!report) return $('results').replaceChildren();
-  const head = h('tr', {}, ...['Device', 'Party', 'Latency err', 'Level est / true', 'GPS → est pos err', 'Bearing err',
+  const head = h('tr', {}, ...['Device', 'Party', 'Plan (§9)', 'Latency err', 'Level est / true', 'GPS → est pos err', 'Bearing err',
     'To floor true / est', 'Delay err', 'Timing err', 'Arrival'].map((label) => h('th', {}, label)));
   const rows = report.devices.map((device) => {
     const phone = state.phones[device.id];
     const party = device.kind === 'phone' ? (phone?.sessionCode ? `${phone.sessionCode} · ${phone.sync.replace('_', ' ')}` : 'not joined') : device.kind;
     const align = device.alignment;
+    const plan = state.alignment.devices[device.id];
+    const planText = !plan ? '—' : plan.state === 'accepted' ? `+${plan.targetDelayMs.toFixed(2)} ms` : plan.state === 'rejected' ? `refused: ${plan.reason}` : (plan.plannerState ?? 'no plan');
     const row = h('tr', { 'data-selected': String(device.id === selected) },
       h('td', {}, device.name),
       h('td', {}, party),
+      h('td', { class: plan?.state === 'accepted' ? 'good' : plan?.state === 'rejected' ? 'bad' : '' }, planText),
       h('td', { class: grade(device.latency.errorMs, 0.2, 1) }, fmt(device.latency.errorMs, 2, ' ms')),
       h('td', { class: grade(device.level.errorDb, 2, 5) }, `${fmt(device.level.estimatedDb)} / ${device.level.trueDb} dB`),
       h('td', { class: device.position.estimatedErrorM < device.position.gpsErrorM ? 'good' : '' },
@@ -358,6 +392,21 @@ function renderResults() {
     return row;
   });
   $('results').replaceChildren(h('thead', {}, head), h('tbody', {}, rows));
+}
+
+function renderPoints() {
+  const points = state.alignment.measuredPoints;
+  const name = (id) => state.scene.devices.find((device) => device.id === id)?.name ?? id;
+  if (!points.length) {
+    return $('points').replaceChildren(h('tbody', {}, h('tr', {}, h('td', { class: 'muted' }, 'No microphone hears two planned speakers at comparable levels yet.'))));
+  }
+  const head = h('tr', {}, ...['Microphone', 'Speakers audible together', 'Planned', 'Unaligned'].map((label) => h('th', {}, label)));
+  const rows = points.map((point) => h('tr', {},
+    h('td', {}, name(point.deviceId)),
+    h('td', {}, point.speakers.map(name).join(', ')),
+    h('td', { class: grade(point.plannedMs, 1, 3) }, fmt(point.plannedMs, 2, ' ms')),
+    h('td', {}, fmt(point.unalignedMs, 1, ' ms'))));
+  $('points').replaceChildren(h('thead', {}, head), h('tbody', {}, rows));
 }
 
 function renderPairs() {
@@ -400,7 +449,14 @@ function renderDevicePanel() {
     ['Clock-sync residual', `${(device.syncErrorS * 1000).toFixed(2)} ms`],
   ];
   if (phone) items.push(['Party', phone.sessionCode ? `${phone.sessionCode} (${phone.sync.replace('_', ' ')})` : 'not joined'], ['Screen open', phone.ui ? 'yes' : 'no']);
-  if (result?.alignment?.calibrated) items.push(['Plays with', `+${result.alignment.delayMs.toFixed(2)} ms, ${result.alignment.gainDb.toFixed(1)} dB`]);
+  if (result?.alignment?.calibrated) items.push(['§3 estimate', `+${result.alignment.delayMs.toFixed(2)} ms, ${result.alignment.gainDb.toFixed(1)} dB`]);
+  const plan = state.alignment.devices[device.id];
+  if (plan) {
+    items.push(['§9 plan', plan.state === 'accepted' ? `v${plan.planVersion}: +${plan.targetDelayMs.toFixed(2)} ms (now ${plan.delayMs.toFixed(2)})` : plan.state === 'rejected' ? `refused v${plan.planVersion}: ${plan.reason}` : `none (${plan.plannerState ?? 'waiting'})`]);
+  }
+  const color = state.report?.announce?.colors[device.id];
+  if (color) items.push(['Announce', `slot ${color.slot + 1}, code ${color.code}, +${(color.offsetS * 1000).toFixed(0)} ms`]);
+  items.push(['Loudspeaker', `${device.speaker.lowCutHz} Hz – ${(device.speaker.highCutHz / 1000).toFixed(1)} kHz, drive ${device.speaker.drive}`]);
   const children = [
     h('h2', {}, device.name),
     h('dl', {}, items.flatMap(([term, value]) => [h('dt', {}, term), h('dd', {}, value)])),
@@ -449,7 +505,11 @@ function buildSettings() {
     return element;
   };
   $('settings').replaceChildren(
-    h('label', {}, 'Probe band', select('probe', scene.probes, scene.probe)),
+    h('label', {}, 'Calibration signal', select('calibrationMode', { announce: 'Coded announces (shared slots)', probe: 'One probe per slot' }, scene.calibrationMode)),
+    h('label', {}, 'Announce slots', number('announceSlots', scene.announceSlots, 1, 6)),
+    h('label', {}, 'Clock-sync residual × scene', number('clockSyncScale', scene.clockSyncScale, 0.05, 2, 0.05)),
+    h('label', {}, 'PA look-ahead s (0 = today\'s DJ app)', number('paLookaheadS', scene.paLookaheadS, 0, 2, 0.1)),
+    h('label', {}, 'Probe band (probe mode)', select('probe', scene.probes, scene.probe)),
     h('label', {}, 'Detector', select('detector', { matched: 'Matched filter (CFAR)', phat: 'GCC-PHAT' }, scene.detector)),
     h('label', {}, 'Air temperature °C', number('temperatureC', scene.air.temperatureC, -20, 45)),
     h('label', {}, 'Temperature devices assume °C', number('assumedTemperatureC', scene.assumedTemperatureC, -20, 45)),
@@ -474,6 +534,7 @@ function render() {
   if (!settingsBuilt) buildSettings();
   renderSummary();
   renderResults();
+  renderPoints();
   renderPairs();
   renderDevicePanel();
   renderParties();

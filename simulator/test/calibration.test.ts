@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
 import { Dsp } from 'appx-dsp';
-import { runCalibration } from '../src/calibration/run.ts';
+import { AcousticPlanner } from 'appx-node-helper/spatial';
+import { capabilitiesOf, OBSERVATION_BAND } from '../src/party/alignment.ts';
+import { runCalibration, type CalibrationReport } from '../src/calibration/run.ts';
 import { hillScene, PROBES, type Scene } from '../src/world/scene.ts';
 
 let dsp: Dsp;
@@ -13,10 +15,12 @@ before(async () => {
 });
 
 /** A quiet, flat field with the PA, the floor reference and three phones within 30 m. */
-function quietField(): Scene {
+function quietField(mode: Scene['calibrationMode'] = 'probe'): Scene {
   const scene = hillScene();
+  scene.calibrationMode = mode;
   scene.terrain = { ...scene.terrain, hills: [], slopeX: 0, slopeY: 0 };
   scene.reflectors = [];
+  scene.structures = [];
   scene.noise = [];
   scene.musicDuringCalibration = false;
   scene.probe = PROBES.audible!;
@@ -30,6 +34,7 @@ function quietField(): Scene {
 test('in a quiet field every probe is heard, and phone-to-phone ranging is centimetre-accurate', () => {
   const report = runCalibration(quietField(), dsp);
   assert.equal(report.detectionRate, 1);
+  assert.equal(report.slots, 5);
   for (const pair of report.pairs) {
     if (pair.a === 'pa' || pair.b === 'pa') {
       // One-way from the PA: the receiver's clock-sync residual (≤ 1.2 ms here) enters the range.
@@ -52,6 +57,93 @@ test('in a quiet field every probe is heard, and phone-to-phone ranging is centi
   assert.ok(report.listeningPointSpreadMs < 3, `spread ${report.listeningPointSpreadMs} ms`);
 });
 
+test('coded announces range every pair as well as one probe per slot, in 3 slots instead of 5', () => {
+  const report = runCalibration(quietField('announce'), dsp);
+  assert.equal(report.slots, 3);
+  assert.equal(report.announce?.misidentified, 0);
+  assert.ok(report.announce!.selfCancellationDb! > 18, `cancellation ${report.announce!.selfCancellationDb} dB`);
+  // The PA sounds alone: 32 dB louder than a phone, it would bury their codes.
+  const colors = report.announce!.colors;
+  assert.ok(Object.entries(colors).every(([id, color]) => id === 'pa' || color.slot !== colors.pa!.slot));
+  for (const pair of report.pairs) {
+    assert.ok(pair.estimatedM !== null, `${pair.a}–${pair.b} unranged`);
+    if (pair.a !== 'pa' && pair.b !== 'pa') {
+      assert.equal(pair.method, 'two-way', `${pair.a}–${pair.b}`);
+      assert.ok(Math.abs(pair.errorM!) < 0.08, `${pair.a}–${pair.b}: ${pair.errorM} m`);
+    }
+  }
+});
+
+test('§9 observations: propagation times from ranging, the floor reference never an emitter', () => {
+  const scene = quietField('announce');
+  const report = runCalibration(scene, dsp);
+  const c = 331.3 * Math.sqrt(1 + scene.estimator.temperatureC / 273.15);
+  for (const [receiver, observations] of Object.entries(report.observations)) {
+    for (const observation of observations) {
+      assert.notEqual(observation.emitterId, 'ref');
+      assert.ok(observation.relevance >= 0 && observation.relevance <= 1);
+      if (observation.method === 'self') {
+        assert.equal(observation.emitterId, receiver);
+        continue;
+      }
+      const pair = report.pairs.find((entry) => [entry.a, entry.b].sort().join() === [receiver, observation.emitterId].sort().join())!;
+      // The pair's range is reported to the millimetre (3 µs).
+      assert.ok(Math.abs(observation.propagationS - pair.estimatedM! / c) < 3e-6);
+      // Two-way times carry centimetres of error; one-way ones the clock-sync uncertainty.
+      assert.ok(observation.method === 'two-way' ? observation.sigmaS < 1e-4 : observation.sigmaS >= 2.5e-4, JSON.stringify(observation));
+    }
+  }
+});
+
+test('on the hill, announces name every speaker right and range more pairs than probes, in a quarter of the slots', () => {
+  const probeScene = hillScene();
+  probeScene.calibrationMode = 'probe';
+  const probe = runCalibration(probeScene, dsp);
+  const scene = hillScene();
+  scene.calibrationMode = 'announce';
+  const announce = runCalibration(scene, dsp);
+  const ranged = (report: CalibrationReport) => report.pairs.filter((pair) => pair.estimatedM !== null && !pair.rejected);
+  assert.equal(announce.announce?.misidentified, 0);
+  assert.equal(announce.slots, 3);
+  assert.equal(probe.slots, 12);
+  assert.ok(ranged(announce).length >= ranged(probe).length, `${ranged(announce).length} vs ${ranged(probe).length}`);
+  assert.ok(ranged(announce).every((pair) => Math.abs(pair.errorM!) < 1), JSON.stringify(ranged(announce)));
+});
+
+test('the planner aligns only what it can verify: poor clock sync leaves phones out, good sync aligns them with the PA', () => {
+  const planFor = (syncScale: number) => {
+    const scene = hillScene();
+    scene.calibrationMode = 'announce';
+    for (const device of scene.devices) {
+      device.syncErrorS *= syncScale;
+      device.clockUncertaintyS *= syncScale;
+    }
+    const report = runCalibration(scene, dsp);
+    const planner = new AcousticPlanner();
+    for (const device of scene.devices) planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
+    for (const device of scene.devices) {
+      planner.report(device.id, {
+        ...capabilitiesOf(device, scene.paLookaheadS),
+        observations: (report.observations[device.id] ?? []).map((observation) => ({
+          peerId: observation.emitterId,
+          band: OBSERVATION_BAND,
+          propagationNanos: Math.round(observation.propagationS * 1e9),
+          sigmaNanos: Math.round(observation.sigmaS * 1e9),
+          ageNanos: 0,
+          relevance: observation.relevance,
+        })),
+      }, 0);
+    }
+    return { plans: planner.solve(0), status: planner.status() };
+  };
+  // ±1.4 ms of sync residual: no one-way PA time can be checked to 1 ms, and phones hear only
+  // themselves loudly enough, so nobody is aligned.
+  assert.equal(planFor(1).plans.size, 0);
+  const good = planFor(0.3);
+  assert.equal(good.status.coherent, true);
+  assert.ok(good.plans.has('pa') && good.plans.size >= 4, [...good.plans.keys()].join());
+});
+
 test('near-ultrasonic phone probes do not carry 150 m: that pair stays unranged', () => {
   const scene = quietField();
   scene.probe = PROBES.ultrasonic!;
@@ -63,9 +155,11 @@ test('near-ultrasonic phone probes do not carry 150 m: that pair stays unranged'
   assert.equal(near.method, 'two-way');
 });
 
-test('the detector finds nothing in pure noise', () => {
-  const scene = quietField();
-  for (const device of scene.devices) device.probeLevelDb = -40;
-  const report = runCalibration(scene, dsp);
-  assert.equal(report.pairs.filter((pair) => pair.estimatedM !== null).length, 0);
+test('the detectors find nothing in pure noise', () => {
+  for (const mode of ['probe', 'announce'] as const) {
+    const scene = quietField(mode);
+    for (const device of scene.devices) device.probeLevelDb = -40;
+    const report = runCalibration(scene, dsp);
+    assert.equal(report.pairs.filter((pair) => pair.estimatedM !== null).length, 0, mode);
+  }
 });

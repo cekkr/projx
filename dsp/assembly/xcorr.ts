@@ -1,6 +1,8 @@
 // Band-limited cross-correlation of a recording block against a known probe, for acoustic
 // calibration (docs/PROTOCOL.md §7): GCC-PHAT for robust arrival detection, or a plain matched filter
-// whose peak reads the probe's gain. Static buffers only, like fft.ts, so memory never grows.
+// whose peak reads the probe's gain. A bank of references lets one transformed block be correlated
+// with many coded signals (one per announcing device), paying one forward FFT per block instead of one
+// per code. Static buffers only, like fft.ts, so memory never grows.
 
 const MIN_LOG2: i32 = 8;
 const MAX_LOG2: i32 = 13; // 8192 points
@@ -16,7 +18,17 @@ const bitReversed = memory.data(32768, 16); // i32[n]
 const cosTable = memory.data(16384, 16); // f32[n/2]
 const sinTable = memory.data(16384, 16); // f32[n/2]
 
+// Reference bank: the band bins of up to BANK_SLOTS references, and the band bins of the last block.
+const BANK_SLOTS: i32 = 16;
+const BANK_BINS: i32 = 512;
+const bankRe = memory.data(32768, 16); // f32[BANK_SLOTS × BANK_BINS]
+const bankIm = memory.data(32768, 16); // f32[BANK_SLOTS × BANK_BINS]
+const bankEnergy = memory.data(128, 16); // f64[BANK_SLOTS]
+const blockRe = memory.data(2048, 16); // f32[BANK_BINS]
+const blockIm = memory.data(2048, 16); // f32[BANK_BINS]
+
 let size: i32 = 0;
+let bankCount: i32 = 0;
 let bandLow: i32 = 0;
 let bandHigh: i32 = 0;
 let referenceEnergy: f64 = 0;
@@ -79,6 +91,7 @@ export function xcorrInit(log2: i32): bool {
   bandLow = 0;
   bandHigh = 0;
   referenceEnergy = 0;
+  bankCount = 0;
   return true;
 }
 
@@ -163,6 +176,7 @@ export function xcorrSetReference(length: i32, low: i32, high: i32): bool {
   referenceEnergy = (2.0 * energy) / <f64>n;
   bandLow = low;
   bandHigh = high;
+  bankCount = 0;
   return true;
 }
 
@@ -277,4 +291,121 @@ export function xcorrFirstPeak(from: i32, to: i32, threshold: f64): f64 {
     return <f64>l + delta;
   }
   return -1;
+}
+
+export function xcorrBankMaxSlots(): i32 {
+  return BANK_SLOTS;
+}
+
+export function xcorrBankMaxBins(): i32 {
+  return BANK_BINS;
+}
+
+export function xcorrBankCount(): i32 {
+  return bankCount;
+}
+
+/**
+ * Limits correlation to bins low..high (1 ≤ low ≤ high < n/2, at most BANK_BINS bins) for the bank
+ * and clears it. The single reference, if any, stays loaded. Returns false for invalid arguments.
+ */
+export function xcorrSetBand(low: i32, high: i32): bool {
+  if (size == 0 || low < 1 || high < low || high >= size >> 1 || high - low + 1 > BANK_BINS) {
+    return false;
+  }
+  bandLow = low;
+  bandHigh = high;
+  bankCount = 0;
+  return true;
+}
+
+/**
+ * Adds input[0..length) (zero-padded to n) to the bank over the current band. Returns its slot, or −1
+ * when the bank is full, no band is set, or the length is invalid.
+ */
+export function xcorrBankAdd(length: i32): i32 {
+  const n = size;
+  const bins = bandHigh - bandLow + 1;
+  if (n == 0 || bandHigh == 0 || bins > BANK_BINS || bankCount >= BANK_SLOTS || length < 1 || length > n) {
+    return -1;
+  }
+  for (let i = length; i < n; i++) {
+    setF32(input, i, 0);
+  }
+  loadInput();
+  butterflies(false);
+  const slot = bankCount;
+  const base = slot * BANK_BINS;
+  let energy: f64 = 0;
+  for (let b = 0; b < bins; b++) {
+    const r = f32At(re, bandLow + b);
+    const m = f32At(im, bandLow + b);
+    setF32(bankRe, base + b, r);
+    setF32(bankIm, base + b, m);
+    energy += <f64>r * <f64>r + <f64>m * <f64>m;
+  }
+  store<f64>(bankEnergy + (<usize>slot << 3), (2.0 * energy) / <f64>n);
+  bankCount = slot + 1;
+  return slot;
+}
+
+/** Band-limited energy of bank reference `slot` (0 for an empty slot). */
+export function xcorrBankEnergy(slot: i32): f64 {
+  return slot >= 0 && slot < bankCount ? load<f64>(bankEnergy + (<usize>slot << 3)) : 0;
+}
+
+/** Transforms input[0..n) once and keeps its band bins for xcorrBankCompute. */
+export function xcorrBankTransform(): void {
+  if (size == 0 || bandHigh == 0) {
+    return;
+  }
+  loadInput();
+  butterflies(false);
+  const bins = bandHigh - bandLow + 1;
+  for (let b = 0; b < bins; b++) {
+    setF32(blockRe, b, f32At(re, bandLow + b));
+    setF32(blockIm, b, f32At(im, bandLow + b));
+  }
+}
+
+/**
+ * xcorrCompute against bank reference `slot` and the block of the last xcorrBankTransform: the same
+ * envelope and scaling, written to the output buffer. Returns false for an empty slot.
+ */
+export function xcorrBankCompute(slot: i32, phat: bool): bool {
+  const n = size;
+  if (slot < 0 || slot >= bankCount) {
+    return false;
+  }
+  for (let k = 0; k < n; k++) {
+    setF32(re, k, 0);
+    setF32(im, k, 0);
+  }
+  const bins = bandHigh - bandLow + 1;
+  const base = slot * BANK_BINS;
+  for (let b = 0; b < bins; b++) {
+    const xr = f32At(blockRe, b);
+    const xi = f32At(blockIm, b);
+    const rr = f32At(bankRe, base + b);
+    const ri = f32At(bankIm, base + b);
+    let cr = xr * rr + xi * ri;
+    let ci = xi * rr - xr * ri;
+    if (phat) {
+      const magnitude = <f32>Math.sqrt(<f64>cr * <f64>cr + <f64>ci * <f64>ci) + <f32>1e-30;
+      cr /= magnitude;
+      ci /= magnitude;
+    }
+    setF32(re, bandLow + b, cr);
+    setF32(im, bandLow + b, ci);
+  }
+  bitReverseInPlace();
+  butterflies(true);
+  const energy = load<f64>(bankEnergy + (<usize>slot << 3));
+  const scale: f64 = phat ? 1.0 / <f64>bins : 2.0 / (<f64>n * (energy > 0 ? energy : 1.0));
+  for (let l = 0; l < n; l++) {
+    const r = <f64>f32At(re, l);
+    const m = <f64>f32At(im, l);
+    setF32(output, l, <f32>(Math.sqrt(r * r + m * m) * scale));
+  }
+  return true;
 }

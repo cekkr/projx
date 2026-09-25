@@ -17,6 +17,13 @@ export interface DspExports {
   meterMaxFrames(): number;
   meterPeak(): number;
   meterSumSquares(): number;
+  xcorrBankAdd(length: number): number;
+  xcorrBankCompute(slot: number, phat: number): number;
+  xcorrBankCount(): number;
+  xcorrBankEnergy(slot: number): number;
+  xcorrBankMaxBins(): number;
+  xcorrBankMaxSlots(): number;
+  xcorrBankTransform(): void;
   xcorrCompute(phat: number): void;
   xcorrFirstPeak(from: number, to: number, threshold: number): number;
   xcorrInit(log2: number): number;
@@ -28,6 +35,7 @@ export interface DspExports {
   xcorrOutputPtr(): number;
   xcorrPeakValue(): number;
   xcorrReferenceEnergy(): number;
+  xcorrSetBand(low: number, high: number): number;
   xcorrSetReference(length: number, low: number, high: number): number;
   xcorrSize(): number;
 }
@@ -176,6 +184,53 @@ export class Dsp {
    */
   computeXcorr(phat: boolean): void {
     this.#exports.xcorrCompute(phat ? 1 : 0);
+  }
+
+  /** How many references the bank holds at most, and how many band bins each may span. */
+  get xcorrBankLimits(): { slots: number; bins: number } {
+    return { slots: this.#exports.xcorrBankMaxSlots(), bins: this.#exports.xcorrBankMaxBins() };
+  }
+
+  /**
+   * Limits correlation to FFT bins lowBin..highBin (inclusive) for the reference bank and empties it.
+   * Throws RangeError for an invalid band or one wider than the bank's bins.
+   */
+  setXcorrBand(lowBin: number, highBin: number): void {
+    if (!this.#exports.xcorrSetBand(lowBin, highBin)) {
+      throw new RangeError('invalid band for the configured cross-correlation size or the reference bank');
+    }
+  }
+
+  /**
+   * Adds input[0..length) as the next bank reference (for example one device's announce code).
+   * Returns its slot and band-limited energy; throws RangeError when the bank is full or no band is set.
+   */
+  addXcorrBankReference(length: number): { slot: number; energy: number } {
+    const slot = this.#exports.xcorrBankAdd(length);
+    if (slot < 0) {
+      throw new RangeError('reference bank is full, no band is set, or the length is invalid');
+    }
+    return { slot, energy: this.#exports.xcorrBankEnergy(slot) };
+  }
+
+  /** Number of references in the bank. */
+  get xcorrBankCount(): number {
+    return this.#exports.xcorrBankCount();
+  }
+
+  /** Transforms the current `input` block once, for any number of computeXcorrBank calls. */
+  transformXcorrBlock(): void {
+    this.#exports.xcorrBankTransform();
+  }
+
+  /**
+   * Correlates the last transformed block with bank reference `slot` and writes the envelope to
+   * `output`, exactly as computeXcorr would with that reference loaded.
+   */
+  computeXcorrBank(slot: number, phat: boolean): void {
+    if (!this.#exports.xcorrBankCompute(slot, phat ? 1 : 0)) {
+      throw new RangeError(`no bank reference in slot ${slot}`);
+    }
   }
 
   /** Largest output value over lags from..to − 1. */

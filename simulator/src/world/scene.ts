@@ -2,6 +2,7 @@
 // reflecting surfaces (echo sources), noise sources, air, and the calibration probe. Plain data, so
 // the server can send it to the dashboard and tests can build small variants.
 
+import type { Structure } from './structures.ts';
 import type { TerrainSpec } from './terrain.ts';
 
 export type DeviceKind = 'pa' | 'phone' | 'reference';
@@ -32,11 +33,20 @@ export interface Device {
   clockDriftPpm: number;
   /** Residual clock-sync error after docs/PROTOCOL.md §2: playback lands this late, seconds. */
   syncErrorS: number;
+  /** The uncertainty the device's §2 estimator reports (half the best round trip), seconds. */
+  clockUncertaintyS: number;
   /** Microphone offset from the loudspeaker, when it is not built into the same box (the DJ app's
    *  microphone near the PA). Absent means the microphone sits at the loudspeaker. */
   mic?: { dx: number; dy: number; above: number };
   /** Simulates a phone whose location permission is off. */
   locationOff?: boolean;
+  /**
+   * Loudspeaker: −3 dB corners of its passband (second-order roll-offs), and its soft-clipping drive
+   * (0 is linear; 1 squeezes a full-scale peak by about 2.4 dB and adds harmonics and intermodulation).
+   */
+  speaker: { lowCutHz: number; highCutHz: number; drive: number };
+  /** Microphone upper −3 dB corner, Hz. */
+  micHighCutHz: number;
 }
 
 export interface Reflector {
@@ -106,6 +116,8 @@ export interface Scene {
   terrain: TerrainSpec;
   devices: Device[];
   reflectors: Reflector[];
+  /** Buildings and walls: they block, transmit, diffract and reflect sound. */
+  structures: Structure[];
   noise: NoiseSource[];
   parties: VirtualParty[];
   /** Where the crowd listens; the reference device stands here. */
@@ -126,6 +138,17 @@ export interface Scene {
   micSelfNoiseDb: number;
   /** Reach radius around each member of a party, metres (docs/PROTOCOL.md §8). */
   reachMeters: number;
+  /**
+   * How far ahead AppX could feed the booth PA, seconds. 0 is today's DJ app: the mixer drives the
+   * PA, so its delay window is {0, 0} and speakers farther from a listener than the PA cannot align.
+   * A look-ahead lets the planner delay the PA as well (P2P model §3).
+   */
+  paLookaheadS: number;
+  /** Announces: coded near-ultrasonic signals that identify each device, emitted in this many shared
+   *  time slots (see calibration/announce.ts). Devices use their probe level. */
+  announce: { slots: number };
+  /** Calibration signal: one probe per device in its own slot, or coded announces in shared slots. */
+  calibrationMode: 'probe' | 'announce';
   estimator: EstimatorAssumptions;
   seed: number;
 }
@@ -137,6 +160,9 @@ function phone(id: string, name: string, x: number, y: number, index: number): D
   const latencies = [0.045, 0.21, 0.06, 0.18, 0.05, 0.24, 0.07, 0.19, 0.055, 0.23];
   const selfDistances = [0.09, 0.12, 0.08, 0.14, 0.1, 0.11, 0.13, 0.09, 0.12, 0.1];
   const syncErrorsMs = [0.4, -0.7, 1.1, -0.3, 0.8, -1.2, 0.2, 0.9, -0.6, 1.4];
+  // Small loudspeakers: no bass, varied treble (some barely reach the announce band), some distortion.
+  const highCuts = [20_000, 18_500, 21_000, 17_000, 19_500, 20_500, 18_000, 21_500, 19_000, 16_500];
+  const drives = [0.6, 1.0, 0.4, 1.2, 0.8, 0.5, 1.1, 0.7, 0.9, 1.3];
   return {
     id, name, kind: 'phone', x, y, above: 1.4, facingDeg: 0,
     probeLevelDb: 72,
@@ -146,6 +172,9 @@ function phone(id: string, name: string, x: number, y: number, index: number): D
     clockOffsetS: 1_000 + 37.3 * index,
     clockDriftPpm: ((index * 7) % 41) - 20,
     syncErrorS: (syncErrorsMs[index % 10] ?? 0) / 1000,
+    clockUncertaintyS: Math.max(0.25, 1.25 * Math.abs(syncErrorsMs[index % 10] ?? 0)) / 1000,
+    speaker: { lowCutHz: 250 + 20 * (index % 5), highCutHz: highCuts[index % 10] ?? 20_000, drive: drives[index % 10] ?? 0.8 },
+    micHighCutHz: 21_000,
   };
 }
 
@@ -182,21 +211,38 @@ export function hillScene(): Scene {
       {
         id: 'pa', name: 'DJ booth PA', kind: 'pa', x: 0, y: -22, above: 3, facingDeg: 0,
         probeLevelDb: 104, programLevelDb: 118, selfDistanceM: 3.5, outputLatencyS: 0.012,
-        clockOffsetS: 0, clockDriftPpm: 0, syncErrorS: 0,
+        clockOffsetS: 0, clockDriftPpm: 0, syncErrorS: 0, clockUncertaintyS: 0,
         // The DJ laptop's microphone, 3 m in front of the PA at desk height.
         mic: { dx: 0, dy: 3, above: 1.2 },
+        speaker: { lowCutHz: 35, highCutHz: 22_000, drive: 0.3 },
+        micHighCutHz: 19_000,
       },
       {
         ...phone('ref', 'Floor reference', 0, 0, 0),
         kind: 'reference',
         outputLatencyS: 0.04,
         syncErrorS: 0.0003,
+        clockUncertaintyS: 0.0004,
       },
       ...phones.map(([id, name, x, y], index) => phone(id, name, x, y, index + 1)),
     ],
     reflectors: [
       { id: 'rock', name: 'Rock face', x1: -80, y1: 95, x2: -5, y2: 108, bottom: -1, top: 20, reflectionDb: -2 },
       { id: 'barn', name: 'Barn', x1: 110, y1: -72, x2: 148, y2: -48, bottom: -1, top: 7, reflectionDb: -4 },
+    ],
+    structures: [
+      {
+        id: 'clubhouse', name: 'Club house', kind: 'building', height: 6, surfaceDensityKgM2: 250, reflectionDb: -3,
+        footprint: [{ x: 30, y: -78 }, { x: 58, y: -78 }, { x: 58, y: -56 }, { x: 30, y: -56 }],
+      },
+      {
+        id: 'containers', name: 'Container row', kind: 'wall', height: 2.6, surfaceDensityKgM2: 16, reflectionDb: -1,
+        footprint: [{ x: -32, y: -42 }, { x: -28, y: -12 }],
+      },
+      {
+        id: 'tent', name: 'Chill-out tent', kind: 'building', height: 4, surfaceDensityKgM2: 1.2, reflectionDb: -6,
+        footprint: [{ x: -75, y: 5 }, { x: -60, y: 5 }, { x: -60, y: 25 }, { x: -75, y: 25 }],
+      },
     ],
     noise: [
       { id: 'generator', name: 'Generator', x: -32, y: -58, levelDb: 86, slopeDbPerOctave: -6 },
@@ -216,6 +262,9 @@ export function hillScene(): Scene {
     micSensitivityDbfs: -26,
     micSelfNoiseDb: 30,
     reachMeters: 100,
+    paLookaheadS: 1,
+    announce: { slots: 3 },
+    calibrationMode: 'announce',
     estimator: { temperatureC: 20, phoneSelfDistanceM: 0.1, paSelfDistanceM: 3.5, detector: 'matched', gpsSigmaM: 4, altitudeSigmaM: 1.5 },
     seed: 20260925,
   };

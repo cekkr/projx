@@ -36,7 +36,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - The helper protocol.
   - FFT, metering, and probe cross-correlation kernels.
   - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
-  - The venue simulator: a hill with acoustics, simulated phones running the real mobile UI, the DJ app connected through an embedded helper, and a calibration prototype.
+  - The venue simulator: a hill with acoustics (terrain, buildings and walls, ground impedance, loudspeaker distortion), simulated phones running the real mobile UI, the DJ app connected through an embedded helper, a calibration prototype with coded announces, and the whole §9 alignment loop through the helper's planner.
   - A first slice of spatial alignment ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): band controls, plan acceptance, and jump-free delay transitions in the native cores; the delay-graph solver and session planner in the helper (the default planner) and the DJ app (the fallback).
 - **Not implemented:** audio transmission, phone playback, clock sync over the network, automatic calibration in the apps (only the simulator's prototype), phones sending alignment reports, and ML.
 - Nothing has been released.
@@ -315,7 +315,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 ### DSP kernels — Implemented (FFT, meter, probe cross-correlation)
 
 - **Owners:** [`dsp/assembly/`](dsp/assembly), [`dsp/src/index.ts`](dsp/src/index.ts).
-- **Behavior:** the `xcorr` kernel correlates a recording with the calibration probe in a band: GCC-PHAT or matched filter, analytic envelope, noise floor, and first-arrival peak with sub-sample refinement. The simulator uses it; no product code does yet.
+- **Behavior:** the `xcorr` kernel correlates a recording with the calibration probe in a band: GCC-PHAT or matched filter, analytic envelope, noise floor, and first-arrival peak with sub-sample refinement. Its reference bank correlates one transformed block with up to 16 coded announces. The simulator uses both; no product code does yet.
 - **Tests:** [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts), [`dsp/test/xcorr.test.ts`](dsp/test/xcorr.test.ts).
 - **Gaps:** real-input FFT, dynamics, and SIMD.
 
@@ -323,9 +323,10 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 
 - **Owners:** [`simulator/`](simulator/AGENTS.md).
 - **Behavior:**
-  - A hill venue with PA, phones, echoes, noise, and air: delay, absorption, diffraction, and direction.
-  - A calibration prototype (§7) with inaudible or audible probes, scored against the truth.
-  - Sync-spread, echo, level, and direction maps.
+  - A hill venue with PA, phones, buildings and walls, echoes, noise, and air: delay, absorption, terrain and barrier diffraction, transmission through walls, ground impedance, loudspeaker response and distortion, and direction.
+  - A calibration prototype (§7) with one probe per slot or coded announces in shared slots (codes, colouring, cross-talk rejection, own-signal cancellation), scored against the truth, including which speaker each detection named.
+  - The §9 loop end to end: reports from every booth device, the helper's plans, verification, acknowledgement, ramps, and the result at every measuring microphone.
+  - Sync-spread, echo, level, tone, and direction maps.
   - The real mobile UI on a simulated bridge.
   - The DJ app connected through an embedded helper, with simulated phones joining its party.
 - **Tests:** [`simulator/test/`](simulator/test).
@@ -333,9 +334,10 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - Near-ultrasonic phone probes reach only about 50 m.
   - A matched filter beats GCC-PHAT outdoors.
   - PA pairs need one-way ranging.
-  - Clock sync limits alignment.
-  - Aligning for one point echoes elsewhere.
-- **Gaps:** first-order acoustics only; only the booth party is simulated acoustically; no dashboard UI tests.
+  - Clock sync limits alignment: §9 aligns phones with the PA (to 0.14–0.41 ms) only when clock sync reaches about ±0.4 ms.
+  - Aligning for one point echoes elsewhere; §9 aligns only speakers audible together.
+  - Coded announces name speakers without confusion and cut calibration slots by 4×, but a device cannot hear neighbours while it sounds (26 dB of self-cancellation, about 50 dB needed), and the PA needs a slot of its own.
+- **Gaps:** first-order acoustics only; only the booth party is simulated acoustically; the announce design is not a contract yet; no dashboard UI tests.
 
 ### Spatial alignment plans — Implemented (first slice; no device reports yet)
 
@@ -345,7 +347,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - Devices verify every plan (hearing-safe gains, band-delay spread, window, version) and realign with rate-limited quintic ramps, never jumps.
 - **Owners:** [`node/src/spatial/`](node/src/spatial) (planner, solver, messages), [`signaling.ts`](node/src/signaling.ts), [`party.ts`](dj-app/src/main/party.ts), and `BandControls` / `DelayTransition` / `AcousticPlan` in both cores.
 - **Tests:** [`node/test/spatial.test.ts`](node/test/spatial.test.ts), [`node/test/server.test.ts`](node/test/server.test.ts), [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts), `BandControlsTests`/`DelayTransitionTests`/`AcousticPlanTests` (Swift) ⇄ `BandControlsTest`/`DelayTransitionTest`/`AcousticPlanTest` (Kotlin), and the DJ app smoke test.
-- **Gaps:** nothing produces observations yet (probe capture, §7), phones have no helper client to send reports or execute plans, the planner sends neutral gains (no level/EQ optimization), plans cannot be activated at a shared instant (clock authority), and the simulator does not feed its calibration into the planner.
+- **Gaps:** no real device produces observations yet (probe capture, §7), phones have no helper client to send reports or execute plans, the planner sends neutral gains (no level/EQ optimization), and plans cannot be activated at a shared instant (clock authority). The simulator runs the loop with simulated devices.
 
 ### Phone player and settings — Scaffold
 
@@ -454,7 +456,7 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 Verification record (2026-09-25):
 
 - **JavaScript workspaces:** root `npm run check` passes (helper, dsp, dj-app, mobile-ui, simulator), including the §9 planner end to end over WebSocket in both planner modes.
-- **Simulator:** checked in a browser preview. The dashboard, the simulated phones' real UI, auto-joining, recalibration on drag, and the echo and sync maps all work. The DJ app's booth takeover is covered by an automated test with a fake host; the Electron app itself was not driven against the simulator.
+- **Simulator:** `npm run check -w appx-simulator` passes (41 tests, including §9 end to end). Checked in a browser preview: the dashboard with structures, plans, the tone map and "Where §9 aligned", the simulated phones' real UI ("In sync" once a plan is accepted), and auto-joining. The DJ app's booth takeover is covered by an automated test with a fake host; the Electron app itself was not driven against the simulator.
 - **UIs in a browser preview:** the mobile player flow (locate, auto-join, sync states, leave, settings) at 375 px, and the DJ booth layout at 1280 and 900 px with a stubbed `appxDj` (test tone meters, spectrum, two-click stop).
 - **DJ app smoke test (Electron 44.4.5, macOS arm64):** passes. Tone analysis matches −6.02 / −9.03 dBFS, the LAN party goes live with the embedded helper as planner, and `crossOriginIsolated` is true. The booth layout with speaker alignment chips was checked at 1280 and 900 px with a stubbed `appxDj`.
 - **iOS:** `swift test` passes (8 suites). The core and the app sources typecheck for the iOS simulator with `swiftc`. `xcodebuild` needs `sudo xcodebuild -runFirstLaunch`.
@@ -472,7 +474,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Phone bridge client, player discovery logic, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter, probe cross-correlation | [`dsp/test/`](dsp/test) |
-| Simulator physics, estimators, calibration accuracy, reach rule, server and bridge | [`simulator/test/`](simulator/test) |
+| Simulator physics (terrain, structures, ground, devices), estimators, announces, calibration accuracy, the §9 loop end to end, reach rule, server and bridge | [`simulator/test/`](simulator/test) |
 | DJ party service (both planner modes), app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
 | DJ app end to end (worklet + WebAssembly + party + isolation) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
 
@@ -555,7 +557,7 @@ Known test gaps:
 7. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
 8. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
    - Wire the phones: a helper client that sends `acoustic.report` built from calibration, and executes accepted plans through `DelayTrajectory` in the native audio engines.
-   - Feed the simulator's calibration into the planner as reports, to validate the solver on the hill.
+   - Adopt the coded announces (PROTOCOL §7 notes) as a contract once validated on real phones: code and colour assignment through the planner, the waveform and phase hash in the cores and `dsp`, and deeper self-cancellation so devices can listen while they sound.
    - The level and EQ optimizer (P2P §19–§22), then per-band corrections once a device's filters are calibrated; validate the 3 ms trial cap.
    - Group activation at a shared instant, after the clock-authority decision; zone field deformation (P2P §46.5); pilot assignment (P2P §16).
 

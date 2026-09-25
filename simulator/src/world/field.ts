@@ -1,8 +1,10 @@
 // What a listener hears across the venue once speakers play with given delays and gains: how far
 // apart the speakers' sounds arrive (sync spread), whether a late copy is loud enough to be heard as
-// an echo, the overall level, and where the loudest sound comes from.
+// an echo, the overall level, where the loudest sound comes from, and how the tone is distorted
+// (treble against bass, after loudspeakers, air, ground, walls and diffraction have filtered it).
 
-import { propagate } from './propagation.ts';
+import { isPrimary, propagate, speakerResponseDb } from './propagation.ts';
+import type { Path } from './propagation.ts';
 import { LISTENER_HEIGHT_M, sumDb, type Scene } from './scene.ts';
 import { onGround, type Vec3 } from './terrain.ts';
 
@@ -33,28 +35,49 @@ export interface PointMetrics {
   directionDeg: number;
 }
 
+/** Bass and treble frequencies of the tone map (inside docs/PROTOCOL.md §9 bands 0 and 5). */
+export const BASS_HZ = 100;
+export const TREBLE_HZ = 8_000;
+
 /** Frequency the program-material maps are evaluated at (mid band of music). */
 export const PROGRAM_FREQUENCY_HZ = 1_000;
 const ECHO_THRESHOLD_S = 0.05;
 const SPREAD_WINDOW_DB = 10;
 const SIGNIFICANT_DB = 20;
 
-export function arrivalsAt(scene: Scene, playback: ReadonlyMap<string, Playback>, point: Vec3): Arrival[] {
+/** Every copy of the program each playing speaker delivers to `point`, at `frequencyHz`. */
+export function arrivalsAt(
+  scene: Scene,
+  playback: ReadonlyMap<string, Playback>,
+  point: Vec3,
+  frequencyHz = PROGRAM_FREQUENCY_HZ,
+  options: { reflections?: boolean } = { reflections: true },
+): Arrival[] {
   const arrivals: Arrival[] = [];
   for (const device of scene.devices) {
     const play = playback.get(device.id);
     if (!play) continue;
-    for (const path of propagate(scene, device, point, PROGRAM_FREQUENCY_HZ, { reflections: true })) {
+    const response = speakerResponseDb(device, frequencyHz);
+    for (const path of propagate(scene, device, point, frequencyHz, options)) {
       arrivals.push({
         deviceId: device.id,
         kind: path.kind,
         timeS: play.delayS + play.timingErrorS + path.delayS,
-        levelDb: device.programLevelDb + play.gainDb + path.gainDb,
+        levelDb: device.programLevelDb + play.gainDb + response + path.gainDb,
         azimuthDeg: path.azimuthDeg,
       });
     }
   }
   return arrivals;
+}
+
+/**
+ * Treble minus bass at `point`, dB, for a program with equal level in both: 0 is a faithful tone,
+ * negative is dull (air, walls and diffraction take the treble), positive is thin (phones play no bass).
+ */
+export function toneAt(scene: Scene, playback: ReadonlyMap<string, Playback>, point: Vec3): number {
+  const level = (frequency: number) => sumDb(arrivalsAt(scene, playback, point, frequency, {}).map((arrival) => arrival.levelDb));
+  return level(TREBLE_HZ) - level(BASS_HZ);
 }
 
 export function metricsFor(arrivals: Arrival[]): PointMetrics {
@@ -63,7 +86,7 @@ export function metricsFor(arrivals: Arrival[]): PointMetrics {
   }
   let loudest = arrivals[0]!;
   for (const arrival of arrivals) if (arrival.levelDb > loudest.levelDb) loudest = arrival;
-  const direct = arrivals.filter((arrival) => (arrival.kind === 'direct' || arrival.kind === 'diffracted')
+  const direct = arrivals.filter((arrival) => isPrimary(arrival.kind as Path['kind'])
     && arrival.levelDb >= loudest.levelDb - SPREAD_WINDOW_DB);
   const times = direct.map((arrival) => arrival.timeS);
   const significant = arrivals.filter((arrival) => arrival.levelDb >= loudest.levelDb - SIGNIFICANT_DB);
@@ -88,17 +111,22 @@ export interface FieldMap {
   echoDb: number[];
   levelDb: number[];
   directionDeg: number[];
+  /** Treble minus bass, dB (see toneAt). */
+  toneDb: number[];
 }
 
 /** Metrics on an nx × ny grid of listener positions (row-major, north row last). */
 export function computeField(scene: Scene, playback: ReadonlyMap<string, Playback>, nx = 80, ny = 60): FieldMap {
   const { bounds } = scene.terrain;
-  const field: FieldMap = { nx, ny, bounds, spreadMs: [], echoDb: [], levelDb: [], directionDeg: [] };
+  const field: FieldMap = { nx, ny, bounds, spreadMs: [], echoDb: [], levelDb: [], directionDeg: [], toneDb: [] };
   for (let j = 0; j < ny; j++) {
     const y = bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY);
     for (let i = 0; i < nx; i++) {
       const x = bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX);
-      const metrics = metricsFor(arrivalsAt(scene, playback, onGround(scene.terrain, x, y, LISTENER_HEIGHT_M)));
+      const point = onGround(scene.terrain, x, y, LISTENER_HEIGHT_M);
+      const metrics = metricsFor(arrivalsAt(scene, playback, point));
+      const tone = toneAt(scene, playback, point);
+      field.toneDb.push(Number.isFinite(tone) ? round(tone, 1) : 0);
       field.spreadMs.push(round(metrics.spreadMs, 2));
       field.echoDb.push(Number.isFinite(metrics.echoDb) ? round(metrics.echoDb, 1) : -99);
       field.levelDb.push(Number.isFinite(metrics.levelDb) ? round(metrics.levelDb, 1) : 0);

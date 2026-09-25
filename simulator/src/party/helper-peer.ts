@@ -95,6 +95,13 @@ export class HelperPeer {
     });
   }
 
+  /** Sends a message without waiting for a reply. */
+  send(message: Message): void {
+    if (this.#socket.readyState === this.#socket.OPEN) {
+      this.#socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+    }
+  }
+
   close(): void {
     this.#socket.close();
   }

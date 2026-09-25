@@ -18,7 +18,7 @@ This is the project's "write generic code, compile it for speed" layer.
 - **Implemented and tested:**
   - `fftSpectrumDb` (radix-2 FFT, Hann window, dBFS magnitude).
   - The block level meter.
-  - Band-limited cross-correlation for calibration probes (`xcorr*`: GCC-PHAT or matched filter, analytic envelope, first-peak search).
+  - Band-limited cross-correlation for calibration probes (`xcorr*`: GCC-PHAT or matched filter, analytic envelope, first-peak search), with a bank of references for coded announces (`xcorrBank*`).
 - The cross-correlation kernel's first user is the simulator; no product code calls it yet.
 - **Planned** (see [Planned kernels](#planned-kernels)): the transport codec, dynamics processing, and ML.
 
@@ -94,7 +94,8 @@ Band-limited circular cross-correlation of a recording block against a probe, fo
 
 - **Static memory:**
   - Buffers: `input`, `refRe`/`refIm` (probe spectrum), `re`/`im`, `output`, `bitReversed`, and `cosTable`/`sinTable`, each sized for `MAX_LOG2 = 13` (8192 points; minimum 256).
-  - About 256 KB of extra static memory per instance (7 × 32 KB + 2 × 16 KB), including every DJ-app analyzer instance.
+  - The reference bank: `bankRe`/`bankIm` (16 slots × 512 band bins), `bankEnergy`, and `blockRe`/`blockIm` (the last block's band bins).
+  - About 324 KB of extra static memory per instance (9 × 32 KB + 2 × 16 KB + 2 × 2 KB), including every DJ-app analyzer instance.
 - **Key symbols:**
   - `xcorrInit(log2)`: builds the tables and clears the reference.
   - `xcorrSetReference(length, low, high)`:
@@ -107,6 +108,11 @@ Band-limited circular cross-correlation of a recording block against a probe, fo
     - Without it, the output is divided by the probe energy, so the peak reads the probe copy's gain.
     - Lags `0..n − length` are free of wrap-around (overlap-save).
   - `xcorrMax(from, to)`, `xcorrMean(from, to)` (the noise floor, for CFAR thresholds), and `xcorrFirstPeak(from, to, threshold)`. The last returns the earliest local maximum at or above `threshold`, with parabolic sub-sample refinement, and `xcorrPeakValue`.
+  - **Reference bank**, for many codes against one recording:
+    - `xcorrSetBand(low, high)`: sets the band (at most `xcorrBankMaxBins` = 512 bins) and empties the bank; `xcorrInit` and `xcorrSetReference` empty it too.
+    - `xcorrBankAdd(length)`: transforms `input[0..length)` into the next slot (at most `xcorrBankMaxSlots` = 16) and keeps its band bins and energy; −1 when full or without a band.
+    - `xcorrBankTransform()`: transforms the current block once.
+    - `xcorrBankCompute(slot, phat)`: correlates that block with a slot into `output`, bit-identical to `xcorrCompute` with that reference loaded. One forward FFT per block serves every code; each code costs one inverse FFT.
   - `xcorrInputPtr`, `xcorrOutputPtr`, `xcorrSize`, and `xcorrMin/MaxLog2`.
 - **Tests:** [`test/xcorr.test.ts`](test/xcorr.test.ts):
   - Parity with an O(n²) analytic-correlation reference, in both modes.
@@ -114,6 +120,7 @@ Band-limited circular cross-correlation of a recording block against a probe, fo
   - The direct path found ahead of a louder echo.
   - Matched-filter detection 4 dB under band noise.
   - Validation of sizes and bands.
+  - The bank's bit-identity with single-reference correlation, and its limits.
 - **Common mistakes:**
   - Thresholding the raw correlation instead of the envelope: a narrow-band probe's carrier makes an early cycle look like the arrival.
   - Using PHAT at low SNR. Whitening discards the time-bandwidth gain, so outdoors use the matched filter with a threshold on `xcorrMean`.
@@ -141,6 +148,7 @@ Wrapper class `Dsp`.
   - `configureXcorr(size)`: returns `{ input, output }` views, and throws `RangeError` for unsupported sizes.
   - `setXcorrReference(length, lowBin, highBin)`: returns the probe energy, and throws `RangeError` for an invalid band.
   - `computeXcorr(phat)`, `xcorrMax`, `xcorrMean`, `xcorrFirstPeak` (`CorrelationPeak | null`), and `minXcorrSize`/`maxXcorrSize`.
+  - `setXcorrBand`, `addXcorrBankReference` (`{ slot, energy }`), `xcorrBankCount`, `xcorrBankLimits`, `transformXcorrBlock`, and `computeXcorrBank(slot, phat)`; each throws `RangeError` on invalid use.
   - `DspExports` types the raw module.
 - **Common mistakes:** Holding a `spectrum` view across a later `configureFft` with a different size. The view's length is then wrong.
 

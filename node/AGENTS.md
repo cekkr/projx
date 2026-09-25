@@ -164,7 +164,7 @@ Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-p
 - [`transition.ts`](src/spatial/transition.ts): `TransitionLimits` and `minimumTransitionNanos`, for the planner's hold times. Devices execute transitions (`DelayTransition` in the cores).
 - [`graph.ts`](src/spatial/graph.ts): `solveDifferenceGraph(nodes, rows)`: per connected component, Jacobi-preconditioned conjugate gradient on the weighted Laplacian. Fixed nodes anchor a component. Otherwise the first node with a prior keeps it, or the tightest node sits at its lower bound. Window violators are pinned at their bound one at a time; components that still violate are `infeasible`.
 - [`messages.ts`](src/spatial/messages.ts): the report, plan, ack, and status types and their parsers (never throw, copy only known fields), the wire limits, and `acceptPlan` (the §9.5 order). Mirrors `AcousticPlan` in both cores.
-- [`planner.ts`](src/spatial/planner.ts): `AcousticPlanner`: members in join order, `report`, `ack`, `dueAt` (debounce and minimum interval), `solve` (weights, point nodes per reporter and band, holds as fixed nodes, coherence with greedy exclusion, deadband, versioning), and `status()`. `DEFAULT_PLANNER_OPTIONS` holds the §9.4 defaults.
+- [`planner.ts`](src/spatial/planner.ts): `AcousticPlanner`: members in join order, `report`, `ack`, `dueAt` (debounce and minimum interval), `solve` (weights, masked observations below `minRelevance` 0.25 dropped, point nodes per reporter and band, holds as fixed nodes, single-speaker components `unmeasured`, coherence with greedy exclusion, deadband, versioning), and `status()`. `DEFAULT_PLANNER_OPTIONS` holds the §9.4 defaults.
 - **Common mistakes:**
   - Solving with ε in the targets while plans publish zero band delays; the two must match.
   - Treating the least-squares minimum as aligned: only the coherence check decides.
@@ -182,7 +182,7 @@ End-to-end suite. It starts a helper on port 0 with a deterministic clock and dr
 
 ### [`test/spatial.test.ts`](test/spatial.test.ts)
 
-Band controls, transition durations, the solver (P2P §49.2 triangle, anchors, windows), message parsing and acceptance, and the planner (P2P §49.1 hillside, the 3 ms correction and hold, deadband, exclusion, the undelayable PA, weights, acks, scheduling). Shares its vectors with the Swift and Kotlin suites.
+Band controls, transition durations, the solver (P2P §49.2 triangle, anchors, windows), message parsing and acceptance, and the planner (P2P §49.1 hillside, the 3 ms correction and hold, deadband, exclusion, the undelayable PA, masked contributors, lone speakers, weights, acks, scheduling). Shares its vectors with the Swift and Kotlin suites. The [simulator](../simulator/AGENTS.md) drives the planner end to end.
 - **Helpers:** `connect()` returns a peer whose `next(type)` waits for the next message of that type, skipping others, with a 2 s timeout.
 
 ## Commands

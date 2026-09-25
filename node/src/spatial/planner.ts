@@ -49,6 +49,11 @@ export interface PlannerOptions {
   debounceNanos: number;
   minIntervalNanos: number;
   maxExclusions: number;
+  /**
+   * Observations below this relevance (about 12 dB under the loudest contributor) are masked at their
+   * point: they neither constrain the solution nor need to be coherent there (P2P model §8 zones).
+   */
+  minRelevance: number;
   transition: TransitionLimits;
 }
 
@@ -62,6 +67,7 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   debounceNanos: 250_000_000,
   minIntervalNanos: 1_000_000_000,
   maxExclusions: 8,
+  minRelevance: 0.25,
   transition: DEFAULT_TRANSITION_LIMITS,
 };
 
@@ -82,6 +88,7 @@ interface WeightedObservation {
   point: number;
   propagationNanos: number;
   sigmaNanos: number;
+  relevance: number;
   weight: number;
 }
 
@@ -205,12 +212,18 @@ export class AcousticPlanner {
       excluded.add(worst);
     }
 
+    // Aligning needs a second speaker: a component whose only speaker is this one aligns nothing.
+    const speakersIn = new Map<number, number>();
+    participants.forEach((_, index) => {
+      const component = solution.componentOf[index]!;
+      speakersIn.set(component, (speakersIn.get(component) ?? 0) + 1);
+    });
     const publish: Array<[Member, Omit<SpeakerPlan, 'version'>]> = [];
     participants.forEach((member, index) => {
       const component = solution.components[solution.componentOf[index]!]!;
       if (excluded.has(index)) {
         member.state = 'excluded';
-      } else if (component.status === 'isolated') {
+      } else if (component.status === 'isolated' || speakersIn.get(solution.componentOf[index]!) === 1) {
         member.state = 'unmeasured';
       } else if (component.status === 'infeasible') {
         member.state = 'infeasible';
@@ -272,14 +285,14 @@ export class AcousticPlanner {
 
   /** Observations with a usable weight, each tied to its (reporter, band) point node. */
   #weightedObservations(participants: readonly Member[], indexOf: ReadonlyMap<string, number>, nowNanos: number): WeightedObservation[] {
-    const { kappa, toleranceNanos, sigmaFloorNanos, validityNanos } = this.#options;
+    const { kappa, toleranceNanos, sigmaFloorNanos, validityNanos, minRelevance } = this.#options;
     const points = new Map<number, number>();
     const result: WeightedObservation[] = [];
     participants.forEach((member, reporter) => {
       const sinceReport = Math.max(0, nowNanos - member.reportedAt);
       for (const observation of member.report!.observations) {
         const emitter = indexOf.get(observation.peerId);
-        if (emitter === undefined || kappa * observation.sigmaNanos > toleranceNanos) {
+        if (emitter === undefined || kappa * observation.sigmaNanos > toleranceNanos || observation.relevance < minRelevance) {
           continue;
         }
         const variance = observation.sigmaNanos ** 2 + sigmaFloorNanos ** 2;
@@ -293,7 +306,14 @@ export class AcousticPlanner {
           point = participants.length + points.size;
           points.set(key, point);
         }
-        result.push({ emitter, point, propagationNanos: observation.propagationNanos, sigmaNanos: observation.sigmaNanos, weight });
+        result.push({
+          emitter,
+          point,
+          propagationNanos: observation.propagationNanos,
+          sigmaNanos: observation.sigmaNanos,
+          relevance: observation.relevance,
+          weight,
+        });
       }
     });
     return result;
@@ -328,7 +348,7 @@ export class AcousticPlanner {
     return keep ? planned : rounded;
   }
 
-  /** Pairwise arrival check at every point (§9.4 step 5). */
+  /** Pairwise arrival check at every point (§9.4 step 5); masked contributors are already out. */
   #coherence(
     observations: readonly WeightedObservation[],
     excluded: ReadonlySet<number>,

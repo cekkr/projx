@@ -1,23 +1,30 @@
 // The live simulation: the scene, the parties on the helper (the DJ app's and virtual ones), the
-// simulated phones and their party membership, and the calibration of the booth party. It answers
-// the simulated phones' bridge calls (docs/BRIDGE.md) the way native code would.
+// simulated phones and their party membership, the calibration of the booth party, and the booth's
+// spatial alignment (docs/PROTOCOL.md §9): after each calibration every booth device reports to the
+// party's planner (the helper by default) and executes the plan it accepts. It answers the simulated
+// phones' bridge calls (docs/BRIDGE.md) the way native code would.
 
 import type { Dsp } from 'appx-dsp';
 import { describePlayer, normalizeSnapshot } from 'appx-mobile-ui/party';
 import { isSessionCode } from 'appx-node-helper/protocol';
+import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'appx-node-helper/spatial';
 import { runCalibration, type CalibrationReport } from '../calibration/run.ts';
-import { computeField, type FieldMap, type Playback } from '../world/field.ts';
-import { groundUnder } from '../world/propagation.ts';
-import { hillScene, PROBES, type Device, type Scene } from '../world/scene.ts';
-import { heightAt } from '../world/terrain.ts';
+import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
+import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
+import { hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
+import { heightAt, onGround } from '../world/terrain.ts';
+import { AlignmentClient, capabilitiesOf, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
 import { nearbySets, type PartyFootprint } from './reach.ts';
 
 export type SyncState = 'joining' | 'calibrating' | 'in_sync';
-export type PlaybackMode = 'estimated' | 'ideal' | 'none';
+/** `planned`: the §9 delays the devices accepted from the planner. */
+export type PlaybackMode = 'planned' | 'estimated' | 'ideal' | 'none';
+export const PLAYBACK_MODES: readonly PlaybackMode[] = ['planned', 'estimated', 'ideal', 'none'];
 
 interface PhoneState {
   peer: HelperPeer | null;
+  alignment: AlignmentClient | null;
   sessionCode: string | null;
   sync: SyncState;
   joinedAt: number;
@@ -34,6 +41,16 @@ interface VirtualHost {
   x: number;
   y: number;
   booth: boolean;
+  /** The booth PA's side of the alignment, as the DJ app does it. */
+  alignment: AlignmentClient | null;
+}
+
+/** The floor reference: a microphone at the listening point that joins the booth party to report. */
+interface ListenerState {
+  peer: HelperPeer | null;
+  alignment: AlignmentClient | null;
+  sessionCode: string | null;
+  pending: boolean;
 }
 
 export interface PartyView {
@@ -67,7 +84,29 @@ export interface Settings {
   playback: PlaybackMode;
 }
 
+/** The booth's alignment as the simulator sees it. */
+export interface AlignmentView {
+  /** The helper planner's `acoustic.status`, when the booth DJ is simulated (the DJ app gets its own). */
+  planner: AcousticStatus | null;
+  /** Each booth device's plan, and the planner's view of it when the helper plans for a simulated DJ. */
+  devices: Record<string, DeviceAlignment & { plannerState: string | null }>;
+  /** Spread of the playing speakers' first arrivals at the listening point with the planned delays, ms. */
+  listeningPointSpreadMs: number | null;
+  /**
+   * At every reporting microphone, the true spread of the first arrivals of the playing speakers it
+   * measured and that are audible together there (what §9 aligns), ms, with the planned delays and
+   * without alignment.
+   */
+  measuredPoints: Array<{ deviceId: string; speakers: string[]; plannedMs: number; unalignedMs: number }>;
+}
+
 const UI_TIMEOUT_MS = 5_000;
+/**
+ * The simulation starts with clock sync as good as a quiet LAN gives (0.3 × the scene's residuals,
+ * at most ±0.42 ms). At the scene's own ±1.4 ms (scale 1) the planner cannot verify any one-way PA
+ * measurement to its 1 ms tolerance, and aligns nothing with the PA.
+ */
+const DEFAULT_CLOCK_SYNC_SCALE = 0.3;
 const VIRTUAL_SYNC_MS = 3_000;
 const BOOTH_NAME = 'Hill booth (simulated DJ)';
 
@@ -75,11 +114,16 @@ type BridgeReply = { ok: true; result: Record<string, unknown> } | { ok: false; 
 
 export class Simulation {
   scene: Scene;
-  readonly settings: Settings = { autoPlayers: true, playback: 'estimated' };
+  readonly settings: Settings = { autoPlayers: true, playback: 'planned' };
   readonly #options: SimulationOptions;
   readonly #now: () => number;
   readonly #phones = new Map<string, PhoneState>();
   readonly #hosts = new Map<string, VirtualHost>();
+  readonly #listener: ListenerState = { peer: null, alignment: null, sessionCode: null, pending: false };
+  #plannerStatus: AcousticStatus | null = null;
+  /** Each device's scene clock-sync residual and uncertainty, before `clockSyncScale`. */
+  readonly #baseSync = new Map<string, { errorS: number; uncertaintyS: number }>();
+  #clockSyncScale = DEFAULT_CLOCK_SYNC_SCALE;
   #boothPending = false;
   #report: CalibrationReport | null = null;
   #calibratedMembers = '';
@@ -95,9 +139,14 @@ export class Simulation {
     this.#options = options;
     this.#now = options.now ?? (() => performance.now());
     this.scene = options.scene ?? hillScene();
+    for (const device of this.scene.devices) {
+      this.#baseSync.set(device.id, { errorS: device.syncErrorS, uncertaintyS: device.clockUncertaintyS });
+      device.syncErrorS *= this.#clockSyncScale;
+      device.clockUncertaintyS *= this.#clockSyncScale;
+    }
     for (const device of this.scene.devices.filter((entry) => entry.kind === 'phone')) {
       this.#phones.set(device.id, {
-        peer: null, sessionCode: null, sync: 'joining', joinedAt: 0, pending: false, uiSeenAt: -Infinity, declined: new Set(),
+        peer: null, alignment: null, sessionCode: null, sync: 'joining', joinedAt: 0, pending: false, uiSeenAt: -Infinity, declined: new Set(),
       });
     }
   }
@@ -117,12 +166,33 @@ export class Simulation {
     clearTimeout(this.#calibrationTimer);
     for (const phone of this.#phones.values()) phone.peer?.close();
     for (const host of this.#hosts.values()) host.peer.close();
+    this.#listener.peer?.close();
   }
+
+  /** Monotonic nanoseconds, for plan trajectories. */
+  #nowNanos = (): number => Math.round(this.#now() * 1e6);
+
+  /** A plan was answered: the planned field changes. */
+  #alignmentChanged = (): void => {
+    this.#field.delete('planned');
+    this.#version++;
+  };
 
   async #openHost(id: string, name: string, x: number, y: number, booth: boolean): Promise<void> {
     const peer = await HelperPeer.connect(this.#options.helperUrl);
     const created = await peer.request({ type: 'session.create', name }, 'session.created');
-    this.#hosts.set(id, { peer, sessionCode: String(created.sessionCode), name, x, y, booth });
+    const pa = this.#pa;
+    const alignment = booth && pa ? new AlignmentClient(peer, capabilitiesOf(pa, this.scene.paLookaheadS), this.#nowNanos, this.#alignmentChanged) : null;
+    if (booth) {
+      peer.onMessage((message) => {
+        if (message.type !== 'acoustic.status') return;
+        const status = parseAcousticStatus(message);
+        if (status.ok) this.#plannerStatus = status.value;
+      });
+      // Like the DJ app: the PA joins the alignment straight away, before any measurement.
+      alignment?.report([], () => undefined);
+    }
+    this.#hosts.set(id, { peer, sessionCode: String(created.sessionCode), name, x, y, booth, alignment });
   }
 
   get #pa(): Device | undefined {
@@ -182,8 +252,47 @@ export class Simulation {
         if (autoJoinCode) await this.join(id, autoJoinCode).catch(() => phone.declined.add(autoJoinCode));
       }
     }
+    for (const phone of this.#phones.values()) {
+      if (phone.sessionCode && phone.sessionCode === booth?.sessionCode) {
+        // In the booth party a phone plays only once it has accepted a plan (docs/PROTOCOL.md §8–§9).
+        phone.sync = phone.alignment?.status().state === 'accepted' ? 'in_sync' : 'calibrating';
+      }
+    }
+    await this.#reconcileListener(booth?.sessionCode ?? null);
     const members = this.#calibrationMembers().join(',');
     if (members !== this.#calibratedMembers && !this.#calibrationTimer) this.scheduleCalibration();
+  }
+
+  /** Keeps the floor reference's microphone in the booth party, so it can report what it hears. */
+  async #reconcileListener(boothCode: string | null): Promise<void> {
+    const listener = this.#listener;
+    const device = this.scene.devices.find((entry) => entry.kind === 'reference');
+    if (listener.pending || listener.sessionCode === boothCode || !device) return;
+    listener.pending = true;
+    try {
+      listener.alignment?.close();
+      listener.peer?.close();
+      Object.assign(listener, { peer: null, alignment: null, sessionCode: null });
+      if (!boothCode) return;
+      const peer = await HelperPeer.connect(this.#options.helperUrl);
+      try {
+        await peer.request({ type: 'session.join', sessionCode: boothCode, name: device.name }, 'session.joined');
+      } catch {
+        peer.close();
+        return;
+      }
+      listener.peer = peer;
+      listener.sessionCode = boothCode;
+      listener.alignment = new AlignmentClient(peer, capabilitiesOf(device, this.scene.paLookaheadS), this.#nowNanos, this.#alignmentChanged);
+      peer.onMessage((message) => {
+        if ((message.type === 'session.closed' || message.type === 'socket.closed') && listener.peer === peer) {
+          listener.alignment?.close();
+          Object.assign(listener, { peer: null, alignment: null, sessionCode: null });
+        }
+      });
+    } finally {
+      listener.pending = false;
+    }
   }
 
   /** The DJ app's party takes the booth; without one, a simulated DJ plays there. */
@@ -194,8 +303,10 @@ export class Simulation {
     this.#boothPending = true;
     try {
       if (external && virtual) {
+        virtual[1].alignment?.close();
         virtual[1].peer.close();
         this.#hosts.delete(virtual[0]);
+        this.#plannerStatus = null;
       } else if (!external && !virtual) {
         const pa = this.#pa;
         await this.#openHost('booth', BOOTH_NAME, pa?.x ?? 0, pa?.y ?? 0, true);
@@ -227,13 +338,111 @@ export class Simulation {
     this.#calibratedMembers = members.join(',');
     this.#field.clear();
     this.#version++;
-    const booth = this.#booth();
-    for (const [id, phone] of this.#phones) {
-      if (!booth || phone.sessionCode !== booth.sessionCode || !members.includes(id)) continue;
-      const result = this.#report.devices.find((device) => device.id === id);
-      phone.sync = result?.alignment?.calibrated ? 'in_sync' : 'calibrating';
-    }
+    this.#sendReports();
     return this.#report;
+  }
+
+  /** Every booth device reports what its microphone measured (docs/PROTOCOL.md §9.3). */
+  #sendReports(): void {
+    const booth = this.#booth();
+    const report = this.#report;
+    if (!booth || !report) return;
+    const boothHost = [...this.#hosts.values()].find((host) => host.booth);
+    const djHostId = this.#externalSessions().find((session) => session.code === booth.sessionCode)?.hostPeerId;
+    const peerIdOf = (deviceId: string): string | undefined => {
+      const device = this.scene.devices.find((entry) => entry.id === deviceId);
+      if (device?.kind === 'pa') return boothHost?.peer.peerId ?? djHostId;
+      const phone = this.#phones.get(deviceId);
+      return phone?.sessionCode === booth.sessionCode ? phone.peer?.peerId : undefined;
+    };
+    for (const [id, client] of this.#alignmentClients()) {
+      const device = this.scene.devices.find((entry) => entry.id === id);
+      if (!device) continue;
+      client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS);
+      client.report(report.observations[id] ?? [], peerIdOf);
+    }
+  }
+
+  /** The booth's devices that take part in alignment, by scene id. */
+  #alignmentClients(): Array<[string, AlignmentClient]> {
+    const booth = this.#booth();
+    if (!booth) return [];
+    const clients: Array<[string, AlignmentClient]> = [];
+    const pa = this.#pa;
+    const boothHost = [...this.#hosts.values()].find((host) => host.booth);
+    if (pa && boothHost?.alignment) clients.push([pa.id, boothHost.alignment]);
+    const reference = this.scene.devices.find((entry) => entry.kind === 'reference');
+    if (reference && this.#listener.alignment && this.#listener.sessionCode === booth.sessionCode) {
+      clients.push([reference.id, this.#listener.alignment]);
+    }
+    for (const [id, phone] of this.#phones) {
+      if (phone.alignment && phone.sessionCode === booth.sessionCode) clients.push([id, phone.alignment]);
+    }
+    return clients;
+  }
+
+  /**
+   * How the booth plays with the delays its devices accepted. A DJ-app PA plays at 0: the DJ app does
+   * not feed it, so that is the only delay it accepts. Gains stay neutral until the planner sets them.
+   */
+  #plannedPlayback(): Map<string, Playback> {
+    const playback = new Map<string, Playback>();
+    const report = this.#report;
+    const latencyError = (id: string) => (report?.devices.find((device) => device.id === id)?.latency.errorMs ?? 0) / 1000;
+    const clients = new Map(this.#alignmentClients());
+    for (const device of this.scene.devices) {
+      if (device.kind === 'reference') continue;
+      const client = clients.get(device.id);
+      const delayS = client ? client.targetDelayS() : device.kind === 'pa' && this.#booth() ? 0 : null;
+      if (delayS === null) continue;
+      playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id) });
+    }
+    return playback;
+  }
+
+  alignment(): AlignmentView {
+    const devices: AlignmentView['devices'] = {};
+    for (const [id, client] of this.#alignmentClients()) {
+      const planned = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
+      devices[id] = { ...client.status(), plannerState: planned?.state ?? null };
+    }
+    const playback = this.#plannedPlayback();
+    let spread: number | null = null;
+    if (playback.size > 0) {
+      const listening = onGround(this.scene.terrain, this.scene.listeningPoint.x, this.scene.listeningPoint.y, LISTENER_HEIGHT_M);
+      const arrivals = arrivalsAt(this.scene, playback, listening).filter((arrival) => isPrimary(arrival.kind as Path['kind']));
+      const loudest = Math.max(...arrivals.map((arrival) => arrival.levelDb));
+      // Speakers more than 10 dB under the loudest are masked there, as in the spread map.
+      const heard = arrivals.filter((arrival) => arrival.levelDb >= loudest - 10).map((arrival) => arrival.timeS);
+      if (heard.length) spread = Math.round((Math.max(...heard) - Math.min(...heard)) * 1e6) / 1000;
+    }
+    return { planner: this.#plannerStatus, devices, listeningPointSpreadMs: spread, measuredPoints: this.#measuredPoints(playback) };
+  }
+
+  #measuredPoints(planned: ReadonlyMap<string, Playback>): AlignmentView['measuredPoints'] {
+    const report = this.#report;
+    if (!report) return [];
+    const spreadAt = (point: ReturnType<typeof micPosition>, playback: ReadonlyMap<string, Playback>) => {
+      const first = new Map<string, number>();
+      for (const arrival of arrivalsAt(this.scene, playback, point, undefined, {})) {
+        if (isPrimary(arrival.kind as Path['kind'])) first.set(arrival.deviceId, Math.min(first.get(arrival.deviceId) ?? Infinity, arrival.timeS));
+      }
+      const times = [...first.values()];
+      return Math.round((Math.max(...times) - Math.min(...times)) * 1e6) / 1000;
+    };
+    const result: AlignmentView['measuredPoints'] = [];
+    for (const [deviceId, observations] of Object.entries(report.observations)) {
+      const device = this.scene.devices.find((entry) => entry.id === deviceId);
+      const speakers = [...new Set(observations
+        .filter((observation) => observation.relevance >= DEFAULT_PLANNER_OPTIONS.minRelevance)
+        .map((observation) => observation.emitterId))].filter((id) => planned.has(id));
+      if (!device || speakers.length < 2) continue;
+      const subset = (source: ReadonlyMap<string, Playback>) => new Map(speakers.map((id) => [id, source.get(id)!]));
+      const unaligned = new Map(speakers.map((id) => [id, { delayS: 0, gainDb: 0, timingErrorS: planned.get(id)!.timingErrorS }]));
+      const point = micPosition(this.scene, device);
+      result.push({ deviceId, speakers, plannedMs: spreadAt(point, subset(planned)), unalignedMs: spreadAt(point, unaligned) });
+    }
+    return result;
   }
 
   get report(): CalibrationReport | null {
@@ -244,7 +453,9 @@ export class Simulation {
   field(mode: PlaybackMode = this.settings.playback): FieldMap {
     let field = this.#field.get(mode);
     if (!field) {
-      const playback = new Map<string, Playback>(Object.entries(this.#report?.playback[mode] ?? {}));
+      const playback = mode === 'planned'
+        ? this.#plannedPlayback()
+        : new Map<string, Playback>(Object.entries(this.#report?.playback[mode] ?? {}));
       const pa = this.#pa;
       if (playback.size === 0 && pa) playback.set(pa.id, { delayS: 0, gainDb: 0, timingErrorS: 0 });
       field = computeField(this.scene, playback);
@@ -314,6 +525,7 @@ export class Simulation {
         throw error;
       }
       phone.peer = peer;
+      phone.alignment = new AlignmentClient(peer, capabilitiesOf(device, this.scene.paLookaheadS), this.#nowNanos, this.#alignmentChanged);
       phone.sessionCode = sessionCode;
       phone.sync = 'joining';
       phone.joinedAt = this.#now();
@@ -340,6 +552,8 @@ export class Simulation {
 
   #disconnect(phone: PhoneState): void {
     const peer = phone.peer;
+    phone.alignment?.close();
+    phone.alignment = null;
     phone.peer = null;
     phone.sessionCode = null;
     phone.sync = 'joining';
@@ -421,7 +635,12 @@ export class Simulation {
     const detector = choice('detector', ['matched', 'phat'] as const);
     const music = flag('musicDuringCalibration');
     const autoPlayers = flag('autoPlayers');
-    const playback = choice('playback', ['estimated', 'ideal', 'none'] as const);
+    const playback = choice('playback', PLAYBACK_MODES);
+    const mode = choice('calibrationMode', ['probe', 'announce'] as const);
+    const slots = number('announceSlots', 1, 6);
+    const lookahead = number('paLookaheadS', 0, 2);
+    const syncScale = number('clockSyncScale', 0.05, 2);
+    if (slots !== undefined && !Number.isInteger(slots)) throw new RangeError('announceSlots must be an integer');
 
     let acoustic = false;
     if (temperature !== undefined) { this.scene.air.temperatureC = temperature; acoustic = true; }
@@ -431,6 +650,28 @@ export class Simulation {
     if (probe !== undefined) { this.scene.probe = PROBES[probe]!; acoustic = true; }
     if (detector !== undefined) { this.scene.estimator.detector = detector; acoustic = true; }
     if (music !== undefined) { this.scene.musicDuringCalibration = music; acoustic = true; }
+    if (mode !== undefined) { this.scene.calibrationMode = mode; acoustic = true; }
+    if (slots !== undefined) { this.scene.announce.slots = slots; acoustic = true; }
+    if (lookahead !== undefined) {
+      this.scene.paLookaheadS = lookahead;
+      const pa = this.#pa;
+      const boothHost = [...this.#hosts.values()].find((host) => host.booth);
+      if (pa && boothHost?.alignment) {
+        boothHost.alignment.capabilities = capabilitiesOf(pa, lookahead);
+        acoustic = true;
+      }
+    }
+    if (syncScale !== undefined) {
+      // How well §2 clock sync works: scales every device's residual and the uncertainty it reports.
+      this.#clockSyncScale = syncScale;
+      for (const device of this.scene.devices) {
+        const base = this.#baseSync.get(device.id);
+        if (!base) continue;
+        device.syncErrorS = base.errorS * syncScale;
+        device.clockUncertaintyS = base.uncertaintyS * syncScale;
+      }
+      acoustic = true;
+    }
     if (autoPlayers !== undefined) this.settings.autoPlayers = autoPlayers;
     if (playback !== undefined) this.settings.playback = playback;
     if (acoustic) this.#sceneChanged();
@@ -455,6 +696,11 @@ export class Simulation {
         bounds: this.scene.terrain.bounds,
         devices: this.scene.devices.map((device) => ({ ...device, ground: groundUnder(this.scene, device.x, device.y) })),
         reflectors: this.scene.reflectors,
+        structures: this.scene.structures,
+        calibrationMode: this.scene.calibrationMode,
+        announceSlots: this.scene.announce.slots,
+        paLookaheadS: this.scene.paLookaheadS,
+        clockSyncScale: this.#clockSyncScale,
         noise: this.scene.noise,
         listeningPoint: this.scene.listeningPoint,
         air: this.scene.air,
@@ -471,6 +717,7 @@ export class Simulation {
         sessionCode: phone.sessionCode, sync: phone.sync, ui: now - phone.uiSeenAt <= UI_TIMEOUT_MS,
       }])),
       report: this.#report,
+      alignment: this.alignment(),
     };
   }
 }

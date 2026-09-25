@@ -332,6 +332,31 @@ describe('AcousticPlanner', () => {
     assert.deepEqual(states(planner), { dj: 'aligned', near: 'aligned', late: 'excluded' });
   });
 
+  test('a speaker linked only to its own microphone aligns with nobody, so it gets no plan', () => {
+    const planner = new AcousticPlanner();
+    for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
+    planner.report('A', reportOf([observe('A', 300_000)]), 0);
+    planner.report('B', reportOf([observe('B', 300_000)]), 0);
+    assert.equal(planner.solve(0).size, 0);
+    assert.deepEqual(states(planner), { A: 'unmeasured', B: 'unmeasured' });
+  });
+
+  test('a masked contributor neither constrains nor needs to be coherent at a point', () => {
+    const quiet = (peerId: string, propagationNanos: number) => ({ ...observe(peerId, propagationNanos), relevance: 0.1 });
+    const planner = new AcousticPlanner();
+    for (const id of ['A', 'B', 'C', 'R1', 'R2', 'R3']) planner.addMember(id, 'speaker');
+    for (const id of ['A', 'B', 'C']) planner.report(id, reportOf([]), 0);
+    // The §49.2 triangle again, but C is 20 dB under A at R3, so R3 does not count.
+    planner.report('R1', reportOf([observe('A', 10 * MS), observe('B', 50 * MS)]), 0);
+    planner.report('R2', reportOf([observe('B', 10 * MS), observe('C', 30 * MS)]), 0);
+    planner.report('R3', reportOf([observe('A', 10 * MS), quiet('C', 60 * MS)]), 0);
+    const plans = planner.solve(0);
+    // A − B = 40 and B − C = 20 hold exactly; nothing pulls them apart.
+    assert.deepEqual(delays(plans), { A: 60 * MS, B: 20 * MS, C: 0 });
+    assert.deepEqual(Object.values(states(planner)).slice(0, 3), ['aligned', 'aligned', 'aligned']);
+    assert.equal(planner.status().maxArrivalSpreadNanos, 0);
+  });
+
   test('imprecise, unknown-peer, and unreported observations do not connect a speaker', () => {
     const planner = new AcousticPlanner();
     for (const id of ['A', 'B']) planner.addMember(id, 'speaker');

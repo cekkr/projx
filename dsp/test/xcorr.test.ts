@@ -163,6 +163,71 @@ describe('band-limited cross-correlation', () => {
     assert.ok(Math.abs(peak.value - 0.02) < 0.004, `gain ${peak.value}`);
   });
 
+  test('the reference bank matches single-reference correlation, one forward transform per block', () => {
+    const fs = 48_000;
+    const n = 4096;
+    const length = 1024;
+    const low = Math.floor((17_000 * n) / fs);
+    const high = Math.ceil((20_000 * n) / fs);
+    const bands: Array<[number, number]> = [[17_000, 18_500], [18_500, 20_000], [17_000, 20_000]];
+    const noise = gaussian(random(3));
+    const recording = Float32Array.from({ length: n }, (_, i) =>
+      0.3 * chirp(i - 700.4, length, 17_000, 18_500, fs) + 0.1 * chirp(i - 1900, length, 18_500, 20_000, fs) + 0.01 * noise());
+    const { input, output } = dsp.configureXcorr(n);
+
+    // Single-reference results, each with its reference loaded over the same band.
+    const expected: Float32Array[][] = [];
+    for (const [f0, f1] of bands) {
+      const perMode: Float32Array[] = [];
+      for (const phat of [false, true]) {
+        for (let i = 0; i < length; i++) input[i] = chirp(i, length, f0, f1, fs);
+        dsp.setXcorrReference(length, low, high);
+        input.set(recording);
+        dsp.computeXcorr(phat);
+        perMode.push(Float32Array.from(output));
+      }
+      expected.push(perMode);
+    }
+
+    dsp.setXcorrBand(low, high);
+    for (const [index, [f0, f1]] of bands.entries()) {
+      for (let i = 0; i < length; i++) input[i] = chirp(i, length, f0, f1, fs);
+      assert.equal(dsp.addXcorrBankReference(length).slot, index);
+    }
+    assert.equal(dsp.xcorrBankCount, bands.length);
+    input.set(recording);
+    dsp.transformXcorrBlock();
+    for (const [index, perMode] of expected.entries()) {
+      for (const [mode, phat] of [false, true].entries()) {
+        dsp.computeXcorrBank(index, phat);
+        assert.deepEqual(Float32Array.from(output), perMode[mode], `reference ${index}, phat=${phat}`);
+      }
+    }
+    // Each coded chirp finds its own copy, and reads its gain.
+    dsp.computeXcorrBank(0, false);
+    assert.ok(Math.abs(dsp.xcorrFirstPeak(0, n - length + 1, 0.15)!.lag - 700.4) < 1);
+    dsp.computeXcorrBank(1, false);
+    const second = dsp.xcorrFirstPeak(0, n - length + 1, 0.05)!;
+    assert.ok(Math.abs(second.lag - 1900) < 1 && Math.abs(second.value - 0.1) < 0.01, JSON.stringify(second));
+  });
+
+  test('the reference bank has fixed limits', () => {
+    const { slots, bins } = dsp.xcorrBankLimits;
+    assert.deepEqual({ slots, bins }, { slots: 16, bins: 512 });
+    const { input } = dsp.configureXcorr(1024);
+    assert.equal(dsp.xcorrBankCount, 0);
+    assert.throws(() => dsp.addXcorrBankReference(64), RangeError, 'no band set');
+    assert.throws(() => dsp.setXcorrBand(0, 10), RangeError);
+    assert.throws(() => dsp.setXcorrBand(10, 512), RangeError);
+    dsp.setXcorrBand(10, 200);
+    input.fill(0.5, 0, 64);
+    for (let slot = 0; slot < slots; slot++) dsp.addXcorrBankReference(64);
+    assert.throws(() => dsp.addXcorrBankReference(64), RangeError, 'bank full');
+    assert.throws(() => dsp.computeXcorrBank(slots, false), RangeError);
+    dsp.setXcorrBand(10, 200);
+    assert.equal(dsp.xcorrBankCount, 0);
+  });
+
   test('rejects unsupported sizes and bands', () => {
     for (const size of [0, 128, 1000, 16_384]) {
       assert.throws(() => dsp.configureXcorr(size), RangeError, String(size));

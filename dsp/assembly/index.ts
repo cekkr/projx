@@ -12,6 +12,13 @@ export {
 } from './fft';
 export { meterAnalyze, meterBlockPtr, meterMaxFrames, meterPeak, meterSumSquares } from './meter';
 export {
+  xcorrBankAdd,
+  xcorrBankCompute,
+  xcorrBankCount,
+  xcorrBankEnergy,
+  xcorrBankMaxBins,
+  xcorrBankMaxSlots,
+  xcorrBankTransform,
   xcorrCompute,
   xcorrFirstPeak,
   xcorrInit,
@@ -23,6 +30,7 @@ export {
   xcorrOutputPtr,
   xcorrPeakValue,
   xcorrReferenceEnergy,
+  xcorrSetBand,
   xcorrSetReference,
   xcorrSize,
 } from './xcorr';

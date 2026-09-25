@@ -1,0 +1,153 @@
+// A simulated device's side of spatial alignment (docs/PROTOCOL.md §9): it turns its calibration
+// observations into an `acoustic.report`, verifies each `acoustic.plan` the way the native cores do
+// (with the TypeScript twin, acceptPlan), acknowledges it, and executes an accepted delay as a
+// jump-free trajectory.
+
+import {
+  acceptPlan,
+  BAND_COUNT,
+  BAND_EDGES_HZ,
+  MAX_OBSERVATIONS,
+  parseSpeakerPlan,
+  type ArrivalObservation,
+  type SpeakerCapabilities,
+  type SpeakerPlan,
+} from 'appx-node-helper/spatial';
+import type { Observation } from '../calibration/run.ts';
+import { speakerResponseDb } from '../world/propagation.ts';
+import type { Device } from '../world/scene.ts';
+import type { HelperPeer } from './helper-peer.ts';
+import { DelayTrajectory } from './trajectory.ts';
+
+/** How far ahead a phone buffers the program: the latest common delay it can execute. */
+export const PHONE_BUFFER_S = 2;
+/**
+ * The band observations are reported in. Announces sit at 17.6–20 kHz, above the §9 bands, so their
+ * timing stands for band 5 (5–16 kHz), whose paths behave most like theirs.
+ */
+export const OBSERVATION_BAND = 5;
+
+/** Bands a device reproduces: its loudspeaker is within 6 dB of nominal at the band's centre. */
+export function supportedBands(device: Pick<Device, 'speaker'>): boolean[] {
+  return Array.from({ length: BAND_COUNT }, (_, band) =>
+    speakerResponseDb(device, Math.sqrt(BAND_EDGES_HZ[band]! * BAND_EDGES_HZ[band + 1]!)) >= -6);
+}
+
+/** What a device can execute. The floor reference plays nothing; the PA's window is its look-ahead. */
+export function capabilitiesOf(device: Device, paLookaheadS: number): SpeakerCapabilities {
+  const seconds = device.kind === 'reference' ? 0 : device.kind === 'pa' ? paLookaheadS : PHONE_BUFFER_S;
+  return {
+    delayWindow: { minNanos: 0, maxNanos: Math.round(seconds * 1e9) },
+    bands: device.kind === 'reference' ? new Array<boolean>(BAND_COUNT).fill(false) : supportedBands(device),
+    maxBandSpreadNanos: 0,
+  };
+}
+
+export type PlanState = 'none' | 'accepted' | 'rejected';
+
+export interface DeviceAlignment {
+  planVersion: number;
+  state: PlanState;
+  reason: string | null;
+  /** Where its delay is heading, milliseconds; null before a plan. */
+  targetDelayMs: number | null;
+  /** Its delay now (it may be ramping), milliseconds. */
+  delayMs: number | null;
+}
+
+export class AlignmentClient {
+  readonly #peer: HelperPeer;
+  readonly #now: () => number;
+  #capabilities: SpeakerCapabilities;
+  #acceptedVersion = 0;
+  #lastPlan: SpeakerPlan | null = null;
+  #rejection: string | null = null;
+  #trajectory: DelayTrajectory | null = null;
+  readonly #unsubscribe: () => void;
+
+  readonly #onChange: () => void;
+
+  /** `now` is a monotonic clock in nanoseconds; `onChange` runs after each plan it answers. */
+  constructor(peer: HelperPeer, capabilities: SpeakerCapabilities, now: () => number, onChange: () => void = () => {}) {
+    this.#peer = peer;
+    this.#capabilities = capabilities;
+    this.#now = now;
+    this.#onChange = onChange;
+    this.#unsubscribe = peer.onMessage((message) => {
+      if (message.type === 'acoustic.plan') this.#onPlan(message);
+    });
+  }
+
+  get peer(): HelperPeer {
+    return this.#peer;
+  }
+
+  set capabilities(capabilities: SpeakerCapabilities) {
+    this.#capabilities = capabilities;
+  }
+
+  /** Sends the device's observations; `peerIdOf` maps scene device ids to session peer ids. */
+  report(observations: readonly Observation[], peerIdOf: (deviceId: string) => string | undefined): void {
+    const arrivals: ArrivalObservation[] = [];
+    for (const observation of [...observations].sort((a, b) => b.relevance - a.relevance)) {
+      const peerId = peerIdOf(observation.emitterId);
+      if (!peerId || arrivals.length >= MAX_OBSERVATIONS) continue;
+      arrivals.push({
+        peerId,
+        band: OBSERVATION_BAND,
+        propagationNanos: Math.round(observation.propagationS * 1e9),
+        sigmaNanos: Math.max(1, Math.round(observation.sigmaS * 1e9)),
+        ageNanos: 0,
+        relevance: Math.min(1, Math.max(0, observation.relevance)),
+      });
+    }
+    this.#peer.send({ type: 'acoustic.report', ...this.#capabilities, observations: arrivals });
+  }
+
+  #onPlan(message: Record<string, unknown>): void {
+    const parsed = parseSpeakerPlan(message);
+    if (!parsed.ok) {
+      if (typeof message.version === 'number' && Number.isSafeInteger(message.version) && message.version >= 1) {
+        this.#peer.send({ type: 'acoustic.ack', version: message.version, accepted: false, reason: 'bad_plan' });
+      }
+      return;
+    }
+    const plan = parsed.value;
+    this.#lastPlan = plan;
+    const rejection = acceptPlan(plan, this.#acceptedVersion, this.#capabilities);
+    if (rejection) {
+      this.#rejection = rejection;
+      this.#peer.send({ type: 'acoustic.ack', version: plan.version, accepted: false, reason: rejection });
+      this.#onChange();
+      return;
+    }
+    this.#rejection = null;
+    this.#acceptedVersion = plan.version;
+    const now = this.#now();
+    // Not playing yet: start at the target. Playing: ramp there without a jump.
+    if (this.#trajectory) this.#trajectory.retarget(plan.delayNanos, now);
+    else this.#trajectory = new DelayTrajectory(plan.delayNanos, now);
+    this.#peer.send({ type: 'acoustic.ack', version: plan.version, accepted: true });
+    this.#onChange();
+  }
+
+  /** The common delay it is heading to, seconds; null before an accepted plan. */
+  targetDelayS(): number | null {
+    return this.#trajectory ? this.#trajectory.targetDelayNanos / 1e9 : null;
+  }
+
+  status(): DeviceAlignment {
+    const now = this.#now();
+    return {
+      planVersion: this.#lastPlan?.version ?? 0,
+      state: this.#rejection ? 'rejected' : this.#trajectory ? 'accepted' : 'none',
+      reason: this.#rejection,
+      targetDelayMs: this.#trajectory ? this.#trajectory.targetDelayNanos / 1e6 : null,
+      delayMs: this.#trajectory ? this.#trajectory.delayNanos(now) / 1e6 : null,
+    };
+  }
+
+  close(): void {
+    this.#unsubscribe();
+  }
+}

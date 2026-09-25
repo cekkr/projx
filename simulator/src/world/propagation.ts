@@ -1,21 +1,31 @@
-// Sound paths from a loudspeaker to a listening position over the terrain: the direct (or
-// diffracted) path, the ground bounce, and first-order reflections from vertical surfaces (image
-// sources). Each path carries its delay, level change, and arrival direction.
+// Sound paths from a loudspeaker to a listening position over the terrain and past structures: the
+// direct (or terrain-diffracted) path, the ground bounce, first-order reflections from vertical
+// surfaces and facades (image sources), and, when a building or wall is in the way, the path through
+// its walls and the paths over and around it. Each path carries its delay, level change, phase, and
+// arrival direction. Levels depend on frequency: air, diffraction, walls and ground all filter.
 
 import { airAbsorptionDbPerMeter, speedOfSound } from './atmosphere.ts';
 import type { Device, Reflector, Scene } from './scene.ts';
-import { distance, groundImage, heightAt, obstruction, onGround, type Vec3 } from './terrain.ts';
+import { aroundPaths, crossing, facades, overPath, sideOf, wallLossDb, type Crossing } from './structures.ts';
+import { distance, groundImage, groundReflection, heightAt, obstruction, onGround, type Vec3 } from './terrain.ts';
 
-export type PathKind = 'direct' | 'diffracted' | 'ground' | 'reflection';
+/**
+ * `direct`: line of sight. `diffracted`: over a ridge of the terrain. `transmitted`: through the walls of
+ * a building or a wall. `over` / `around`: diffracted over its roof or crest, or past its corners.
+ * `ground`: the ground bounce. `reflection`: off a reflector or a facade.
+ */
+export type PathKind = 'direct' | 'diffracted' | 'transmitted' | 'over' | 'around' | 'ground' | 'reflection';
 
 export interface Path {
   kind: PathKind;
-  /** Reflector id for `reflection` paths. */
+  /** Reflector, facade, or structure id for `reflection`, `over`, and `around` paths. */
   via?: string;
   lengthM: number;
   delayS: number;
   /** Level change relative to the source level at 1 m on axis, dB (spreading, air, obstacles). */
   gainDb: number;
+  /** Phase shift of the copy, radians (the ground bounce comes back nearly inverted). */
+  phaseRad: number;
   /** Direction the sound arrives from, as seen by the listener: degrees clockwise from north. */
   azimuthDeg: number;
   /** Elevation of the arrival, degrees above the horizon. */
@@ -25,8 +35,13 @@ export interface Path {
 export interface PropagationOptions {
   /** Include the ground bounce (small extra delay; matters for probes, not for echo maps). */
   ground?: boolean;
-  /** Include first-order reflections from the scene's reflectors. */
+  /** Include first-order reflections from the scene's reflectors and facades. */
   reflections?: boolean;
+}
+
+/** Paths that carry a speaker's first arrival, as opposed to its echoes. */
+export function isPrimary(kind: PathKind): boolean {
+  return kind !== 'ground' && kind !== 'reflection';
 }
 
 /** Where a device's loudspeaker is, in 3D. */
@@ -66,6 +81,21 @@ export function directivityDb(device: Pick<Device, 'kind' | 'facingDeg'>, from: 
   return Math.max(-25, 20 * Math.log10(Math.max(pattern, 1e-6)));
 }
 
+/** Gain of a second-order band-pass response with −3 dB corners `lowHz` and `highHz` at `frequencyHz`. */
+export function responseDb(frequencyHz: number, lowHz: number, highHz: number): number {
+  return -10 * Math.log10(1 + (lowHz / frequencyHz) ** 4) - 10 * Math.log10(1 + (frequencyHz / highHz) ** 4);
+}
+
+/** Loudspeaker output at `frequencyHz` relative to its nominal level. */
+export function speakerResponseDb(device: Pick<Device, 'speaker'>, frequencyHz: number): number {
+  return responseDb(frequencyHz, device.speaker.lowCutHz, device.speaker.highCutHz);
+}
+
+/** Microphone sensitivity at `frequencyHz` relative to its nominal sensitivity. */
+export function micResponseDb(device: Pick<Device, 'micHighCutHz'>, frequencyHz: number): number {
+  return -10 * Math.log10(1 + (frequencyHz / device.micHighCutHz) ** 4);
+}
+
 function spreadingDb(lengthM: number): number {
   return -20 * Math.log10(Math.max(lengthM, 0.05));
 }
@@ -99,10 +129,32 @@ function mirror(reflector: Reflector, point: Vec3): Vec3 {
   return { x: 2 * footX - point.x, y: 2 * footY - point.y, z: point.z };
 }
 
+type Surface = Reflector & { outward?: 1 | -1; structureId?: string };
+
+/** Free-standing reflectors plus every facade. */
+function surfaces(scene: Scene): Surface[] {
+  const result: Surface[] = [...scene.reflectors];
+  for (const structure of scene.structures) {
+    for (const facade of facades(scene.terrain, structure)) result.push({ ...facade, structureId: structure.id });
+  }
+  return result;
+}
+
+function crossings(scene: Scene, a: Vec3, b: Vec3, except?: string): Crossing[] {
+  const result: Crossing[] = [];
+  for (const structure of scene.structures) {
+    if (structure.id === except) continue;
+    const crossed = crossing(scene.terrain, structure, a, b);
+    if (crossed) result.push(crossed);
+  }
+  return result;
+}
+
 /**
- * Every path from `source` (a device) to the listening position `receiver`, for the band centred on
- * `frequencyHz`. The direct path becomes `diffracted` when the hill blocks the line of sight; its
- * length then runs over the ridge.
+ * Every path from `source` (a device) to the listening position `receiver`, at `frequencyHz`. When the
+ * hill blocks the line of sight the direct path becomes `diffracted` and runs over the ridge. When a
+ * structure blocks it, the sound arrives through the walls (`transmitted`, straight but quieter) and
+ * over and around the structure; any other structure on the way adds its own over-the-top loss.
  */
 export function propagate(
   scene: Scene,
@@ -116,48 +168,60 @@ export function propagate(
   const alpha = airAbsorptionDbPerMeter(frequencyHz, scene.air.temperatureC, scene.air.humidityPercent);
   const wavelength = c / frequencyHz;
   const paths: Path[] = [];
+  const make = (kind: PathKind, lengthM: number, lossDb: number, first: Vec3, last: Vec3, extra: Partial<Path> = {}): Path => ({
+    kind,
+    lengthM,
+    delayS: lengthM / c,
+    gainDb: spreadingDb(lengthM) - alpha * lengthM - lossDb + directivityDb(source, from, first),
+    phaseRad: 0,
+    ...arrival(last, receiver),
+    ...extra,
+  });
 
   const blocked = obstruction(scene.terrain, from, receiver, wavelength);
   const straight = distance(from, receiver);
   const directLength = blocked.edge ? distance(from, blocked.edge) + distance(blocked.edge, receiver) : straight;
   const firstLeg = blocked.edge ?? receiver;
-  paths.push({
-    kind: blocked.edge ? 'diffracted' : 'direct',
-    lengthM: directLength,
-    delayS: directLength / c,
-    gainDb: spreadingDb(directLength) - alpha * directLength - blocked.lossDb + directivityDb(source, from, firstLeg),
-    ...arrival(blocked.edge ?? from, receiver),
-  });
-
-  if (options.ground && !blocked.edge) {
-    const image = groundImage(scene.terrain, from, receiver);
-    const length = distance(image, receiver);
-    // Grass: about −4 dB per bounce at these frequencies.
-    paths.push({
-      kind: 'ground',
-      lengthM: length,
-      delayS: length / c,
-      gainDb: spreadingDb(length) - alpha * length - 4 + directivityDb(source, from, receiver),
-      ...arrival(image, receiver),
+  const obstacles = crossings(scene, from, receiver);
+  if (obstacles.length === 0) {
+    paths.push(make(blocked.edge ? 'diffracted' : 'direct', directLength, blocked.lossDb, firstLeg, blocked.edge ?? from));
+  } else {
+    const walls = obstacles.reduce((total, obstacle) => total + obstacle.walls * wallLossDb(obstacle.structure.surfaceDensityKgM2, frequencyHz), 0);
+    paths.push(make('transmitted', directLength, blocked.lossDb + walls, firstLeg, blocked.edge ?? from));
+    const overLoss = obstacles.map((obstacle) => overPath(obstacle, from, receiver, wavelength).attenuationDb);
+    obstacles.forEach((obstacle, index) => {
+      const others = overLoss.reduce((total, loss, other) => (other === index ? total : total + loss), 0);
+      const over = overPath(obstacle, from, receiver, wavelength);
+      paths.push(make('over', over.lengthM, blocked.lossDb + over.attenuationDb + others, over.via[0]!, over.via.at(-1)!, { via: obstacle.structure.id }));
+      for (const around of aroundPaths(obstacle.structure, from, receiver, wavelength)) {
+        paths.push(make('around', around.lengthM, blocked.lossDb + around.attenuationDb + others, around.via[0]!, around.via.at(-1)!, { via: obstacle.structure.id }));
+      }
     });
   }
 
+  if (options.ground && !blocked.edge && obstacles.length === 0) {
+    const image = groundImage(scene.terrain, from, receiver);
+    const length = distance(image, receiver);
+    const grazing = Math.asin(Math.min(1, Math.max(0, (receiver.z - image.z) / length)));
+    const bounce = groundReflection(frequencyHz, grazing, scene.terrain.flowResistivityKPa);
+    paths.push(make('ground', length, -bounce.gainDb, receiver, image, { phaseRad: bounce.phaseRad }));
+  }
+
   if (options.reflections) {
-    for (const reflector of scene.reflectors) {
-      const image = mirror(reflector, from);
-      const point = reflectionPoint(reflector, image, receiver);
+    for (const surface of surfaces(scene)) {
+      if (surface.outward && (sideOf(surface, from) !== surface.outward || sideOf(surface, receiver) !== surface.outward)) {
+        continue;
+      }
+      const image = mirror(surface, from);
+      const point = reflectionPoint(surface, image, receiver);
       if (!point) continue;
+      // First order only: a leg blocked by another structure loses the echo.
+      if (crossings(scene, from, point, surface.structureId).length || crossings(scene, point, receiver, surface.structureId).length) {
+        continue;
+      }
       const legs = [obstruction(scene.terrain, from, point, wavelength), obstruction(scene.terrain, point, receiver, wavelength)];
       const length = distance(image, receiver);
-      paths.push({
-        kind: 'reflection',
-        via: reflector.id,
-        lengthM: length,
-        delayS: length / c,
-        gainDb: spreadingDb(length) - alpha * length + reflector.reflectionDb
-          - legs.reduce((total, leg) => total + leg.lossDb, 0) + directivityDb(source, from, point),
-        ...arrival(point, receiver),
-      });
+      paths.push(make('reflection', length, -surface.reflectionDb + legs.reduce((total, leg) => total + leg.lossDb, 0), point, point, { via: surface.id }));
     }
   }
   return paths;
