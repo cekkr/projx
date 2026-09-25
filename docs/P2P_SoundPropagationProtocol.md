@@ -1,19 +1,19 @@
-# Modello matematico e algoritmico per un Sound System P2P distribuito
+# Mathematical and algorithmic model for a distributed P2P sound system
 
-Per una lettura guidata, partire dalle sezioni finali: ricostruiscono il ragionamento e rimandano alle formule di dettaglio.
+For a guided reading, start with the final sections: they develop the reasoning step by step and refer back to the detailed formulas.
 
-| Percorso | Contenuto |
+| Reading path | Contents |
 | --- | --- |
-| [§46 — Dallo spazio alle equazioni](#guida-spazio-temporale) | Quote, microfoni, compensazione, sistema fra vicini e adattamento delle zone. |
-| [§47 — Raccordo senza salti](#raccordo-senza-salti) | Accelerazione/decelerazione, drift, traiettorie e buffer. |
-| [§48 — Dispositivi e server](#calcolo-distribuito) | Budget di calcolo, piani versionati e gestione dei ritardi di rete. |
-| [§49 — Esempi e verifiche](#esempi-e-verifiche) | Calcoli numerici e casi da validare nel simulatore. |
+| [§46 — From space to equations](#guida-spazio-temporale) | Elevation, microphones, compensation, equations between neighbors, and zone adaptation. |
+| [§47 — Realignment without jumps](#raccordo-senza-salti) | Acceleration/deceleration, drift, trajectories, and buffers. |
+| [§48 — Devices and server](#calcolo-distribuito) | Computational budgets, versioned plans, and handling network delays. |
+| [§49 — Examples and checks](#esempi-e-verifiche) | Numerical calculations and cases to validate in the simulator. |
 
-## 1. Obiettivo
+## 1. Objective
 
-**Stato: proposta di modello, non implementata.** Questo documento esplora un'estensione spaziale e multibanda. Il contratto attuale rimane [PROTOCOL.md](PROTOCOL.md); formule, strutture e pseudo-codice qui sotto non introducono nuovi messaggi wire o capacità già disponibili nelle app.
+**Status: proposed model, not implemented.** This document explores a spatial and multiband extension. The current contract remains [PROTOCOL.md](PROTOCOL.md); the formulas, structures, and pseudocode below do not introduce new wire messages or capabilities already available in the apps.
 
-Si considera un insieme distribuito di $N$ speaker $S=\{S_1,\ldots,S_N\}$ connessi attraverso una rete P2P. Ogni speaker è descritto da:
+Consider a distributed set of $N$ speakers $S=\{S_1,\ldots,S_N\}$ connected through a P2P network. Each speaker is described by:
 
 $$
 S_i=\left(
@@ -22,66 +22,66 @@ S_i=\left(
 \right).
 $$
 
-| Simbolo | Significato |
+| Symbol | Meaning |
 | --- | --- |
-| $\mathbf{s}_i=(x_i,y_i,z_i)$ | Posizione tridimensionale nel modello locale. |
-| $R_i\in SO(3)$ | Rotazione dal riferimento della cassa a quello dell'ambiente, rappresentabile con un quaternione unitario. Include inclinazione verso l'alto o il basso e rotazione sul proprio asse. |
-| $D_i(\mathbf{u},f)$ | Diagramma di radiazione complesso su tutta la sfera: ampiezza e fase nella direzione locale unitaria $\mathbf{u}$, per frequenza. Non presuppone un cono o un unico asse di emissione. |
-| $\mathcal{K}_i$ | Capacità: bande riproducibili, risposta calibrata, limiti di livello, latenza hardware, filtri disponibili e possibilità di correzioni temporali per banda. |
-| $H_i(\mathbf{x},f)$ | Mappa del trasferimento acustico dalla cassa al punto 3D $\mathbf{x}$, comprensiva dell'ambiente, a controlli di compensazione neutri. |
-| $\mathbf{V}_{c,i}=[V_{c,i,0},\ldots,V_{c,i,5}]$ | Sei guadagni di ampiezza in dB, regolabili separatamente per banda di equalizzazione. |
-| $V_{d,i}=\delta_i$ | Un unico ritardo programmato comune allo speaker; il simbolo $V_d$ indica un tempo, non un volume. |
-| $\boldsymbol{\epsilon}_i=[\epsilon_{i,0},\ldots,\epsilon_{i,5}]$ | Piccole correzioni temporali opzionali delle bande, vincolate come in §14. |
-| $C_i$ | Clock locale, offset, drift e incertezza temporale. |
+| $\mathbf{s}_i=(x_i,y_i,z_i)$ | Three-dimensional position in the local model. |
+| $R_i\in SO(3)$ | Rotation from the speaker's coordinate frame to the environment's frame, representable by a unit quaternion. Includes upward or downward tilt and rotation about its own axis. |
+| $D_i(\mathbf{u},f)$ | Complex radiation pattern over the entire sphere: amplitude and phase in the local unit direction $\mathbf{u}$, for each frequency. Does not assume a cone or a single emission axis. |
+| $\mathcal{K}_i$ | Capabilities: reproducible bands, calibrated response, level limits, hardware latency, available filters, and support for per-band timing corrections. |
+| $H_i(\mathbf{x},f)$ | Map of acoustic transfer from the speaker to the 3D point $\mathbf{x}$, including the environment, with compensation controls at their neutral settings. |
+| $\mathbf{V}_{c,i}=[V_{c,i,0},\ldots,V_{c,i,5}]$ | Six amplitude gains in dB, independently adjustable for each equalization band. |
+| $V_{d,i}=\delta_i$ | A single scheduled delay shared by the speaker; the symbol $V_d$ denotes a time, not a volume. |
+| $\boldsymbol{\epsilon}_i=[\epsilon_{i,0},\ldots,\epsilon_{i,5}]$ | Small optional timing corrections for the bands, constrained as in §14. |
+| $C_i$ | Local clock, offset, drift, and timing uncertainty. |
 
-Il volume globale $V_i$ e i sei valori $\mathrm{EQ}_{i,b}$ sono una possibile parametrizzazione degli stessi guadagni: $V_{c,i,b}=V_i+\mathrm{EQ}_{i,b}$ (§23). Qui «canale» indica una banda di frequenza, non un canale stereo o una sorgente spaziale indipendente.
+The global volume $V_i$ and the six values $\mathrm{EQ}_{i,b}$ are one possible parameterization of the same gains: $V_{c,i,b}=V_i+\mathrm{EQ}_{i,b}$ (§23). Here, “channel” means a frequency band, not a stereo channel or an independent spatial source.
 
-Una cassa può irradiare prevalentemente verso l'alto, in più lobi oppure in tutte le direzioni. Può essere quasi omnidirezionale nei bassi e direzionale negli alti. Anche una sorgente idealmente omnidirezionale produce una copertura non uniforme in presenza di terreno, edifici e ostacoli: la copertura è descritta da $H_i$, non dal solo orientamento.
+A speaker can radiate mainly upward, in multiple lobes, or in all directions. It can be nearly omnidirectional at low frequencies and directional at high frequencies. Even an ideally omnidirectional source produces nonuniform coverage in the presence of terrain, buildings, and obstacles: coverage is described by $H_i$, not by orientation alone.
 
-I guadagni delle bande sono variabili distinte, soggette ai limiti della stessa cassa. I ritardi restano invece legati a $V_{d,i}$: non si trattano le sei bande come sei speaker con tempi di emissione arbitrari.
+Band gains are distinct variables, subject to the limits of the same speaker. Delays remain tied to $V_{d,i}$: the six bands are not treated as six speakers with arbitrary emission times.
 
-L'obiettivo è approssimare un campo acustico spazio-temporale desiderato:
+The objective is to approximate a desired spatiotemporal acoustic field:
 
 $$
-\boxed{\text{audio digitale}\rightarrow\text{emissione locale}
-\rightarrow\text{propagazione fisica}\rightarrow\text{percezione spaziale coerente}}
+\boxed{\text{digital audio}\rightarrow\text{local emission}
+\rightarrow\text{physical propagation}\rightarrow\text{coherent spatial perception}}
 $$
 
-Posizioni e mappe dettagliate restano locali; la calibrazione è automatica e non richiede distanze, orientamenti o ritardi digitati dall'utente. Audio microfonico e coordinate precise non vengono persistiti o trasmessi. Qualunque futuro scambio di stime derivate richiederà un contratto compatibile con i principi di privacy di AppX.
+Positions and detailed maps remain local; calibration is automatic and does not require users to enter distances, orientations, or delays. Microphone audio and precise coordinates are neither persisted nor transmitted. Any future exchange of derived estimates will require a contract compatible with AppX's privacy principles.
 
 ---
 
-## 2. Tre tempi differenti
+## 2. Three different times
 
-È fondamentale distinguere tre domini temporali.
+It is essential to distinguish three timing domains.
 
-### 2.1 Tempo di rete
+### 2.1 Network arrival time
 
-Il pacchetto contenente l'audio raggiunge lo speaker al tempo:
+The packet containing the audio reaches the speaker at time:
 
 $$
 T_i^{\mathrm{net}}
 $$
 
-Questo tempo è affetto da:
+This time is affected by:
 
 $$
-L_i=\text{latenza}
+L_i=\text{latency}
 $$
 
-e:
+and:
 
 $$
 J_i=\text{jitter}.
 $$
 
-Non deve determinare direttamente quando lo speaker suonerà.
+It must not directly determine when the speaker plays.
 
 ---
 
-### 2.2 Tempo di emissione
+### 2.2 Emission time
 
-Lo speaker viene programmato per iniziare un dato campione audio al tempo globale:
+The speaker is scheduled to start a given audio sample at global time:
 
 $$
 T_i^{\mathrm{emit}}.
@@ -89,9 +89,9 @@ $$
 
 ---
 
-### 2.3 Tempo di arrivo acustico
+### 2.3 Acoustic arrival time
 
-Il suono arriva in un punto dello spazio $\mathbf{x}$ al tempo:
+Sound reaches a point in space $\mathbf{x}$ at time:
 
 $$
 \boxed{
@@ -103,7 +103,7 @@ T_i^{\mathrm{emit}}
 }
 $$
 
-dove:
+where:
 
 $$
 d_i(\mathbf{x})
@@ -111,51 +111,51 @@ d_i(\mathbf{x})
 \|\mathbf{x}-\mathbf{s}_i\|
 $$
 
-e $c$ è la velocità del suono.
+and $c$ is the speed of sound.
 
-A circa $20\,{}^\circ\mathrm{C}$:
+At approximately $20\,{}^\circ\mathrm{C}$:
 
 $$
 c\simeq343\,\mathrm{m/s}.
 $$
 
-In conformità a [PROTOCOL.md §3](PROTOCOL.md#3-acoustic-compensation), per aria secca:
+In accordance with [PROTOCOL.md §3](PROTOCOL.md#3-acoustic-compensation), for dry air:
 
 $$
 c(T)=331.3\sqrt{1+T/273.15}
 $$
 
-con $T$ espresso in °C.
+with $T$ expressed in °C.
 
 ---
 
-## 3. Il look-ahead del DJ
+## 3. The DJ's look-ahead
 
-Supponiamo che il sistema riceva il contenuto musicale:
+Suppose the system receives the music content:
 
 $$
 L_{\mathrm{pre}}=10\,\mathrm{s}
 $$
 
-prima della sua effettiva esecuzione.
+before it is actually played.
 
-Questi 10 secondi non sono un delay acustico.
+These 10 seconds are not an acoustic delay.
 
-Sono una **finestra temporale di pianificazione**.
+They are a **planning time window**.
 
-Se un campione appartiene all'evento musicale:
+If a sample belongs to the musical event:
 
 $$
 T_0
 $$
 
-ogni peer deve riceverlo prima di:
+each peer must receive it before:
 
 $$
 T_i^{\mathrm{emit}}-T_{\mathrm{decode}}.
 $$
 
-Quindi la condizione minima è:
+The minimum condition is therefore:
 
 $$
 T_i^{\mathrm{net}}
@@ -163,7 +163,7 @@ T_i^{\mathrm{net}}
 T_i^{\mathrm{emit}}-T_{\mathrm{decode}}.
 $$
 
-La rete può quindi avere latenze diverse purché:
+The network can therefore have different latencies provided that:
 
 $$
 \boxed{
@@ -171,31 +171,31 @@ T_i^{\mathrm{net}}\ll T_i^{\mathrm{emit}}
 }
 $$
 
-e il buffer assorba jitter e ritrasmissioni.
+and the buffer absorbs jitter and retransmissions.
 
-Il network distribuisce quindi il **futuro**, mentre l'acustica decide esattamente quando quel futuro deve essere trasformato in suono.
+The network thus distributes the **future**, while acoustics determines exactly when that future must be turned into sound.
 
 ---
 
-## 4. Campo temporale desiderato
+## 4. Desired timing field
 
-La parte più importante consiste nel non imporre necessariamente:
+The key point is that we do not necessarily impose:
 
 $$
 T_i^{\mathrm{emit}}=T_j^{\mathrm{emit}}.
 $$
 
-Questo produrrebbe riproduzione digitale simultanea, ma non necessariamente propagazione acustica corretta.
+This would produce simultaneous digital playback, but not necessarily correct acoustic propagation.
 
-Introduciamo invece un **campo temporale desiderato**:
+Instead, we introduce a **desired timing field**:
 
 $$
 \Psi(\mathbf{x})
 $$
 
-che indica quando il fronte acustico dovrebbe raggiungere ogni punto dello spazio.
+which specifies when the acoustic wavefront should reach each point in space.
 
-Un'onda proveniente da una sorgente virtuale $\mathbf{o}$ può essere descritta da:
+A wave from a virtual source $\mathbf{o}$ can be described by:
 
 $$
 \boxed{
@@ -205,7 +205,7 @@ $$
 }
 $$
 
-e quindi:
+and therefore:
 
 $$
 T^{\mathrm{desired}}(\mathbf{x})
@@ -213,9 +213,9 @@ T^{\mathrm{desired}}(\mathbf{x})
 T_0+\Psi(\mathbf{x}).
 $$
 
-Il sound system distribuito cerca di approssimare questo campo. La scelta di una sorgente virtuale è un esempio; §46.5 definisce come adattare il campo fra zone usando le misure e i vincoli delle casse.
+The distributed sound system seeks to approximate this field. Choosing a virtual source is one example; §46.5 defines how to adapt the field between zones using measurements and speaker constraints.
 
-Per lo speaker $i$:
+For speaker $i$:
 
 $$
 T_i^{\mathrm{arrival}}(\mathbf{x})
@@ -224,7 +224,7 @@ T_0+\delta_i+
 \frac{\|\mathbf{x}-\mathbf{s}_i\|}{c}.
 $$
 
-Definiamo quindi l'errore temporale:
+We then define the timing error:
 
 $$
 \boxed{
@@ -237,7 +237,7 @@ r_i(\mathbf{x})
 }
 $$
 
-Idealmente:
+Ideally:
 
 $$
 r_i(\mathbf{x})=0.
@@ -245,11 +245,11 @@ $$
 
 ---
 
-## 5. Geometria, radiazione e mappa acustica 3D
+## 5. Geometry, radiation, and the 3D acoustic map
 
-### 5.1 Direzione nel riferimento della cassa
+### 5.1 Direction in the speaker's coordinate frame
 
-Per un punto $\mathbf{x}\ne\mathbf{s}_i$:
+For a point $\mathbf{x}\ne\mathbf{s}_i$:
 
 $$
 d_i(\mathbf{x})=\|\mathbf{x}-\mathbf{s}_i\|,
@@ -258,7 +258,7 @@ d_i(\mathbf{x})=\|\mathbf{x}-\mathbf{s}_i\|,
 \frac{\mathbf{x}-\mathbf{s}_i}{d_i(\mathbf{x})}.
 $$
 
-Azimut ed elevazione si ricavano da $\mathbf{u}_i=(u_x,u_y,u_z)$:
+Azimuth and elevation are obtained from $\mathbf{u}_i=(u_x,u_y,u_z)$:
 
 $$
 \theta_i=\operatorname{atan2}(u_y,u_x),
@@ -266,13 +266,13 @@ $$
 \phi_i=\operatorname{atan2}(u_z,\sqrt{u_x^2+u_y^2}).
 $$
 
-Si valuta quindi $D_i(\mathbf{u}_i,f)$, equivalentemente $D_i(\theta_i,\phi_i,f)$. Il diagramma copre tutta la sfera, comprese le direzioni verticali; ai poli si usa direttamente il vettore, senza richiedere un azimut definito. Una normalizzazione possibile è $\max_{\mathbf{u}}|D_i(\mathbf{u},f)|=1$, separando la sensibilità assoluta della cassa. Per una sorgente idealmente omnidirezionale $D_i=1$ e $R_i$ non modifica la radiazione.
+We then evaluate $D_i(\mathbf{u}_i,f)$, equivalently $D_i(\theta_i,\phi_i,f)$. The pattern covers the entire sphere, including vertical directions; at the poles, the vector is used directly without requiring a defined azimuth. One possible normalization is $\max_{\mathbf{u}}|D_i(\mathbf{u},f)|=1$, separating out the speaker's absolute sensitivity. For an ideally omnidirectional source, $D_i=1$ and $R_i$ does not change the radiation.
 
-La dipendenza della direttività da angolo e frequenza è illustrata anche nel modello [COMSOL — Loudspeaker Driver](https://doc.comsol.com/6.4/doc/com.comsol.help.models.aco.loudspeaker_driver/loudspeaker_driver.html). Un diagramma sferico non presuppone simmetria di rotazione.
+The dependence of directivity on angle and frequency is also illustrated in the [COMSOL — Loudspeaker Driver](https://doc.comsol.com/6.4/doc/com.comsol.help.models.aco.loudspeaker_driver/loudspeaker_driver.html) model. A spherical pattern does not assume rotational symmetry.
 
-### 5.2 Dalla radiazione alla propagazione nell'ambiente
+### 5.2 From radiation to propagation through the environment
 
-$D_i$ descrive la sorgente; $H_i(\mathbf{x},f)$ descrive ciò che raggiunge il punto. Una possibile approssimazione per percorsi è:
+$D_i$ describes the source; $H_i(\mathbf{x},f)$ describes what reaches the point. One possible path-based approximation is:
 
 $$
 H_i(\mathbf{x},f)=F_i(f)
@@ -282,13 +282,13 @@ G_{i,p}(\mathbf{x},f)\,
 e^{-j2\pi f\tau_{i,p}(\mathbf{x})}.
 $$
 
-$F_i$ è la risposta elettroacustica di riferimento, esclusa la latenza hardware comune già compensata dallo scheduler. Ogni percorso $p$ ha una direzione di partenza locale $\mathbf{u}_{i,p}$, un tempo di viaggio $\tau_{i,p}$ e un fattore complesso $G_{i,p}$ per divergenza geometrica, assorbimento, riflessioni e diffrazione. La fase dovuta al tempo di viaggio è già nell'esponenziale e non va contata di nuovo in $G_{i,p}$.
+$F_i$ is the reference electroacoustic response, excluding the common hardware latency already compensated by the scheduler. Each path $p$ has a local departure direction $\mathbf{u}_{i,p}$, a travel time $\tau_{i,p}$, and a complex factor $G_{i,p}$ accounting for geometric spreading, absorption, reflections, and diffraction. The phase due to travel time is already in the exponential and must not be counted again in $G_{i,p}$.
 
-Terreno, edifici e ostacoli modificano i percorsi e i loro coefficienti in modo dipendente dalla frequenza. Una riflessione può raggiungere il pubblico anche se la cassa punta verso l'alto; un ostacolo può creare coperture molto diverse tra bassi e alti. Una singola distanza o un cono di apertura non rappresentano questi casi.
+Terrain, buildings, and obstacles alter the paths and their coefficients in a frequency-dependent way. A reflection can reach the audience even when the speaker points upward; an obstacle can create very different coverage at low and high frequencies. A single distance or coverage cone cannot represent these cases.
 
-La somma di percorsi è un'approssimazione, non un solver d'onda completo: vicino alla cassa o in campi complessi si preferiscono trasferimenti misurati. Si memorizzano campioni locali di $H_i$, confidenza e istante della misura su una griglia adattiva (§35). Le misure tra peer vincolano solo i punti osservati; interpolazione e modello non rendono automaticamente nota tutta la mappa 3D. Movimento, rotazione o variazioni ambientali richiedono una nuova stima.
+The path sum is an approximation, not a complete wave solver: near the speaker or in complex fields, measured transfer functions are preferred. Local samples of $H_i$, confidence, and measurement time are stored on an adaptive grid (§35). Measurements between peers constrain only the observed points; interpolation and modeling do not automatically reveal the entire 3D map. Movement, rotation, or environmental changes require a new estimate.
 
-Per banda si ricava una mappa energetica:
+An energy map is derived for each band:
 
 $$
 c_{i,b}(\mathbf{x})=
@@ -297,15 +297,15 @@ c_{i,b}(\mathbf{x})=
 \qquad c_{ki,b}=c_{i,b}(\mathbf{x}_k).
 $$
 
-Si conservano separatamente primo arrivo affidabile, fase e dispersione temporale: la sola energia non basta per sincronizzare. Le formule geometriche di §2–§9 sono il caso di percorso diretto in campo libero, con correzioni di banda nulle; ostacoli e percorsi multipli richiedono $H_i$ e tempi misurati. In quel caso le superfici di uguale arrivo non sono necessariamente iperboloidi.
+The first reliable arrival, phase, and temporal dispersion are retained separately: energy alone is insufficient for synchronization. The geometric formulas in §2–§9 describe the direct-path, free-field case with zero band corrections; obstacles and multiple paths require $H_i$ and measured times. In that case, equal-arrival surfaces are not necessarily hyperboloids.
 
 ---
 
-## 6. Punti e superfici di reset temporale
+## 6. Timing reset points and surfaces
 
-Consideriamo due speaker $i$ e $j$.
+Consider two speakers $i$ and $j$.
 
-La differenza dei tempi d'arrivo in $\mathbf{x}$ è:
+The difference in arrival times at $\mathbf{x}$ is:
 
 $$
 \boxed{
@@ -319,13 +319,13 @@ d_i(\mathbf{x})-d_j(\mathbf{x})
 }
 $$
 
-I punti nei quali i due segnali arrivano contemporaneamente soddisfano:
+Points where the two signals arrive simultaneously satisfy:
 
 $$
 \Delta t_{ij}(\mathbf{x})=0.
 $$
 
-Quindi:
+Therefore:
 
 $$
 \boxed{
@@ -335,57 +335,57 @@ c(\delta_j-\delta_i)
 }
 $$
 
-In due dimensioni questa relazione genera generalmente una **iperbole**.
+In two dimensions, this relationship generally produces a **hyperbola**.
 
-In tre dimensioni genera un **iperboloide**.
+In three dimensions, it produces a **hyperboloid**.
 
-Questa superficie rappresenta un vero e proprio:
+This surface represents an actual:
 
 $$
-\boxed{\text{reset temporale}}
+\boxed{\text{timing reset}}
 $$
 
-tra i due speaker.
+between the two speakers.
 
-Se:
+If:
 
 $$
 \delta_i=\delta_j
 $$
 
-si ottiene:
+we obtain:
 
 $$
 d_i=d_j,
 $$
 
-ovvero il piano bisettore tra le due sorgenti.
+that is, the perpendicular bisector plane between the two sources.
 
 ---
 
-## 7. Caso monodimensionale: posizione esatta del reset
+## 7. One-dimensional case: exact reset position
 
-Consideriamo due speaker posti su una stessa linea e separati da:
+Consider two speakers on the same line, separated by:
 
 $$
 D.
 $$
 
-Poniamo lo speaker $i$ a $x=0$ e lo speaker $j$ a $x=D$.
+Place speaker $i$ at $x=0$ and speaker $j$ at $x=D$.
 
-Nel segmento compreso tra loro:
+Within the segment between them:
 
 $$
 d_i=x
 $$
 
-e:
+and:
 
 $$
 d_j=D-x.
 $$
 
-La condizione di simultaneità è:
+The simultaneity condition is:
 
 $$
 \delta_i+\frac{x}{c}
@@ -393,13 +393,13 @@ $$
 \delta_j+\frac{D-x}{c}.
 $$
 
-Da cui:
+This gives:
 
 $$
 2x=D+c(\delta_j-\delta_i)
 $$
 
-e quindi:
+and therefore:
 
 $$
 \boxed{
@@ -411,39 +411,39 @@ D+c(\delta_j-\delta_i)
 }
 $$
 
-Questa formula è estremamente utile.
+This formula is extremely useful.
 
-Modificando semplicemente:
+Simply changing:
 
 $$
 \delta_j-\delta_i
 $$
 
-si può **spostare fisicamente nello spazio il punto nel quale il fronte acustico passa da uno speaker all'altro**.
+can **physically move the point in space where the acoustic wavefront passes from one speaker to the other**.
 
-Non è quindi obbligatorio sincronizzare tutto ovunque.
+It is therefore not necessary to synchronize everything everywhere.
 
-Si può progettare dove la sincronizzazione debba avvenire.
+We can design where synchronization should occur.
 
 ---
 
-## 8. Zone di assestamento
+## 8. Alignment zones
 
-Nel mondo reale non serve imporre:
+In the real world, it is not necessary to impose:
 
 $$
 \Delta t=0
 $$
 
-con precisione matematica assoluta.
+with absolute mathematical precision.
 
-Definiamo una tolleranza:
+Define a tolerance:
 
 $$
 \varepsilon_t.
 $$
 
-Una zona temporalmente coerente può essere definita come:
+A temporally coherent zone can be defined as:
 
 $$
 \boxed{
@@ -458,7 +458,7 @@ R_{ij}
 }
 $$
 
-Possiamo aggiungere un vincolo sull'intensità:
+We can add an intensity constraint:
 
 $$
 |L_i(\mathbf{x})-L_j(\mathbf{x})|
@@ -466,7 +466,7 @@ $$
 \varepsilon_L
 $$
 
-ottenendo una zona di assestamento:
+obtaining an alignment zone:
 
 $$
 Z_{ij}
@@ -479,38 +479,38 @@ Z_{ij}
 \right\}.
 $$
 
-Nelle zone $Z_{ij}$ si può progettare un hand-off graduale della responsabilità acustica da uno speaker all'altro, verificando anche fase e bande. §46.6 distingue lo spostamento del confine dalla larghezza fisicamente ottenibile della zona coerente.
+Within zones $Z_{ij}$, a gradual handoff of acoustic responsibility from one speaker to another can be designed, also checking phase and bands. §46.6 distinguishes moving the boundary from the physically achievable width of the coherent zone.
 
 ---
 
-## 9. Fase
+## 9. Phase
 
-Per una frequenza $f$:
+For a frequency $f$:
 
 $$
 \lambda=\frac{c}{f}.
 $$
 
-La fase dovuta a un delay $\Delta t$ è:
+The phase associated with a delay $\Delta t$ is:
 
 $$
 \Delta\varphi=
 2\pi f\Delta t.
 $$
 
-Due segnali sono in fase quando:
+Two signals are in phase when:
 
 $$
 \Delta\varphi=2\pi m
 $$
 
-con:
+with:
 
 $$
 m\in\mathbb{Z}.
 $$
 
-Quindi:
+Therefore:
 
 $$
 \boxed{
@@ -518,7 +518,7 @@ $$
 }
 $$
 
-e geometricamente:
+and geometrically:
 
 $$
 d_i-d_j+
@@ -527,27 +527,27 @@ c(\delta_i-\delta_j)
 m\frac{c}{f}.
 $$
 
-Esistono quindi molte superfici di allineamento di fase per una singola frequenza.
+There are therefore many phase-alignment surfaces for a single frequency.
 
-Tuttavia, per un segnale musicale broadband, la condizione realmente robusta è:
+For a broadband music signal, however, the truly robust condition is:
 
 $$
 m=0
 $$
 
-cioè:
+that is:
 
 $$
 \Delta t\simeq0.
 $$
 
-Una compensazione di $2\pi$ valida a 1 kHz non è infatti necessariamente valida a 500 Hz o 8 kHz.
+A $2\pi$ compensation valid at 1 kHz is not necessarily valid at 500 Hz or 8 kHz.
 
 ---
 
-## 10. Coerenza broadband
+## 10. Broadband coherence
 
-Per valutare più frequenze contemporaneamente si può definire:
+To evaluate multiple frequencies simultaneously, we can define:
 
 $$
 C_{ij}(\mathbf{x})
@@ -565,35 +565,35 @@ w_b
 }.
 $$
 
-Con:
+With:
 
 $$
 -1\le C_{ij}\le1.
 $$
 
-Valori vicini a:
+Values close to:
 
 $$
 C=1
 $$
 
-indicano elevata coerenza.
+indicate high coherence.
 
-Una versione normalizzata tra 0 e 1 è:
+A version normalized between 0 and 1 is:
 
 $$
 C'=\frac{1+C}{2}.
 $$
 
-Questa quantità può contribuire a decidere se due speaker possano collaborare nella stessa zona. $\Delta\phi_{ij,b}$ deve includere fase dei trasferimenti, filtri e correzioni $\epsilon$ non già conteggiate in $\Delta t_{ij}$. Le bande prive di energia o confidenza non partecipano alla media. Uno score basso suggerisce di rivedere guadagni e copertura sotto il vincolo sui delay di §14, senza autorizzare separazioni temporali arbitrarie.
+This quantity can help determine whether two speakers can cooperate in the same zone. $\Delta\phi_{ij,b}$ must include the phase of transfer functions, filters, and $\epsilon$ corrections not already counted in $\Delta t_{ij}$. Bands with no energy or confidence do not contribute to the average. A low score suggests revisiting gains and coverage under the delay constraint in §14, without authorizing arbitrary temporal separation.
 
 ---
 
-## 11. Misurazione della propagazione tramite microfoni
+## 11. Measuring propagation with microphones
 
-Ogni speaker può utilizzare un microfono per misurare ciò che riceve dagli altri peer.
+Each speaker can use a microphone to measure what it receives from other peers.
 
-Il campo registrato dal microfono $j$ è:
+The field captured by microphone $j$ is:
 
 $$
 y_j(t)
@@ -606,33 +606,33 @@ m(t)
 n(t)
 $$
 
-dove:
+where:
 
 $$
 p_i(t)
 $$
 
-è il segnale di misura emesso dal peer $i$;
+is the measurement signal emitted by peer $i$;
 
 $$
 h_{ji}(t)
 $$
 
-è la risposta impulsiva del percorso $i\rightarrow j$;
+is the impulse response of the path $i\rightarrow j$;
 
 $$
 m(t)
 $$
 
-è il contenuto musicale;
+is the music content;
 
 $$
 n(t)
 $$
 
-è il rumore.
+is the noise.
 
-Nel dominio delle frequenze:
+In the frequency domain:
 
 $$
 Y_j(f)
@@ -642,21 +642,21 @@ $$
 
 ---
 
-## 12. Pilot acustici e FFT
+## 12. Acoustic pilots and FFT
 
-Il sistema può associare ai peer segnali pilota noti.
+The system can assign known pilot signals to peers.
 
-Questi possono essere, a seconda dell'hardware:
+Depending on the hardware, these may be:
 
-segnali near-ultrasonic o ultrasonic, chirp, sequenze pseudo-casuali, codici ortogonali, piccoli gruppi OFDM oppure segnali contenuti nello spettro udibile ma mascherati dal contenuto musicale.
+near-ultrasonic or ultrasonic signals, chirps, pseudorandom sequences, orthogonal codes, small OFDM groups, or signals within the audible spectrum but masked by the music content.
 
-L'obiettivo è conoscere esattamente:
+The objective is to know exactly:
 
 $$
 P_i(f).
 $$
 
-Il ricevitore può quindi stimare:
+The receiver can then estimate:
 
 $$
 \boxed{
@@ -670,9 +670,9 @@ Y_j(f)P_i^*(f)
 }
 $$
 
-quando i pilot risultano sufficientemente separabili.
+when the pilots are sufficiently separable.
 
-Una stima basata sugli spettri incrociati è:
+An estimate based on cross-spectra is:
 
 $$
 \boxed{
@@ -686,39 +686,39 @@ S_{PP}(f)+\epsilon
 }
 $$
 
-ed è generalmente più robusta in presenza di rumore.
+and is generally more robust in the presence of noise.
 
 ---
 
-## 13. Canali di misura e canali di controllo sono differenti
+## 13. Measurement channels and control channels are different
 
-L'equalizzatore possiede sei soli gradi di libertà:
+The equalizer has only six degrees of freedom:
 
 $$
 B=6.
 $$
 
-La misura FFT può invece possedere:
+The FFT measurement, however, can have:
 
 $$
 M\gg6
 $$
 
-bin.
+bins.
 
-Per esempio:
+For example:
 
 $$
 M=512
 $$
 
-o:
+or:
 
 $$
 M=2048.
 $$
 
-Questo permette di misurare dettagliatamente:
+This allows detailed measurement of:
 
 $$
 H_{ji}(f_0),
@@ -727,9 +727,9 @@ H_{ji}(f_1),
 H_{ji}(f_M)
 $$
 
-e soltanto successivamente comprimere l'informazione nei sei canali di controllo.
+before compressing the information into the six control channels.
 
-Una possibile suddivisione iniziale è:
+One possible initial division is:
 
 $$
 B_0=40\text{–}120\,\mathrm{Hz}
@@ -755,7 +755,7 @@ $$
 B_5=5\text{–}16\,\mathrm{kHz}.
 $$
 
-Per ogni banda:
+For each band:
 
 $$
 A_{ji,b}
@@ -770,21 +770,21 @@ w_f|H_{ji}(f)|^2
 }.
 $$
 
-In questo modo l'algoritmo può sapere, per esempio, che:
+This lets the algorithm determine, for example, that:
 
 $$
 S_i\rightarrow S_j
 $$
 
-trasmette molto efficacemente i bassi ma pochissimo gli alti.
+transmits low frequencies very effectively but high frequencies very poorly.
 
 ---
 
 ## 14. Group delay
 
-La risposta in frequenza contiene anche informazione temporale.
+The frequency response also contains timing information.
 
-Il group delay è:
+Group delay is:
 
 $$
 \boxed{
@@ -795,17 +795,17 @@ $$
 }
 $$
 
-e può essere utilizzato per stimare come diverse componenti spettrali raggiungano il ricevitore.
+and can be used to estimate how different spectral components reach the receiver.
 
-Nella pratica conviene inoltre calcolare la risposta impulsiva:
+In practice, it is also useful to compute the impulse response:
 
 $$
 h(t)=\operatorname{IFFT}(H(f))
 $$
 
-e ricercare il primo percorso significativo.
+and look for the first significant path.
 
-La distanza acustica stimata può quindi essere:
+The estimated acoustic distance can then be:
 
 $$
 d_{ji}
@@ -816,20 +816,20 @@ c
 \right).
 $$
 
-Questa misura permette di ottenere una distanza acustica anche senza conoscere esattamente la posizione geometrica dei peer.
+This measurement provides an acoustic distance even without knowing the exact geometric positions of the peers.
 
-Se il percorso diretto è ostruito, questa è una lunghezza di percorso equivalente, non necessariamente la distanza euclidea. La misura deve inoltre separare offset di clock e latenze di acquisizione/emissione dal tempo di propagazione.
+If the direct path is obstructed, this is an equivalent path length, not necessarily the Euclidean distance. The measurement must also separate clock offsets and capture/emission latencies from propagation time.
 
-### 14.1 Un ritardo comune, correzioni di banda limitate
+### 14.1 One common delay, bounded band corrections
 
-Per ogni banda attiva $b$ definiamo il ritardo comandato:
+For each active band $b$, define the commanded delay:
 
 $$
 \boxed{\delta_{i,b}=V_{d,i}+\epsilon_{i,b}},
 \qquad V_{d,i}=\delta_i.
 $$
 
-Fissiamo la convenzione $\min_b\epsilon_{i,b}=0$ e imponiamo:
+Set the convention $\min_b\epsilon_{i,b}=0$ and impose:
 
 $$
 \boxed{0\le\epsilon_{i,b}\le\Delta_i^{\mathrm{band}}},
@@ -837,69 +837,69 @@ $$
 \boxed{\max_b\delta_{i,b}-\min_b\delta_{i,b}\le\Delta_i^{\mathrm{band}}}.
 $$
 
-Il limite è sullo scarto **fra qualunque coppia di bande**, non soltanto fra bande adiacenti. Come parametro iniziale di progetto si può sperimentare $\Delta_i^{\mathrm{band}}\le3\,\mathrm{ms}$; non è una soglia universale di inudibilità né una garanzia di coerenza di fase. Il valore definitivo va validato per hardware, filtri e contenuto. Per esempio, correzioni di 0, 1 e 3 ms rispettano un limite di 3 ms; correzioni di 0, 2 e 4 ms lo violano anche se ogni scarto adiacente è soltanto 2 ms. In assenza di supporto o calibrazione affidabile, $\Delta_i^{\mathrm{band}}=0$ e tutte le bande condividono esattamente lo stesso ritardo.
+The limit applies to the difference **between any pair of bands**, not just adjacent bands. As an initial design parameter, $\Delta_i^{\mathrm{band}}\le3\,\mathrm{ms}$ can be tested; this is neither a universal inaudibility threshold nor a guarantee of phase coherence. The final value must be validated for the hardware, filters, and content. For example, corrections of 0, 1, and 3 ms satisfy a 3 ms limit; corrections of 0, 2, and 4 ms violate it even though each adjacent difference is only 2 ms. Without support or reliable calibration, $\Delta_i^{\mathrm{band}}=0$ and all bands share exactly the same delay.
 
-Il vincolo riguarda l'emissione della cassa, non le differenze di arrivo prodotte dall'ambiente: un'eco può essere molto più tarda e non autorizza un delay indipendente della relativa banda. Inoltre un equalizzatore a sei bande non implica sei linee di ritardo: le correzioni richiedono una realizzazione DSP compatibile, dichiarata in $\mathcal{K}_i$.
+The constraint concerns the speaker's emission, not arrival differences caused by the environment: an echo can arrive much later and does not authorize an independent delay for its band. Furthermore, a six-band equalizer does not imply six delay lines: the corrections require a compatible DSP implementation, declared in $\mathcal{K}_i$.
 
-La fase dei filtri e la risposta della cassa introducono a loro volta group delay ([Julius O. Smith — Phase and Group Delay](https://www.dsprelated.com/freebooks/filters/Phase_Group_Delay.html)). Perciò il solo limite sui parametri $\epsilon$ non basta: la calibrazione deve verificare anche la dispersione effettiva della catena di emissione, inclusi EQ e crossover, sulle bande utili e nelle zone di sovrapposizione. Se $\ell_{i,b}$ è il ritardo residuo calibrato della catena nella banda, rispetto alla latenza comune, si richiede anche $\max_b(\ell_{i,b}+\epsilon_{i,b})-\min_b(\ell_{i,b}+\epsilon_{i,b})\le\Delta_i^{\mathrm{band}}$. Le stime devono avere confidenza sufficiente e la verifica della risposta completa deve coprire la dispersione interna alle bande, che una sola media non descrive. Non si deve contare due volte la latenza comune né invertire automaticamente il group delay ambientale per ricavare $\epsilon$.
+Filter phase and speaker response also introduce group delay ([Julius O. Smith — Phase and Group Delay](https://www.dsprelated.com/freebooks/filters/Phase_Group_Delay.html)). Limiting the $\epsilon$ parameters alone is therefore insufficient: calibration must also check the actual dispersion of the emission chain, including EQ and crossovers, across the useful bands and overlap regions. If $\ell_{i,b}$ is the calibrated residual delay of the chain in that band, relative to the common latency, we also require $\max_b(\ell_{i,b}+\epsilon_{i,b})-\min_b(\ell_{i,b}+\epsilon_{i,b})\le\Delta_i^{\mathrm{band}}$. Estimates must have sufficient confidence, and verification of the full response must cover dispersion within bands, which a single average cannot describe. The common latency must not be counted twice, and environmental group delay must not be automatically inverted to obtain $\epsilon$.
 
-Il solver temporale mantiene $V_{d,i}$ come variabile principale e usa eventuali $\epsilon_{i,b}$ soltanto per piccole correzioni calibrate. Se la coerenza richiede correzioni oltre il limite, si rivedono copertura e guadagni o si esclude la banda dalla collaborazione. Ogni soluzione deve essere causale e rientrare nel look-ahead disponibile. Nell'implementazione futura ritardi e istanti saranno interi in nanosecondi su clock monotono, applicati contro il clock audio hardware.
+The timing solver keeps $V_{d,i}$ as its main variable and uses any $\epsilon_{i,b}$ only for small calibrated corrections. If coherence requires corrections beyond the limit, coverage and gains are revised or the band is excluded from cooperation. Every solution must be causal and fit within the available look-ahead. In the future implementation, delays and instants will be integer nanoseconds on a monotonic clock, applied against the audio hardware clock.
 
 ---
 
-## 15. Frequenze non udibili
+## 15. Inaudible frequencies
 
-L'utilizzo di frequenze sopra la normale banda musicale può rendere la misura quasi invisibile all'ascoltatore, ma non deve essere assunto automaticamente che ogni frequenza scelta sia realmente impercettibile.
+Using frequencies above the normal music band can make the measurement almost unnoticeable to the listener, but it must not be assumed that every chosen frequency is genuinely imperceptible.
 
-La banda utilizzabile dipende da sample rate, risposta del tweeter, risposta del microfono, filtri ADC/DAC, non linearità e ambiente.
+The usable band depends on sample rate, tweeter response, microphone response, ADC/DAC filters, nonlinearities, and the environment.
 
-Con:
+With:
 
 $$
 f_s=48\,\mathrm{kHz}
 $$
 
-la frequenza di Nyquist è:
+the Nyquist frequency is:
 
 $$
 24\,\mathrm{kHz}.
 $$
 
-La regione disponibile sopra la normale banda musicale è quindi relativamente piccola.
+The available region above the normal music band is therefore relatively small.
 
-Inoltre le frequenze elevate vengono assorbite e direzionate molto più fortemente.
+High frequencies also undergo much stronger absorption and directionality.
 
-Questo, però, non rappresenta soltanto un problema: è esattamente uno dei fenomeni che il sistema vuole misurare.
+This is not only a problem, however: it is precisely one of the phenomena the system aims to measure.
 
 ---
 
-## 16. Assegnazione dei pilot con algebra discreta
+## 16. Assigning pilots using discrete algebra
 
-Con migliaia di speaker non è possibile assegnare una frequenza unica a ciascuno.
+With thousands of speakers, assigning a unique frequency to each one is not possible.
 
-Costruiamo quindi un grafo:
+We therefore build a graph:
 
 $$
 G_P=(V,E_P)
 $$
 
-dove:
+where:
 
 $$
 (i,j)\in E_P
 $$
 
-se i pilot di $i$ e $j$ potrebbero interferire nella stessa regione.
+if the pilots of $i$ and $j$ could interfere in the same region.
 
-Il problema dei pilot diventa quindi un problema di **colorazione del grafo**.
+The pilot problem thus becomes a **graph coloring** problem.
 
-Si cerca:
+We seek:
 
 $$
 \operatorname{color}(i)\in\{1,\ldots,C\}
 $$
 
-tale che:
+such that:
 
 $$
 (i,j)\in E_P
@@ -907,9 +907,9 @@ $$
 \operatorname{color}(i)\neq \operatorname{color}(j).
 $$
 
-Lo stesso pilot può quindi essere riutilizzato da speaker sufficientemente lontani.
+The same pilot can then be reused by speakers that are sufficiently far apart.
 
-Ogni colore può rappresentare una combinazione:
+Each color can represent a combination:
 
 $$
 \boxed{
@@ -921,9 +921,9 @@ $$
 }
 $$
 
-rendendo possibile uno spatial reuse simile a quello delle reti wireless.
+allowing spatial reuse similar to wireless networks.
 
-Pseudo-codice:
+Pseudocode:
 
 ```pseudo
 function assignPilotResources(graph):
@@ -943,56 +943,56 @@ function assignPilotResources(graph):
 
 ---
 
-## 17. Grafo acustico sparso
+## 17. Sparse acoustic graph
 
-Non è necessario mantenere:
+There is no need to maintain:
 
 $$
 N^2
 $$
 
-relazioni.
+relationships.
 
-Ogni speaker mantiene soltanto i peer acusticamente significativi:
+Each speaker maintains only the acoustically significant peers:
 
 $$
 N_i=
 \{j_1,j_2,\ldots,j_K\}.
 $$
 
-Con:
+With:
 
 $$
 K\ll N.
 $$
 
-Ad esempio:
+For example:
 
 $$
 K=16
 $$
 
-oppure:
+or:
 
 $$
 K=32.
 $$
 
-Un arco viene mantenuto se:
+An edge is retained if:
 
 $$
 \max_b A_{ji,b}>A_{\mathrm{min}}
 $$
 
-oppure se il peer appartiene ai $K$ contributori più importanti.
+or if the peer is among the $K$ most important contributors.
 
-La complessità passa quindi da:
+Complexity therefore changes from:
 
 $$
 O(N^2)
 $$
 
-a:
+to:
 
 $$
 \boxed{
@@ -1000,7 +1000,7 @@ O(NK)
 }
 $$
 
-e per $K$ costante:
+and for constant $K$:
 
 $$
 O(N).
@@ -1008,50 +1008,50 @@ $$
 
 ---
 
-## 18. Modello fisico completo
+## 18. Complete physical model
 
-Sia $X(f)$ lo spettro del programma musicale e $W_{i,b}(f)$ la risposta complessa del filtro di banda, inclusa la sua fase. Il controllo della cassa è:
+Let $X(f)$ be the spectrum of the music program and $W_{i,b}(f)$ the complex response of the band filter, including its phase. The speaker control is:
 
 $$
 U_i(f)=\sum_{b=0}^{5}W_{i,b}(f)\,
 10^{V_{c,i,b}/20}\,e^{-j2\pi f\epsilon_{i,b}}.
 $$
 
-I filtri sono progettati per ricostruire il segnale a guadagni unitari e correzioni nulle, con latenza comune nota. Nella formula $W_{i,b}$ è riferito al tempo di emissione: la latenza comune del banco, compensata dallo scheduler, è rimossa dalla sua fase; restano le differenze di fase fra bande. Questa è una possibile realizzazione a banco di filtri; altre architetture EQ devono fornire la propria risposta complessa equivalente.
+The filters are designed to reconstruct the signal at unity gains and zero corrections, with a known common latency. In the formula, $W_{i,b}$ is referenced to emission time: the filter bank's common latency, compensated by the scheduler, is removed from its phase; phase differences between bands remain. This is one possible filter-bank implementation; other EQ architectures must provide their equivalent complex response.
 
-La pressione nel punto $\mathbf{x}_k$ è:
+The pressure at point $\mathbf{x}_k$ is:
 
 $$
 \boxed{P_k(f)=X(f)\sum_i H_i(\mathbf{x}_k,f)\,
 U_i(f)\,e^{-j2\pi fV_{d,i}}}.
 $$
 
-Qui $H_{ki}(f)=H_i(\mathbf{x}_k,f)$ è il trasferimento di §5. Non contiene i guadagni e i ritardi di controllo già espressi in $U_i$ e $V_{d,i}$. Le misure con controlli attivi devono tenerne conto e riferirsi alla stessa configurazione di riferimento, senza dividere per bande mute o non eccitate.
+Here, $H_{ki}(f)=H_i(\mathbf{x}_k,f)$ is the transfer function from §5. It does not contain the control gains and delays already expressed in $U_i$ and $V_{d,i}$. Measurements with active controls must account for them and use the same reference configuration, without dividing by muted or unexcited bands.
 
-Il livello quadratico di pressione è proporzionale a $|P_k(f)|^2$ e include le interferenze. Solo in condizioni di propagazione appropriate lo si può convertire direttamente in intensità mediante l'impedenza acustica. È il modello da usare per verificare fase e transizioni fra bande; il modello energetico seguente è un'approssimazione per il controllo lento.
+The squared pressure level is proportional to $|P_k(f)|^2$ and includes interference. It can be converted directly to intensity using acoustic impedance only under appropriate propagation conditions. This is the model to use when checking phase and transitions between bands; the following energy model is an approximation for slow control.
 
 ---
 
-## 19. Modello semplificato per il controllo real-time
+## 19. Simplified model for real-time control
 
-Definiamo $q_{i,b}=10^{V_{c,i,b}/10}$ come fattore di potenza **relativo** al livello di riferimento consentito dall'utente, non come potenza acustica assoluta. Per bande sufficientemente separate e contributi la cui interferenza è trascurabile o mediata:
+Define $q_{i,b}=10^{V_{c,i,b}/10}$ as a power factor **relative** to the reference level allowed by the user, not as absolute acoustic power. For sufficiently separated bands and contributions whose interference is negligible or averaged out:
 
 $$
 \boxed{E_{k,b}\simeq E_b^{\mathrm{ref}}
 \sum_{i\in N(k)}c_{ki,b}q_{i,b}}.
 $$
 
-$E_b^{\mathrm{ref}}$ è l'energia del programma nella banda; nelle formule di ottimizzazione successive $E_{k,b}$ e il target $T_{k,b}$ sono normalizzati per questa energia, così che $E_{k,b}\simeq\sum_i c_{ki,b}q_{i,b}$. Le bande senza energia utile non forniscono un errore affidabile. L'errore è $e_{k,b}=E_{k,b}-T_{k,b}$.
+$E_b^{\mathrm{ref}}$ is the program energy in the band; in the optimization formulas that follow, $E_{k,b}$ and the target $T_{k,b}$ are normalized by this energy, so that $E_{k,b}\simeq\sum_i c_{ki,b}q_{i,b}$. Bands without useful energy do not provide a reliable error. The error is $e_{k,b}=E_{k,b}-T_{k,b}$.
 
-Con lo stesso programma emesso da più casse, i termini incrociati possono essere importanti: questo modello non prevede cancellazioni, rinforzi di fase o l'effetto dei delay. Il risultato va verificato con §18 nelle regioni di sovrapposizione.
+When several speakers emit the same program, cross terms can be significant: this model does not predict cancellations, constructive interference, or the effect of delays. The result must be checked using §18 in overlap regions.
 
-Le bande hanno guadagni distinti, ma condividono potenza disponibile, headroom e limiti hardware. Per quelle attive si impone $-24\le V_{c,i,b}\le0$ dB, quindi $10^{-24/10}\le q_{i,b}\le1$; una banda non supportata è esclusa e muta. I limiti hardware possono restringere ulteriormente l'insieme ammissibile. Il guadagno ricostruito, anche ai crossover e durante le transizioni, non deve amplificare rispetto al livello scelto dall'utente. Ogni aggiornamento di §21–§22 va proiettato su questi vincoli, inclusi quelli condivisi; un target irraggiungibile non autorizza boost.
+The bands have distinct gains but share available power, headroom, and hardware limits. Active bands are constrained to $-24\le V_{c,i,b}\le0$ dB, hence $10^{-24/10}\le q_{i,b}\le1$; an unsupported band is excluded and muted. Hardware limits can further restrict the feasible set. The reconstructed gain, including at crossovers and during transitions, must not amplify beyond the level chosen by the user. Every update in §21–§22 must be projected onto these constraints, including the shared ones; an unreachable target does not authorize boosting.
 
 ---
 
-## 20. Funzione costo per volume ed EQ
+## 20. Cost function for volume and EQ
 
-Una funzione costo semplice è:
+A simple cost function is:
 
 $$
 J_E=
@@ -1061,7 +1061,7 @@ w_{k,b}
 e_{k,b}^2.
 $$
 
-Aggiungiamo una penalizzazione sulle variazioni temporali:
+Add a penalty on changes over time:
 
 $$
 J_{\mathrm{smooth}}
@@ -1071,7 +1071,7 @@ J_{\mathrm{smooth}}
 (q_{i,b}-q_{i,b}^{\mathrm{old}})^2.
 $$
 
-Aggiungiamo regolarizzazione spettrale:
+Add spectral regularization:
 
 $$
 J_{\mathrm{spectral}}
@@ -1081,7 +1081,7 @@ J_{\mathrm{spectral}}
 (q_{i,b+1}-q_{i,b})^2.
 $$
 
-La funzione completa diventa:
+The complete function becomes:
 
 $$
 \boxed{
@@ -1094,13 +1094,13 @@ J_{\mathrm{spectral}}
 }
 $$
 
-Questo impedisce che l'algoritmo produca continuamente EQ aggressive e instabili.
+This prevents the algorithm from continually producing aggressive, unstable EQ settings.
 
 ---
 
-## 21. Aggiornamento distribuito
+## 21. Distributed update
 
-Il gradiente locale è:
+The local gradient is:
 
 $$
 \frac{\partial J}{\partial q_{i,b}}
@@ -1115,7 +1115,7 @@ e_{k,b}
 R_{\mathrm{spectral}}.
 $$
 
-Per le bande interne:
+For interior bands:
 
 $$
 R_{\mathrm{spectral}}
@@ -1124,7 +1124,7 @@ R_{\mathrm{spectral}}
 (2q_{i,b}-q_{i,b-1}-q_{i,b+1}).
 $$
 
-L'aggiornamento è:
+The update is:
 
 $$
 \boxed{
@@ -1137,7 +1137,7 @@ q_{i,b}
 }
 $$
 
-con learning rate:
+with learning rate:
 
 $$
 \eta\ll1.
@@ -1145,9 +1145,9 @@ $$
 
 ---
 
-## 22. Normalizzazione rispetto al numero di peer
+## 22. Normalization by the number of peers
 
-Per evitare che uno speaker con 30 vicini reagisca trenta volte più violentemente di uno speaker con due vicini:
+To prevent a speaker with 30 neighbors from reacting thirty times more strongly than a speaker with two neighbors:
 
 $$
 \boxed{
@@ -1163,7 +1163,7 @@ c_{ki,b}e_{k,b}
 }
 $$
 
-e quindi:
+and therefore:
 
 $$
 q_{i,b}^{\mathrm{new}}
@@ -1173,15 +1173,15 @@ $$
 
 ---
 
-## 23. Conversione in volume + sei bande EQ
+## 23. Conversion to volume + six-band EQ
 
-Per ogni banda attiva:
+For each active band:
 
 $$
 V_{c,i,b}=g_{i,b}=10\log_{10}(q_{i,b}).
 $$
 
-Con tutte e sei le bande attive, una parametrizzazione equivalente è:
+With all six bands active, an equivalent parameterization is:
 
 $$
 \boxed{V_i=\frac16\sum_{b=0}^{5}V_{c,i,b}},
@@ -1189,19 +1189,19 @@ $$
 \boxed{\mathrm{EQ}_{i,b}=V_{c,i,b}-V_i}.
 $$
 
-Ne segue $\sum_b\mathrm{EQ}_{i,b}=0$. Con meno bande attive la media usa soltanto quelle; per le bande mute $q=0$ si conserva un flag di esclusione e non si calcola $\log(0)$.
+It follows that $\sum_b\mathrm{EQ}_{i,b}=0$. With fewer active bands, the average uses only those bands; for muted bands with $q=0$, an exclusion flag is retained and $\log(0)$ is not computed.
 
-Un valore EQ relativo positivo non autorizza amplificazione: il controllo effettivo resta $V_i+\mathrm{EQ}_{i,b}=V_{c,i,b}\le0$ dB, con verifica della risposta ricostruita di §19. Sono sei controlli di livello distinti, non sette gradi di libertà. La regolarizzazione spettrale di §20 ne favorisce la continuità senza imporre che siano uguali.
+A positive relative EQ value does not authorize amplification: the effective control remains $V_i+\mathrm{EQ}_{i,b}=V_{c,i,b}\le0$ dB, with the reconstructed response verified as in §19. These are six distinct level controls, not seven degrees of freedom. The spectral regularization in §20 encourages continuity without requiring them to be equal.
 
-Questa libertà sui livelli non si estende ai ritardi: $\delta_{i,b}=V_{d,i}+\epsilon_{i,b}$ conserva il vincolo comune di §14.
+This freedom in levels does not extend to delays: $\delta_{i,b}=V_{d,i}+\epsilon_{i,b}$ retains the common constraint in §14.
 
 ---
 
-## 24. Ottimizzazione temporale per zone e bande
+## 24. Timing optimization by zone and band
 
-Discretizziamo l'ambiente in punti $X=\{\mathbf{x}_1,\ldots,\mathbf{x}_M\}$. La zona $\Omega_{i,b}$ identifica i punti nei quali la banda $b$ della cassa $i$ contribuisce utilmente. Sia $\tau_{i,k,b}$ il primo arrivo affidabile stimato per quella banda, dopo la compensazione della latenza hardware comune; in campo libero ideale vale $d_i(\mathbf{x}_k)/c$.
+Discretize the environment into points $X=\{\mathbf{x}_1,\ldots,\mathbf{x}_M\}$. Zone $\Omega_{i,b}$ identifies the points where band $b$ of speaker $i$ makes a useful contribution. Let $\tau_{i,k,b}$ be the estimated first reliable arrival for that band after compensating for common hardware latency; in an ideal free field, it equals $d_i(\mathbf{x}_k)/c$.
 
-Definiamo:
+Define:
 
 $$
 r_{i,k,b}=V_{d,i}+\epsilon_{i,b}+\tau_{i,k,b}-\Psi(\mathbf{x}_k),
@@ -1213,7 +1213,7 @@ J_i^{\mathrm{time}}=
 w_{ikb}\,r_{i,k,b}^2.
 $$
 
-I pesi non negativi riflettono rilevanza acustica, confidenza e priorità di ascolto. Bande mute, misure inaffidabili e zone non coperte hanno peso nullo. A zone, pesi e correzioni $\epsilon$ fissati, il ritardo **comune** ottimale non vincolato è:
+The nonnegative weights reflect acoustic relevance, confidence, and listening priority. Muted bands, unreliable measurements, and uncovered zones have zero weight. With zones, weights, and $\epsilon$ corrections fixed, the optimal unconstrained **common** delay is:
 
 $$
 \boxed{V_{d,i}^*=
@@ -1222,17 +1222,17 @@ $$
 {\sum_{k,b}w_{ikb}}}.
 $$
 
-Si proietta poi il risultato sull'intervallo realizzabile dal buffer e dallo scheduler. Se il denominatore è nullo, si mantiene l'ultima configurazione valida o si sospende il contributo, senza inventare un ritardo. Con $\epsilon=0$ e tempi uguali fra bande si recupera la media pesata geometrica.
+The result is then projected onto the interval achievable by the buffer and scheduler. If the denominator is zero, the last valid configuration is retained or the contribution is suspended, without inventing a delay. With $\epsilon=0$ and equal times across bands, the geometric weighted average is recovered.
 
-Le eventuali correzioni per banda vengono ottimizzate congiuntamente sotto il limite di §14; non si risolvono sei problemi temporali indipendenti. Un primo arrivo rilevato in una sola banda non dimostra automaticamente coerenza broadband: fase, crossover ed echi restano da verificare con §18 e §27.
+Any per-band corrections are optimized jointly under the limit in §14; six independent timing problems are not solved. A first arrival detected in just one band does not automatically demonstrate broadband coherence: phase, crossovers, and echoes still need to be checked using §18 and §27.
 
 ---
 
-## 25. Zone di copertura per frequenza
+## 25. Coverage zones by frequency
 
-La copertura è un volume 3D dipendente dalla banda, anche se una visualizzazione può mostrarne una sezione sul piano degli ascoltatori. Non è necessariamente un cono o una regione connessa.
+Coverage is a band-dependent 3D volume, even if a visualization shows a cross-section at the listeners' plane. It is not necessarily a cone or a connected region.
 
-Per ogni banda definiamo uno score di progetto:
+For each band, define a design score:
 
 $$
 S_{i,b}(\mathbf{x})=F_b\left(
@@ -1241,21 +1241,21 @@ c_{i,b}(\mathbf{x}),q_{i,b},r_{i,b}(\mathbf{x}),
 \right),
 $$
 
-che considera contributo previsto, errore temporale, affidabilità e capacità effettive. Fra le casse ammissibili:
+which considers the predicted contribution, timing error, reliability, and actual capabilities. Among eligible speakers:
 
 $$
 \operatorname{owner}_b(\mathbf{x})=\arg\max_i S_{i,b}(\mathbf{x}).
 $$
 
-Se nessuna cassa è idonea, il punto resta non coperto in quella banda. Sono possibili più owner nelle transizioni, dopo verifica della coerenza. Un punto può ricevere i bassi soprattutto da una cassa e gli alti da un'altra, ma tutte le assegnazioni devono rispettare i ritardi comuni dei rispettivi speaker.
+If no speaker is suitable, the point remains uncovered in that band. Multiple owners are possible in transitions, after checking coherence. A point can receive low frequencies mainly from one speaker and high frequencies from another, but all assignments must respect the common delays of their respective speakers.
 
-Queste mappe sono obiettivi e pesi del solver: un solo $V_{c,i,b}$ agisce su tutta la mappa della cassa in quella banda. Non permette di impostare volumi diversi punto per punto o di orientare elettronicamente un diffusore privo di tale capacità. Analogamente, i pesi spaziali del handoff in §26 descrivono una transizione da approssimare tramite le sorgenti disponibili, non un controllo indipendente del volume in ogni punto.
+These maps are solver targets and weights: a single $V_{c,i,b}$ acts over the speaker's entire map in that band. It does not allow different volumes to be set point by point or electronic steering of a speaker that lacks that capability. Likewise, the spatial handoff weights in §26 describe a transition to approximate using the available sources, not independent volume control at every point.
 
 ---
 
-## 26. Handoff acustico
+## 26. Acoustic handoff
 
-Vicino al confine tra due zone non si effettua un cambio:
+Near the boundary between two zones, instead of switching:
 
 ```text
 Speaker A = 100%
@@ -1267,15 +1267,15 @@ Speaker A = 0%
 Speaker B = 100%
 ```
 
-ma un crossfade spaziale.
+we use a spatial crossfade.
 
-Definiamo due pesi:
+Define two weights:
 
 $$
 w_i(\mathbf{x})+w_j(\mathbf{x})=1.
 $$
 
-Una funzione smooth può essere:
+One smooth function could be:
 
 $$
 w_i=
@@ -1283,47 +1283,47 @@ w_i=
 {1+e^{-kz}}
 $$
 
-e:
+and:
 
 $$
 w_j=1-w_i
 $$
 
-dove $z$ rappresenta la distanza firmata dalla superficie di handoff.
+where $z$ is the signed distance from the handoff surface.
 
-Idealmente il centro del crossfade coincide con:
+Ideally, the center of the crossfade coincides with:
 
 $$
 \Delta t_{ij}\simeq0.
 $$
 
-Quindi:
+Thus:
 
 $$
 \boxed{
 \text{volume handoff}
 +
-\text{reset temporale}
+\text{timing reset}
 }
 $$
 
-avvengono nella stessa regione.
+occur in the same region.
 
 ---
 
-## 27. Non inseguire ogni riflessione con il delay
+## 27. Do not chase every reflection with delay
 
-La risposta:
+The response:
 
 $$
 H_{ji}(f)
 $$
 
-contiene il percorso diretto e numerose riflessioni.
+contains the direct path and numerous reflections.
 
-Non è desiderabile modificare continuamente il delay dello speaker per tentare di compensare ogni eco ambientale.
+Continuously changing the speaker's delay to try to compensate for every environmental echo is undesirable.
 
-Conviene separare:
+It is useful to separate:
 
 $$
 \boxed{
@@ -1333,7 +1333,7 @@ $$
 }
 $$
 
-da:
+from:
 
 $$
 \boxed{
@@ -1343,51 +1343,51 @@ $$
 }
 $$
 
-Il timing utilizza soprattutto il primo arrivo significativo della risposta impulsiva.
+Timing primarily uses the first significant arrival in the impulse response.
 
-L'EQ può invece considerare l'intera risposta energetica.
+EQ can instead consider the entire energy response.
 
 ---
 
-## 28. Clock distribuito
+## 28. Distributed clock
 
-Ogni speaker deve conoscere:
+Each speaker must know:
 
 $$
 T_{\mathrm{global}}
 $$
 
-con sufficiente precisione.
+with sufficient precision.
 
-Uno scambio a quattro timestamp può fornire una stima dell'offset. Qui A è lo speaker sul clock locale, B il riferimento, quindi $\theta=\text{referenceClock}-\text{localClock}$ come in PROTOCOL.md §2.
+A four-timestamp exchange can provide an offset estimate. Here A is the speaker on the local clock and B is the reference, so $\theta=\text{referenceClock}-\text{localClock}$ as in PROTOCOL.md §2.
 
-Se:
+If:
 
 $$
 t_1
 $$
 
-è l'invio da A,
+is the send time at A,
 
 $$
 t_2
 $$
 
-la ricezione da B,
+the receive time at B,
 
 $$
 t_3
 $$
 
-la risposta da B,
+the reply time at B,
 
 $$
 t_4
 $$
 
-la ricezione da A,
+the receive time at A,
 
-una stima dell'offset è:
+an offset estimate is:
 
 $$
 \boxed{
@@ -1399,14 +1399,14 @@ $$
 }
 $$
 
-mentre il round trip approssimativo è:
+while the approximate round trip is:
 
 $$
 \mathrm{RTT}=
 (t_4-t_1)-(t_3-t_2).
 $$
 
-Il sistema deve inoltre stimare il drift del clock audio. Sia $C_i$ qui il tempo ricavato dal contatore dei frame del DAC diviso per il sample rate nominale, e $\Delta t$ l'intervallo sul riferimento; il drift del clock monotono va stimato separatamente:
+The system must also estimate audio-clock drift. Here, let $C_i$ be the time derived from the DAC frame counter divided by the nominal sample rate, and $\Delta t$ the interval on the reference clock; monotonic-clock drift must be estimated separately:
 
 $$
 \rho_i
@@ -1414,7 +1414,7 @@ $$
 \frac{\Delta C_i}{\Delta t}-1.
 $$
 
-Per sample rate nominali uguali, il rapporto di consumo dei campioni sorgente per campione hardware è:
+For equal nominal sample rates, the ratio of source samples consumed per hardware sample is:
 
 $$
 R_i
@@ -1422,11 +1422,11 @@ R_i
 \frac{1}{1+\rho_i}.
 $$
 
-Questa disciplina evita che due DAC nominalmente entrambi a 48 kHz si separino progressivamente nel tempo. La formula riguarda il drift; il cambiamento del delay acustico richiede la traiettoria di §47, che compone i due fattori senza salti del cursore.
+This discipline prevents two DACs, both nominally running at 48 kHz, from progressively drifting apart. The formula concerns drift; changing the acoustic delay requires the trajectory in §47, which combines the two factors without cursor jumps.
 
 ---
 
-## 29. Stato locale di uno speaker
+## 29. Local speaker state
 
 ```pseudo
 struct SpeakerState {
@@ -1459,7 +1459,7 @@ struct SpeakerState {
 }
 ```
 
-Ogni collegamento acustico:
+Each acoustic link:
 
 ```pseudo
 struct AcousticLink {
@@ -1479,7 +1479,7 @@ struct AcousticLink {
 
 ---
 
-## 30. Elaborazione del microfono
+## 30. Microphone processing
 
 ```pseudo
 function processMicrophoneBlock(samples):
@@ -1529,7 +1529,7 @@ function processMicrophoneBlock(samples):
         )
 ```
 
-L'uso di EMA impedisce che una singola misura rumorosa modifichi la configurazione:
+Using an EMA prevents a single noisy measurement from changing the configuration:
 
 $$
 H_t=
@@ -1540,7 +1540,7 @@ $$
 
 ---
 
-## 31. Aggiornamento del grafo acustico
+## 31. Updating the acoustic graph
 
 ```pseudo
 function rebuildAcousticNeighbours():
@@ -1562,7 +1562,7 @@ function rebuildAcousticNeighbours():
         score < MIN_INFLUENCE
 ```
 
-Con:
+With:
 
 ```pseudo
 freshness(link) =
@@ -1574,9 +1574,9 @@ freshness(link) =
 
 ---
 
-## 32. Solver temporale
+## 32. Timing solver
 
-Questo è il caso locale con campo e pesi fissati di §24. §46.4–§46.5 estende il calcolo a un sistema accoppiato fra vicini e zone; §47 trasforma il target in una traiettoria eseguibile.
+This is the local case with a fixed field and weights from §24. §46.4–§46.5 extend the calculation to a coupled system between neighbors and zones; §47 turns the target into an executable trajectory.
 
 ```pseudo
 function updateEmissionDelay(speaker):
@@ -1613,13 +1613,13 @@ function updateEmissionDelay(speaker):
 
 ```
 
-Le variazioni devono essere graduali e rispettare i vincoli anche durante la transizione; applicare un salto sul confine di un blocco non basta a evitare artefatti. Le medie pesate dello pseudo-codice richiedono aritmetica che preservi la precisione dei nanosecondi, senza convertire timestamp assoluti in floating point.
+Changes must be gradual and satisfy the constraints throughout the transition; applying a jump at a block boundary is not enough to avoid artifacts. The weighted averages in the pseudocode require arithmetic that preserves nanosecond precision, without converting absolute timestamps to floating point.
 
-Il realtime audio non deve ricevere discontinuità temporali.
+Real-time audio must not receive timing discontinuities.
 
 ---
 
-## 33. Solver locale volume/EQ
+## 33. Local volume/EQ solver
 
 ```pseudo
 function optimizeSpeakerEQ():
@@ -1711,9 +1711,9 @@ function optimizeSpeakerEQ():
 
 ---
 
-## 34. Loop real-time completo
+## 34. Complete real-time loop
 
-Il sistema dovrebbe possedere più scale temporali.
+The system should operate at multiple time scales.
 
 ```pseudo
 AUDIO CALLBACK
@@ -1731,9 +1731,9 @@ AUDIO CALLBACK
         output to DAC
 ```
 
-Il callback audio non esegue mai FFT globali, graph solving o ottimizzazione.
+The audio callback never runs global FFTs, graph solving, or optimization.
 
-Un secondo thread:
+A second thread:
 
 ```pseudo
 FAST CONTROL LOOP
@@ -1747,7 +1747,7 @@ FAST CONTROL LOOP
     delay/EQ parameters
 ```
 
-Un terzo:
+A third:
 
 ```pseudo
 ACOUSTIC CONTROL LOOP
@@ -1769,7 +1769,7 @@ ACOUSTIC CONTROL LOOP
     optimize volume and EQ
 ```
 
-E un loop ancora più lento:
+And an even slower loop:
 
 ```pseudo
 TOPOLOGY LOOP
@@ -1787,11 +1787,11 @@ TOPOLOGY LOOP
 
 ---
 
-## 35. Discretizzazione adattiva dello spazio
+## 35. Adaptive spatial discretization
 
-Non conviene campionare uniformemente ogni centimetro della stanza.
+Uniformly sampling every centimeter of the room is not worthwhile.
 
-Si può partire da celle grandi e suddividerle soltanto dove il campo varia rapidamente.
+We can start with large cells and subdivide them only where the field changes rapidly.
 
 In 2D:
 
@@ -1799,69 +1799,69 @@ $$
 \text{quadtree}
 $$
 
-e in 3D:
+and in 3D:
 
 $$
 \text{octree}.
 $$
 
-Una cella viene raffinata se:
+A cell is refined if:
 
 $$
 |\nabla E|>\tau_E
 $$
 
-oppure:
+or:
 
 $$
 |\nabla\Delta t|>\tau_t.
 $$
 
-Si concentra quindi il calcolo vicino a:
+Computation is therefore concentrated near:
 
-confini tra speaker, zone di forte interferenza, superfici di reset e variazioni acustiche significative.
+boundaries between speakers, regions of strong interference, reset surfaces, and significant acoustic variations.
 
-Le zone uniformi richiedono pochissimi punti.
+Uniform regions require very few points.
 
 ---
 
-## 36. Complessità
+## 36. Complexity
 
-Con:
+With:
 
 $$
 B=6
 $$
 
-bande e:
+bands and:
 
 $$
 K
 $$
 
-vicini acustici per speaker, il controllo locale richiede circa:
+acoustic neighbors per speaker, local control requires approximately:
 
 $$
 O(BK)
 $$
 
-operazioni principali per speaker.
+main operations per speaker.
 
-Per esempio:
+For example:
 
 $$
 B=6,\qquad K=24
 $$
 
-produce circa:
+produces approximately:
 
 $$
 144
 $$
 
-contributi principali per iterazione.
+main contributions per iteration.
 
-Globalmente:
+Globally:
 
 $$
 \boxed{
@@ -1869,7 +1869,7 @@ O(NBK)
 }
 $$
 
-e quindi, per $B$ e $K$ costanti:
+and therefore, for constant $B$ and $K$:
 
 $$
 \boxed{
@@ -1877,31 +1877,29 @@ O(N)
 }
 $$
 
-rispetto al numero di speaker.
+with respect to the number of speakers.
 
-Questo è il costo del singolo aggiornamento locale, con numero di osservazioni per vicino limitato. La convergenza può richiedere più iterazioni; griglia, FFT e pianificazione delle transizioni hanno costi ulteriori, esplicitati in §48.1.
+This is the cost of a single local update, with a bounded number of observations per neighbor. Convergence may require multiple iterations; the grid, FFTs, and transition planning have additional costs, detailed in §48.1.
 
 ---
 
-## 37. Approccio asincrono P2P
+## 37. Asynchronous P2P approach
 
-Non è necessario che:
+There is no requirement for:
 
 $$
 S_1,S_2,\ldots,S_N
 $$
 
-eseguano simultaneamente la stessa iterazione.
+to perform the same iteration simultaneously.
 
-Ogni nodo può utilizzare:
+Each node can use the following information from its peers:
 
 $$
 \text{latest known state}
 $$
 
-dei peer.
-
-Il peso di una misura vecchia diminuisce secondo:
+The weight of an old measurement decreases according to:
 
 $$
 w_{\mathrm{age}}
@@ -1909,7 +1907,7 @@ w_{\mathrm{age}}
 e^{-\Delta t/\tau}.
 $$
 
-Questo rende possibile un algoritmo asincrono:
+This enables an asynchronous algorithm:
 
 ```pseudo
 onLocalControlTick():
@@ -1927,15 +1925,15 @@ onLocalControlTick():
     broadcastResidualToNeighbours()
 ```
 
-Il solver non necessita quindi di una barriera globale per ogni iterazione. Questo non elimina la necessità di piani versionati e coordinamento nelle transizioni acustiche: §48.2 tratta anche vicini rimasti alla vecchia configurazione.
+The solver therefore does not require a global barrier for every iteration. This does not remove the need for versioned plans and coordination during acoustic transitions: §48.2 also covers neighbors that remain on the old configuration.
 
 ---
 
-## 38. Pacchetti P2P
+## 38. P2P packets
 
-Non serve trasmettere continuamente audio analizzato o FFT complete.
+There is no need to continuously transmit analyzed audio or complete FFTs.
 
-Un messaggio di controllo può essere piccolo:
+A control message can be small:
 
 ```pseudo
 struct AcousticStatePacket {
@@ -1959,31 +1957,31 @@ struct AcousticStatePacket {
 }
 ```
 
-Le FFT complete rimangono locali.
+Complete FFTs remain local.
 
-Si scambiano principalmente grandezze già elaborate. Questa struttura è illustrativa: §48.2 descrive validità, versionamento e approvazione locale necessari per un futuro contratto, non ancora definiti dal protocollo v0.
+The exchanged quantities are primarily already processed. This structure is illustrative: §48.2 describes the validity, versioning, and local approval needed for a future contract, which protocol v0 does not yet define.
 
 ---
 
-## 39. Stabilità prima dell'ottimalità
+## 39. Stability before optimality
 
-Il filtro qui sotto regolarizza i target del controllo. Per il delay non basta aggiornare una variabile a ogni tick: il riaggancio del contenuto deve seguire la traiettoria continua di §47.
+The filter below regularizes control targets. For delay, updating a variable at every tick is insufficient: content realignment must follow the continuous trajectory in §47.
 
-Una soluzione numericamente ottima ma oscillante è inutilizzabile.
+A numerically optimal but oscillating solution is unusable.
 
-Il sistema deve preferire:
+The system must prefer:
 
 $$
 \boxed{
-\text{stabilità}
+\text{stability}
 >
-\text{rapidità}
+\text{speed}
 >
-\text{ottimalità assoluta}
+\text{absolute optimality}
 }
 $$
 
-L'aggiornamento dovrebbe quindi seguire:
+The update should therefore follow:
 
 $$
 X_{\mathrm{new}}
@@ -1993,19 +1991,19 @@ X_{\mathrm{new}}
 \alpha X_{\mathrm{target}}
 $$
 
-con:
+with:
 
 $$
 0<\alpha\ll1.
 $$
 
-Esempio:
+Example:
 
 $$
 \alpha=0.05.
 $$
 
-Possono inoltre essere imposti limiti:
+Limits can also be imposed:
 
 $$
 |\Delta V|<V_{\mathrm{rate}}
@@ -2021,29 +2019,29 @@ $$
 
 ---
 
-## 40. Cambio di configurazione significativo
+## 40. Significant configuration change
 
-Se uno speaker viene spostato, ruotato, spento oppure aggiunto, o cambia un ostacolo significativo, il sistema non deve immediatamente modificare tutto.
+If a speaker is moved, rotated, turned off, or added, or a significant obstacle changes, the system must not immediately change everything.
 
-Si calcola un indicatore:
+An indicator is computed:
 
 $$
 \Delta\mathrm{topology}.
 $$
 
-Soltanto se:
+Only if:
 
 $$
 \Delta\mathrm{topology}>\tau_{\mathrm{topology}}
 $$
 
-si ricostruiscono zone e reset surfaces.
+are zones and reset surfaces rebuilt.
 
-In caso contrario prosegue il solver locale.
+Otherwise, the local solver continues.
 
 ---
 
-## 41. Un possibile algoritmo complessivo
+## 41. One possible overall algorithm
 
 ```pseudo
 initialize():
@@ -2069,7 +2067,7 @@ initialize():
     solveInitialEmissionOffsets()
 ```
 
-Durante l'esecuzione:
+During operation:
 
 ```pseudo
 while running:
@@ -2109,7 +2107,7 @@ while running:
     planAndStageContinuousTransitionFromRealizedState()
 ```
 
-Il realtime audio esegue parallelamente una configurazione già validata; filtri, buffer e linee di ritardo sono preallocati. La latenza comune del DSP è inclusa nella compensazione di output dello scheduler:
+Real-time audio runs an already validated configuration in parallel; filters, buffers, and delay lines are preallocated. The common DSP latency is included in the scheduler's output compensation:
 
 ```pseudo
 audioCallback():
@@ -2135,9 +2133,9 @@ audioCallback():
 
 ---
 
-## 42. Interpretazione matematica globale
+## 42. Global mathematical interpretation
 
-L'intero sound system può essere considerato come uno stato:
+The entire sound system can be regarded as a state:
 
 $$
 X(t)=
@@ -2149,7 +2147,7 @@ X_N(t)
 ].
 $$
 
-Ogni peer applica una funzione locale:
+Each peer applies a local function:
 
 $$
 X_i(t+1)
@@ -2161,7 +2159,7 @@ X_i(t),
 \right).
 $$
 
-Globalmente:
+Globally:
 
 $$
 \boxed{
@@ -2169,7 +2167,7 @@ X(t+1)=F(X(t))
 }
 $$
 
-e il sistema cerca un punto stabile:
+and the system seeks a stable point:
 
 $$
 \boxed{
@@ -2177,21 +2175,21 @@ X^*=F(X^*)
 }
 $$
 
-senza che nessun peer debba necessariamente conoscere l'intero stato globale.
+without any peer necessarily having to know the entire global state.
 
 ---
 
-## 43. Significato dei “punti di reset”
+## 43. Meaning of “reset points”
 
-Il concetto di reset può quindi assumere una definizione matematica precisa.
+The concept of a reset can therefore be given a precise mathematical definition.
 
-Un reset temporale è:
+A timing reset is:
 
 $$
 \Delta t_{ij}(\mathbf{x})\simeq0.
 $$
 
-Nel caso geometrico ideale, con fase residua nulla, un reset di fase per la banda $b$:
+In the ideal geometric case, with zero residual phase, a phase reset for band $b$ is:
 
 $$
 \operatorname{wrap}
@@ -2201,7 +2199,7 @@ $$
 \simeq0.
 $$
 
-Un reset energetico:
+An energy reset is:
 
 $$
 L_i(\mathbf{x},b)
@@ -2209,7 +2207,7 @@ L_i(\mathbf{x},b)
 L_j(\mathbf{x},b).
 $$
 
-Un reset acustico completo può quindi essere definito come una regione nella quale:
+A complete acoustic reset can therefore be defined as a region where:
 
 $$
 \boxed{
@@ -2223,7 +2221,7 @@ $$
 }
 $$
 
-e:
+and:
 
 $$
 \boxed{
@@ -2231,31 +2229,31 @@ C_{ij}>C_{\mathrm{min}}.
 }
 $$
 
-Nel modello generale si verifica la differenza di fase completa di §18 e si usano gli arrivi per banda di §24. Queste regioni sono candidate al trasferimento progressivo della responsabilità del fronte sonoro da uno speaker all'altro, entro i limiti dei controlli disponibili.
+In the general model, the full phase difference from §18 is checked and the per-band arrivals from §24 are used. These regions are candidates for gradually transferring responsibility for the sound wavefront from one speaker to another, within the limits of the available controls.
 
 ---
 
-## 44. Conseguenza concettuale
+## 44. Conceptual consequence
 
-Il sistema non cerca di far comportare migliaia di speaker come se fossero fisicamente nello stesso punto.
+The system does not try to make thousands of speakers behave as if they were physically at the same point.
 
-Cerca invece di costruire un **campo spazio-temporale continuo utilizzando sorgenti discrete**.
+Instead, it seeks to build a **continuous spatiotemporal field using discrete sources**.
 
-La quantità fondamentale non è quindi:
+The fundamental quantity is therefore not:
 
 $$
-\text{“quando deve suonare questo speaker?”}
+\text{“when should this speaker play?”}
 $$
 
-ma:
+but:
 
 $$
 \boxed{
-\text{“quando deve arrivare questo suono in questo punto dello spazio?”}
+\text{“when should this sound arrive at this point in space?”}
 }
 $$
 
-Da questa quantità vengono ricavati:
+From this quantity, we derive:
 
 $$
 \text{emission time}
@@ -2274,25 +2272,25 @@ $$
 $$
 
 $$
-\text{zona di responsabilità}
+\text{zone of responsibility}
 $$
 
-e:
+and:
 
 $$
-\text{handoff verso gli altri speaker}.
+\text{handoff to other speakers}.
 $$
 
 ---
 
-## 45. Architettura finale
+## 45. Final architecture
 
-Il sistema può essere interpretato come quattro livelli sovrapposti:
+The system can be understood as four overlapping layers:
 
 ```text
 P2P CONTENT LAYER
         ↓
-audio anticipato + timestamp
+audio delivered in advance + timestamps
 
 DISTRIBUTED CLOCK LAYER
         ↓
@@ -2300,32 +2298,32 @@ clock + drift + scheduling
 
 SPATIOTEMPORAL LAYER
         ↓
-posizioni + radiazione 3D + delay comune + reset surfaces
+positions + 3D radiation + common delay + reset surfaces
         ↓
-campo di propagazione desiderato
+desired propagation field
 
 ACOUSTIC OPTIMIZATION LAYER
         ↓
-microfoni + FFT + pilot
+microphones + FFT + pilots
         ↓
 H(f)
         ↓
-guadagni per banda + correzioni temporali limitate + copertura 3D per banda
+per-band gains + bounded timing corrections + per-band 3D coverage
 ```
 
-La parte P2P garantisce che l'informazione sia già disponibile.
+The P2P layer ensures that information is already available.
 
-La geometria decide dove il fronte sonoro deve trovarsi.
+Geometry determines where the sound wavefront should be.
 
-La misura FFT determina cosa l'ambiente stia realmente facendo al suono.
+FFT measurements determine what the environment is actually doing to the sound.
 
-Il grafo acustico identifica soltanto le relazioni fisicamente rilevanti.
+The acoustic graph identifies only physically relevant relationships.
 
-L'ottimizzatore locale modifica lentamente volume ed equalizzazione.
+The local optimizer slowly changes volume and equalization.
 
-Il realtime audio thread applica infine una soluzione già calcolata senza effettuare operazioni computazionalmente imprevedibili.
+Finally, the real-time audio thread applies a solution that has already been computed, without performing computationally unpredictable operations.
 
-Con un grafo e un insieme di osservazioni limitati per cassa, il costo del singolo aggiornamento locale può restare dell'ordine di:
+With a bounded graph and set of observations per speaker, the cost of a single local update can remain on the order of:
 
 $$
 \boxed{
@@ -2333,61 +2331,61 @@ O(NKB)
 }
 $$
 
-con $K$ numero limitato di vicini acustici e:
+with $K$ the bounded number of acoustic neighbors and:
 
 $$
 B=6.
 $$
 
-Il modello mira a un **campo acustico P2P distribuito e auto-calibrante**, nel quale rete, geometria e DSP cooperano per approssimare un fronte sonoro spazio-temporale desiderato. Questa stima non include tutte le iterazioni del solver o la costruzione delle mappe: la procedura completa e i suoi limiti sono descritti in §46–§49.
+The model aims for a **distributed, self-calibrating P2P acoustic field**, in which networking, geometry, and DSP cooperate to approximate a desired spatiotemporal sound wavefront. This estimate does not include all solver iterations or map construction: the complete procedure and its limits are described in §46–§49.
 
 ---
 
 <a id="guida-spazio-temporale"></a>
 
-## 46. Guida passo a passo: dalla collina al sistema di equazioni
+## 46. Step-by-step guide: from the hillside to the system of equations
 
-Questa sezione collega le formule precedenti in un procedimento di progetto. Le scelte di ottimizzazione e controllo qui proposte sono **da implementare e validare**. Nelle derivazioni i tempi sono in secondi e le distanze in metri; gli istanti operativi restano interi in nanosecondi su clock monotono. Si lavora su differenze rispetto a un'epoca vicina per preservare la precisione.
+This section connects the preceding formulas into a design procedure. The optimization and control choices proposed here **still need to be implemented and validated**. In the derivations, times are in seconds and distances in meters; operational instants remain integer nanoseconds on a monotonic clock. Differences relative to a nearby epoch are used to preserve precision.
 
-### 46.1 Passo 1 — Descrivere lo spazio e scegliere quale evento musicale seguire
+### 46.1 Step 1 — Describe the space and choose which musical event to follow
 
-Un terreno rappresentabile come superficie ha quota $z=g(x,y)$. Un punto di ascolto può essere $\mathbf{x}_k=(x_k,y_k,g(x_k,y_k)+h_k)$, con $h_k$ altezza locale del microfono o delle orecchie. Per balconi, sottopassi o più livelli sovrapposti serve invece una mesh o un volume 3D, non una sola funzione $g$.
+Terrain that can be represented as a surface has elevation $z=g(x,y)$. A listening point can be $\mathbf{x}_k=(x_k,y_k,g(x_k,y_k)+h_k)$, where $h_k$ is the local height of the microphone or ears. Balconies, underpasses, or multiple overlapping levels instead require a mesh or 3D volume, rather than a single function $g$.
 
-Con sorgente $\mathbf{s}_i$, il percorso diretto libero ha lunghezza:
+For source $\mathbf{s}_i$, the unobstructed direct path has length:
 
 $$
 d_{ik}=\sqrt{(x_k-x_i)^2+(y_k-y_i)^2+(z_k-z_i)^2},
 \qquad \tau_{ik}=d_{ik}/c.
 $$
 
-L'altitudine conta attraverso questa geometria e le condizioni del mezzo. Il suono in aria non deve seguire la pendenza del terreno come un pedone: se il segmento diretto è libero si usa quel segmento; altrimenti entrano diffrazione, riflessioni e misure (§5). Se la velocità varia lungo un percorso $\gamma$, l'approssimazione per raggi usa $\tau_\gamma=\int_\gamma ds/c(\mathbf{x})$, senza pretendere che questo sostituisca un modello d'onda completo.
+Elevation matters through this geometry and the conditions of the medium. Sound in air does not have to follow the slope of the ground like a pedestrian: if the direct segment is clear, that segment is used; otherwise, diffraction, reflections, and measurements come into play (§5). If speed varies along a path $\gamma$, the ray approximation uses $\tau_\gamma=\int_\gamma ds/c(\mathbf{x})$, without claiming that this replaces a complete wave model.
 
-Per tenere insieme spazio e tempo, seguiamo **lo stesso evento musicale**, identificato dal tempo di contenuto $u$ rispetto all'inizio del programma. In una configurazione temporaneamente fissa:
+To connect space and time, we follow **the same musical event**, identified by content time $u$ relative to the start of the program. In a temporarily fixed configuration:
 
 $$
-\underbrace{A_{ikb}(u)}_{\text{arrivo dell'evento}}
-=\underbrace{T_0+u}_{\text{epoca del contenuto}}
-+\underbrace{\delta_i+\epsilon_{i,b}}_{\text{ritardo controllato}}
-+\underbrace{\tau_{ikb}}_{\text{percorso acustico}}.
+\underbrace{A_{ikb}(u)}_{\text{event arrival}}
+=\underbrace{T_0+u}_{\text{content epoch}}
++\underbrace{\delta_i+\epsilon_{i,b}}_{\text{controlled delay}}
++\underbrace{\tau_{ikb}}_{\text{acoustic path}}.
 $$
 
-$T_0$ è un'epoca sul clock di riferimento; la latenza di output comune è già compensata dallo scheduler (§4 di PROTOCOL.md). $\tau_{ikb}$ include il residuo fisico calibrato della banda, secondo §24. L'arrivo desiderato è $T_0+u+\psi_k$, con $\psi_k=\Psi(\mathbf{x}_k)$.
+$T_0$ is an epoch on the reference clock; the common output latency is already compensated by the scheduler (PROTOCOL.md §4). $\tau_{ikb}$ includes the band's calibrated physical residual, as in §24. The desired arrival is $T_0+u+\psi_k$, with $\psi_k=\Psi(\mathbf{x}_k)$.
 
-Nel caso ideale, un evento emesso all'istante $E_i$ genera nello spazio-tempo la superficie $\|\mathbf{x}-\mathbf{s}_i\|=c(t-E_i)$, con $t\ge E_i$: a tempo fissato è una sfera, lungo la coordinata temporale è un cono degli arrivi. Aggiungere delay sposta il vertice nel tempo; ostacoli e mezzo ne modificano la propagazione. Questo rende visibile il ruolo del tempo senza confonderlo con l'altitudine.
+In the ideal case, an event emitted at instant $E_i$ generates the spacetime surface $\|\mathbf{x}-\mathbf{s}_i\|=c(t-E_i)$, with $t\ge E_i$: at a fixed time it is a sphere, and along the time coordinate it is an arrival cone. Adding delay shifts the apex in time; obstacles and the medium alter propagation. This makes the role of time visible without confusing it with elevation.
 
-L'immagine «teatrale» è utile: a ogni evento si assegna un appuntamento in ciascuna zona. La descrizione corretta è una **geometria spazio-temporale classica**, non trigonometria relativistica: non si introducono dilatazione del tempo o trasformazioni di Lorentz. Si modificano le emissioni di sorgenti distribuite; la velocità fisica del suono resta quella del mezzo.
+The “theatrical” analogy is useful: each event is assigned an appointment in each zone. The correct description is **classical spacetime geometry**, not relativistic trigonometry: no time dilation or Lorentz transformations are introduced. Emissions from distributed sources are modified; the physical speed of sound remains that of the medium.
 
-### 46.2 Passo 2 — Trasformare ciò che sente il microfono in un vincolo temporale
+### 46.2 Step 2 — Turn what the microphone hears into a timing constraint
 
-Il microfono $k$ rileva il primo arrivo affidabile del pilot di $i$. Dopo la conversione al clock di riferimento e la compensazione della latenza di acquisizione:
+Microphone $k$ detects the first reliable arrival of the pilot from $i$. After conversion to the reference clock and compensation for capture latency:
 
 $$
 \widehat{\tau}_{ikb}=\widehat{A}_{ikb}-\widehat{E}_{ib},
 $$
 
-con $\widehat{E}_{ib}$ istante stimato di effettiva emissione acustica, non di invio del pacchetto. Sottrarre la latenza hardware una seconda volta sarebbe un errore. Una differenza tra timestamp non calibrati confonde propagazione, clock e hardware.
+where $\widehat{E}_{ib}$ is the estimated instant of actual acoustic emission, not packet transmission. Subtracting hardware latency a second time would be an error. A difference between uncalibrated timestamps conflates propagation, clocks, and hardware.
 
-Se lo stesso microfono confronta due pilot:
+If the same microphone compares two pilots:
 
 $$
 \widehat{\tau}_{ikb}-\widehat{\tau}_{jkb}
@@ -2395,20 +2393,20 @@ $$
 -(\widehat{E}_{ib}-\widehat{E}_{jb}).
 $$
 
-Questo permette anche slot distinti, purché si sottragga la differenza delle emissioni. L'offset costante del ricevitore si cancella nella differenza, ma rimangono drift durante la misura e incertezza degli emettitori. Correlare la musica può aiutare; periodicità, echi e autoascolto possono però selezionare il picco sbagliato. Si applicano gate, confidenza e scadenza delle misure (§12–§14), senza trattare una correlazione come misura infallibile.
+This also allows separate slots, provided that the difference in emission times is subtracted. The receiver's constant offset cancels in the difference, but drift during the measurement and emitter uncertainty remain. Correlating the music can help; however, periodicity, echoes, and the device hearing itself can select the wrong peak. Gating, confidence, and measurement expiry are applied (§12–§14), without treating correlation as an infallible measurement.
 
-Un possibile peso è:
+One possible weight is:
 
 $$
 w_{ikb}=\frac{p_{ikb}}{\sigma_{ikb}^2+\sigma_0^2}
 \exp(-\mathrm{age}_{ikb}/T_{\mathrm{valid}}),
 $$
 
-con $p$ rilevanza acustica e priorità di ascolto, $\sigma$ incertezza temporale e $\sigma_0$ pavimento positivo che evita pesi infiniti. Si normalizzano i pesi prima del solver. Nessuna misura valida significa peso zero, non ritardo zero. Un microfono descrive il proprio punto: non dimostra automaticamente l'allineamento di un'intera zona.
+where $p$ represents acoustic relevance and listening priority, $\sigma$ is timing uncertainty, and $\sigma_0$ is a positive floor that prevents infinite weights. Weights are normalized before entering the solver. No valid measurement means zero weight, not zero delay. A microphone describes its own point: it does not automatically demonstrate alignment throughout an entire zone.
 
-### 46.3 Passo 3 — Risolvere prima il caso di un solo punto
+### 46.3 Step 3 — Solve the single-point case first
 
-Con correzioni di banda nulle e un unico arrivo desiderato $\psi_k$:
+With zero band corrections and a single desired arrival $\psi_k$:
 
 $$
 \delta_i+\tau_{ik}=\psi_k
@@ -2416,15 +2414,15 @@ $$
 \delta_i=\psi_k-\tau_{ik}.
 $$
 
-Scegliendo $\psi_k=\max_i\tau_{ik}$ si ottiene proprio la compensazione del contratto corrente:
+Choosing $\psi_k=\max_i\tau_{ik}$ gives exactly the compensation in the current contract:
 
 $$
 \delta_i=\frac{D-d_{ik}}c,\qquad D=\max_i d_{ik}.
 $$
 
-La cassa più lontana parte prima; le più vicine aspettano. Per più punti, ogni punto chiede in generale un valore diverso di $\delta_i$. La media pesata di §24 è il minimo dei quadrati degli errori rispetto a un campo $\psi$ fissato, non una soluzione esatta in ogni punto.
+The farthest speaker starts first; nearer ones wait. With multiple points, each point generally calls for a different value of $\delta_i$. The weighted average in §24 minimizes squared errors relative to a fixed field $\psi$; it is not an exact solution at every point.
 
-Se due casse devono coincidere nel punto $k$, sottraiamo i loro tempi di arrivo:
+If two speakers must coincide at point $k$, subtract their arrival times:
 
 $$
 \boxed{\delta_i-\delta_j=b_{ij,k,b}},
@@ -2432,23 +2430,23 @@ $$
 b_{ij,k,b}=\tau_{jkb}+\epsilon_{j,b}-\tau_{ikb}-\epsilon_{i,b}.
 $$
 
-Il segno conta: se $i$ impiega 20 ms e $j$ 60 ms per raggiungere lo stesso punto, $i$ deve avere **40 ms di ritardo in più**. Lo stesso vincolo si può ricavare da un errore di arrivo misurato $m_{ij,k,b}$, normalizzato allo stesso evento di contenuto:
+The sign matters: if $i$ takes 20 ms and $j$ takes 60 ms to reach the same point, $i$ must have **40 ms more delay**. The same constraint can be derived from a measured arrival error $m_{ij,k,b}$, normalized to the same content event:
 
 $$
 b_{ij,k,b}=\delta_i^{\mathrm{current}}-\delta_j^{\mathrm{current}}-m_{ij,k,b}.
 $$
 
-Per questo il feedback deve riportare a quale configurazione e a quali istanti si riferisce. Usare una misura vecchia come se descrivesse il piano appena applicato fa inseguire al controller un errore già corretto.
+This is why feedback must identify the configuration and instants to which it refers. Using an old measurement as if it described the newly applied plan makes the controller chase an error that has already been corrected.
 
-### 46.4 Passo 4 — Collegare le zone con un grafo e risolvere i conflitti
+### 46.4 Step 4 — Connect zones with a graph and resolve conflicts
 
-Durante una finestra di stima si assume una configurazione quasi stazionaria; per pilot emessi in transizione si sottrae la traiettoria effettivamente eseguita ai rispettivi istanti. Per ogni sovrapposizione affidabile manteniamo una riga $\delta_i-\delta_j\simeq b_{ij,k,b}$. La matrice sparsa $\mathsf{B}$ ha $+1$ nella colonna $i$, $-1$ nella colonna $j$ e zero altrove. Accumulando punti e bande:
+A nearly stationary configuration is assumed during an estimation window; for pilots emitted during a transition, the trajectory actually executed at the respective instants is subtracted. For each reliable overlap, retain a row $\delta_i-\delta_j\simeq b_{ij,k,b}$. The sparse matrix $\mathsf{B}$ has $+1$ in column $i$, $-1$ in column $j$, and zero elsewhere. Accumulating points and bands gives:
 
 $$
 \mathsf{B}\boldsymbol{\delta}\simeq\mathbf{b}.
 $$
 
-Una proposta di costo è:
+One proposed cost is:
 
 $$
 J_{\mathrm{graph}}=\frac12\|\mathsf{W}^{1/2}
@@ -2456,7 +2454,7 @@ J_{\mathrm{graph}}=\frac12\|\mathsf{W}^{1/2}
 +\frac12\sum_i\gamma_i(\delta_i-\bar\delta_i)^2.
 $$
 
-$\mathsf{W}$ contiene i pesi delle misure; $\bar\delta_i$ è un riferimento dal campo desiderato o dall'ultima configurazione valida. $\gamma_i$ esprime quanto conservarlo. Ponendo il gradiente a zero si ottiene:
+$\mathsf{W}$ contains measurement weights; $\bar\delta_i$ is a reference from the desired field or the last valid configuration. $\gamma_i$ expresses how strongly to retain it. Setting the gradient to zero gives:
 
 $$
 \boxed{(\mathsf{B}^{\top}\mathsf{W}\mathsf{B}+\Gamma)
@@ -2465,24 +2463,24 @@ $$
 \qquad \Gamma=\operatorname{diag}(\gamma_i).
 $$
 
-$\mathsf{L}=\mathsf{B}^{\top}\mathsf{W}\mathsf{B}$ è una Laplaciana pesata: ogni riga confronta una cassa con i vicini. Le sole differenze non fissano un'epoca assoluta, perché aggiungere la stessa costante a tutti i delay le lascia invariate. Occorre un ancoraggio temporale per ogni componente connessa, oppure un prior assoluto di peso positivo nella componente. Unire componenti prima scollegate richiede un raccordo, non l'applicazione istantanea dei rispettivi riferimenti.
+$\mathsf{L}=\mathsf{B}^{\top}\mathsf{W}\mathsf{B}$ is a weighted Laplacian: each row compares a speaker with its neighbors. Differences alone do not establish an absolute epoch, because adding the same constant to all delays leaves them unchanged. Each connected component needs a temporal anchor or an absolute prior with positive weight within that component. Joining previously disconnected components requires a transition, not instantaneous application of their respective references.
 
-I cicli possono essere incompatibili. Se le misure chiedono $\delta_A-\delta_B=40$ ms, $\delta_B-\delta_C=20$ ms e $\delta_A-\delta_C=50$ ms, le prime due richiederebbero 60 ms nella terza. Il minimo quadratico distribuisce il residuo secondo i pesi; non elimina magicamente l'incoerenza. Si controllano outlier e percorsi sbagliati prima di adattare la riproduzione. Una loss robusta, ad esempio Huber, può ridurre il peso dei grandi residui attraverso iterazioni di minimi quadrati ripesati.
+Cycles can be inconsistent. If measurements require $\delta_A-\delta_B=40$ ms, $\delta_B-\delta_C=20$ ms, and $\delta_A-\delta_C=50$ ms, the first two would require 60 ms in the third. Least squares distributes the residual according to the weights; it does not magically remove the inconsistency. Outliers and incorrect paths are checked before adapting playback. A robust loss, such as Huber loss, can reduce the weight of large residuals through iteratively reweighted least squares.
 
-Metodi di calcolo:
+Calculation methods:
 
-| Caso | Metodo proposto | Condizioni |
+| Case | Proposed method | Conditions |
 | --- | --- | --- |
-| Poche casse, vincoli inattivi | QR del sistema pesato o Cholesky del sistema ancorato | Evitare l'inversa esplicita; verificare rango e condizionamento. |
-| Grafo grande e sparso | Gradiente coniugato precondizionato | Matrice simmetrica definita positiva dopo ancoraggio; arresto con budget e residuo. |
-| Limiti su delay, buffer o bande | Minimi quadrati vincolati / programmazione quadratica | I vincoli entrano nel solver; troncare dopo una soluzione libera non equivale in generale a risolvere il problema vincolato. |
-| Soluzione locale distribuita | Aggiornamenti di gradiente proiettato con passi controllati | Stime versionate, ritardi di messaggio limitati e monitoraggio della convergenza. |
+| Few speakers, inactive constraints | QR of the weighted system or Cholesky of the anchored system | Avoid explicit inversion; check rank and conditioning. |
+| Large sparse graph | Preconditioned conjugate gradient | Symmetric positive-definite matrix after anchoring; stop based on budget and residual. |
+| Limits on delay, buffer, or bands | Constrained least squares / quadratic programming | Constraints are part of the solver; clipping an unconstrained solution is generally not equivalent to solving the constrained problem. |
+| Distributed local solution | Projected-gradient updates with controlled step sizes | Versioned estimates, bounded message delays, and convergence monitoring. |
 
-Queste sono applicazioni proposte dei metodi di [Boyd e Vandenberghe, *Convex Optimization*](https://web.stanford.edu/~boyd/cvxbook/), non una garanzia che l'intero problema acustico sia convesso. A grafo e pesi fissati, un aggiornamento è $\boldsymbol\delta^{n+1}=\Pi_{\mathcal F}(\boldsymbol\delta^n-\eta\nabla J)$, dove $\mathcal F$ contiene i vincoli. Per il quadratico sincrono è sufficiente $0<\eta<2/\lambda_{\max}(\mathsf{L}+\Gamma)$; la stessa condizione da sola non garantisce stabilità con messaggi arbitrariamente obsoleti o topologia variabile. Un'iterazione numerica non è un comando immediato al DAC.
+These are proposed applications of the methods in [Boyd and Vandenberghe, *Convex Optimization*](https://web.stanford.edu/~boyd/cvxbook/), not a guarantee that the entire acoustic problem is convex. With a fixed graph and weights, an update is $\boldsymbol\delta^{n+1}=\Pi_{\mathcal F}(\boldsymbol\delta^n-\eta\nabla J)$, where $\mathcal F$ contains the constraints. For the synchronous quadratic problem, $0<\eta<2/\lambda_{\max}(\mathsf{L}+\Gamma)$ is sufficient; that condition alone does not guarantee stability with arbitrarily stale messages or changing topology. A numerical iteration is not an immediate command to the DAC.
 
-### 46.5 Passo 5 — Appianare o dilatare il campo desiderato fra zone
+### 46.5 Step 5 — Flatten or stretch the desired field between zones
 
-Finora $\psi_k$ era fissato. Per adattarlo introduciamo $\psi_k=\psi_k^0+v_k$, dove $\psi^0$ è il campo di riferimento (§4) e $v_k$ la deformazione cercata. Su una griglia di ascolto con archi $\mathcal E_X$ proponiamo:
+So far, $\psi_k$ was fixed. To adapt it, introduce $\psi_k=\psi_k^0+v_k$, where $\psi^0$ is the reference field (§4) and $v_k$ the desired deformation. On a listening grid with edges $\mathcal E_X$, we propose:
 
 $$
 \begin{aligned}
@@ -2496,22 +2494,22 @@ J(\boldsymbol\delta,\boldsymbol\psi)={}&
 \end{aligned}
 $$
 
-Ogni termine ha uno scopo distinto:
+Each term has a distinct purpose:
 
-1. Il primo avvicina gli arrivi reali agli appuntamenti assegnati alle zone.
-2. Il secondo evita deformazioni molto diverse fra celle vicine; riducendone il peso dove le misure lo giustificano si permette più adattamento locale.
-3. Il terzo conserva il campo di riferimento e, con ancoraggi adeguati, impedisce che tutto il sistema trasli liberamente nel tempo.
-4. Il quarto limita la variazione rispetto alla soluzione precedente; la traiettoria udibile resta comunque regolata da §47.
+1. The first brings actual arrivals closer to the appointments assigned to the zones.
+2. The second prevents widely different deformations in neighboring cells; reducing its weight where justified by measurements allows more local adaptation.
+3. The third preserves the reference field and, with suitable anchors, prevents the whole system from shifting freely in time.
+4. The fourth limits changes from the previous solution; the audible trajectory is still governed by §47.
 
-I pesi $a_{kl}$ tengono conto della discretizzazione e della distanza fra celle; i coefficienti vanno normalizzati coerentemente prima di confrontarli. Con pesi, correzioni di banda e assegnazioni fissati, i residui sono affini nelle incognite: si risolve un quadratico sparso. Si possono aggiungere limiti lineari su $v_k$, sui delay realizzabili e sulle differenze fra celle, ad esempio $|\psi_l-\psi_k|\le g_{\max}\|\mathbf{x}_l-\mathbf{x}_k\|$, con $g_{\max}$ budget progettuale in s/m. Non è una nuova legge sulla velocità del suono.
+The weights $a_{kl}$ account for discretization and distance between cells; coefficients must be normalized consistently before comparing them. With fixed weights, band corrections, and assignments, residuals are affine in the unknowns: a sparse quadratic problem is solved. Linear limits can be added on $v_k$, achievable delays, and differences between cells, for example $|\psi_l-\psi_k|\le g_{\max}\|\mathbf{x}_l-\mathbf{x}_k\|$, with $g_{\max}$ a design budget in s/m. This is not a new law governing the speed of sound.
 
-Si può risolvere il sistema congiunto oppure alternare un passo su $\delta$ e uno su $\psi$, a pesi congelati, controllando costo e fattibilità. Copertura, gain e pesi vengono rivisti in un ciclo esterno più lento, con isteresi e confronti sulla stessa finestra di misura. Cambiarli tutti in ogni iterazione può produrre oscillazioni e non gode automaticamente delle proprietà del singolo quadratico.
+The joint system can be solved directly, or a step on $\delta$ can alternate with a step on $\psi$, with weights frozen and cost and feasibility checked. Coverage, gain, and weights are revised in a slower outer loop, with hysteresis and comparisons over the same measurement window. Changing all of them on every iteration can cause oscillations and does not automatically inherit the properties of the individual quadratic problem.
 
-«Appianare» significa ridurre la variazione degli appuntamenti fra zone; «dilatare» significa distribuire quella variazione su più spazio. Entrambe sono richieste al campo sintetizzato da più casse. Non cambiano i tempi di viaggio dei singoli percorsi né consentono arrivi anteriori a quanto buffer, hardware ed emissioni rendono possibile. Un target resta un compromesso verificato mediante il campo complesso di §18.
+“Flattening” means reducing the variation in appointments between zones; “stretching” means distributing that variation over more space. Both are requests placed on the field synthesized by multiple speakers. They do not change travel times along individual paths or allow arrivals earlier than the buffer, hardware, and emissions make possible. A target remains a compromise checked against the complex field in §18.
 
-### 46.6 Passo 6 — Distinguere spostamento del confine e larghezza della zona coerente
+### 46.6 Step 6 — Distinguish moving the boundary from widening the coherent zone
 
-Per due casse ferme, con correzioni di banda fisse:
+For two stationary speakers with fixed band corrections:
 
 $$
 \Delta t_{ij,b}(\mathbf{x})=\delta_i-\delta_j
@@ -2519,68 +2517,68 @@ $$
 +\tau_{i,b}(\mathbf{x})-\tau_{j,b}(\mathbf{x}).
 $$
 
-Cambiare i delay aggiunge una costante e **sposta** la superficie $\Delta t=0$. Non modifica direttamente il suo gradiente spaziale. Lungo una coordinata locale $s$ normale al confine sulla superficie di ascolto, con gradiente non nullo, la semilarghezza della regione $|\Delta t|<\varepsilon_t$ è approssimativamente:
+Changing delays adds a constant and **moves** the surface $\Delta t=0$. It does not directly change its spatial gradient. Along a local coordinate $s$ normal to the boundary on the listening surface, with a nonzero gradient, the half-width of the region $|\Delta t|<\varepsilon_t$ is approximately:
 
 $$
 w_{\mathrm{half}}\simeq
 \frac{\varepsilon_t}{|\partial\Delta t/\partial s|}.
 $$
 
-Sul segmento 1D di §7, $\partial\Delta t/\partial x=2/c$: la larghezza totale è $c\varepsilon_t$, indipendente dai delay finché la regione non è tagliata dagli estremi del segmento. Con $c=343.2$ m/s e tolleranza 1 ms, è appena 34.32 cm. Spostando $\delta_j-\delta_i$ di 10 ms si sposta il centro di 1.716 m, senza allargare quella regione.
+On the 1D segment in §7, $\partial\Delta t/\partial x=2/c$: the total width is $c\varepsilon_t$, independent of delays as long as the region is not clipped by the segment's endpoints. With $c=343.2$ m/s and a 1 ms tolerance, it is only 34.32 cm. Changing $\delta_j-\delta_i$ by 10 ms moves the center by 1.716 m without widening that region.
 
-Per ottenere un raccordo utile più ampio si possono coinvolgere altre casse, cambiare responsabilità per banda, attenuare contributi incompatibili o scegliere una zona con geometria più favorevole. Una tolleranza temporale maggiore amplia matematicamente la zona ma peggiora il requisito; non è un miglioramento gratuito. La zona in cui prevale una cassa può essere molto più ampia della zona in cui due casse sono realmente coerenti. Ai punti di gradiente nullo l'approssimazione lineare non vale e si valuta direttamente la mappa.
+To obtain a wider useful transition, we can involve other speakers, change responsibility by band, attenuate incompatible contributions, or choose a zone with more favorable geometry. A larger timing tolerance mathematically widens the zone but relaxes the requirement; it is not a free improvement. The region where one speaker dominates can be much wider than the region where two speakers are actually coherent. At points with zero gradient, the linear approximation does not apply and the map is evaluated directly.
 
-### 46.7 Passo 7 — Verificare il piano prima di trasformarlo in suono
+### 46.7 Step 7 — Check the plan before turning it into sound
 
-Per ogni candidato si verificano: arrivi per banda e relativa incertezza, fase nei crossover, attenuazione, latenza disponibile e copertura dei punti ascoltati. Una condizione conservativa è $|\widehat{\Delta t}|+\kappa\sigma_{\Delta t}\le\varepsilon_t$, dichiarando come si stima l'incertezza e senza sommare come indipendenti errori di clock correlati. Un errore sotto soglia solo nella stima centrale non basta.
+For each candidate, check per-band arrivals and their uncertainty, crossover phase, attenuation, available latency, and coverage of listening points. A conservative condition is $|\widehat{\Delta t}|+\kappa\sigma_{\Delta t}\le\varepsilon_t$, stating how uncertainty is estimated and without combining correlated clock errors as if they were independent. An error below the threshold only in the central estimate is insufficient.
 
-La causalità va verificata per ogni evento: se $T_i^{\mathrm{ready}}(u)$ è l'istante sul riferimento in cui il contenuto è pronto e $L_i^{\mathrm{out}}$ la latenza dalla consegna al DAC all'emissione, allora $T_0+u+\delta_i\ge T_i^{\mathrm{ready}}(u)+L_i^{\mathrm{out}}+M_i$, con margine $M_i$. Il buffer impone anche un limite superiore. Un offset negativo rispetto a $T_0$ è ammissibile solo se il contenuto è già disponibile in anticipo; non è un'emissione prima di averlo ricevuto. L'ancoraggio del grafo deve rispettare questi intervalli e l'epoca della sessione.
+Causality must be checked for every event: if $T_i^{\mathrm{ready}}(u)$ is the reference-clock instant when the content is ready and $L_i^{\mathrm{out}}$ the latency from submission to the DAC to emission, then $T_0+u+\delta_i\ge T_i^{\mathrm{ready}}(u)+L_i^{\mathrm{out}}+M_i$, with margin $M_i$. The buffer also imposes an upper bound. A negative offset relative to $T_0$ is admissible only if the content is already available in advance; it does not mean emission before receiving it. Graph anchoring must respect these intervals and the session epoch.
 
-Il risultato del solver è un **target** $(\boldsymbol\delta^*,\boldsymbol\epsilon^*,\mathbf V_c^*)$. Il passo successivo calcola una traiettoria raggiungibile dal piano effettivamente in riproduzione. Target non fattibili, misura insufficiente o solver scaduto mantengono l'ultimo piano valido oppure riducono il contributo della cassa coinvolta.
+The solver's result is a **target** $(\boldsymbol\delta^*,\boldsymbol\epsilon^*,\mathbf V_c^*)$. The next step computes a trajectory reachable from the plan actually playing. Infeasible targets, insufficient measurements, or a solver that exceeds its deadline cause the last valid plan to be retained or the affected speaker's contribution to be reduced.
 
 ---
 
 <a id="raccordo-senza-salti"></a>
 
-## 47. Dal nuovo delay alla riproduzione continua, senza skip
+## 47. From a new delay to continuous playback without skips
 
-### 47.1 Tre correzioni diverse, un solo cursore del contenuto
+### 47.1 Three different corrections, one content cursor
 
-Occorre distinguere:
+We need to distinguish:
 
-| Grandezza | Cosa corregge | Come entra nel sistema |
+| Quantity | What it corrects | How it enters the system |
 | --- | --- | --- |
-| Offset del clock | Conversione fra orologi | Scheduling; aggiornare la stima non deve saltare il cursore del contenuto. |
-| Drift del clock audio | DAC che consuma campioni troppo velocemente o lentamente | Rapporto nominale di resampling continuamente stimato. |
-| Nuovo delay acustico | Cambiamento del campo e delle zone | Piccola variazione temporanea della velocità del contenuto fino al nuovo ritardo. |
+| Clock offset | Conversion between clocks | Scheduling; updating the estimate must not jump the content cursor. |
+| Audio-clock drift | A DAC consuming samples too quickly or too slowly | Continuously estimated nominal resampling ratio. |
+| New acoustic delay | A change in the field and zones | A small temporary change in content speed until the new delay is reached. |
 
-Il sample rate hardware può rimanere fisso. Cambia il punto del contenuto letto a ogni campione di output, tramite interpolazione/resampling. La lettura frazionaria evita di spostarsi bruscamente fra indici interi; qualità e costo del filtro vanno misurati ([Julius O. Smith — Delay-Line and Signal Interpolation](https://www.dsprelated.com/freebooks/pasp/Delay_Line_Signal_Interpolation.html)).
+The hardware sample rate can remain fixed. Interpolation/resampling changes the point in the content read for each output sample. Fractional reading avoids abrupt jumps between integer indices; filter quality and cost must be measured ([Julius O. Smith — Delay-Line and Signal Interpolation](https://www.dsprelated.com/freebooks/pasp/Delay_Line_Signal_Interpolation.html)).
 
-### 47.2 Derivazione del verso corretto: quando accelerare e quando rallentare
+### 47.2 Deriving the correct direction: when to speed up and when to slow down
 
-Sia $t$ il tempo di emissione riferito a $T_0$, e $u_i(t)$ il tempo del contenuto effettivamente emesso. Definiamo il ritardo comune realizzato $d_i^{\mathrm{play}}(t)$:
+Let $t$ be emission time relative to $T_0$, and $u_i(t)$ the content time actually emitted. Define the realized common delay $d_i^{\mathrm{play}}(t)$:
 
 $$
 u_i(t)=t-d_i^{\mathrm{play}}(t).
 $$
 
-Qui $d_i^{\mathrm{play}}$ è un tempo, distinto dalla distanza $d_i(\mathbf{x})$ di §2. A regime vale $d_i^{\mathrm{play}}=\delta_i$. Durante una transizione il delay dell'evento $u$ è quello valutato al suo istante di emissione, non un nuovo offset applicato istantaneamente a tutto il buffer.
+Here, $d_i^{\mathrm{play}}$ is a time, distinct from distance $d_i(\mathbf{x})$ in §2. At steady state, $d_i^{\mathrm{play}}=\delta_i$. During a transition, the delay of event $u$ is the one evaluated at its emission time, not a new offset applied instantaneously to the entire buffer.
 
-Derivando rispetto al tempo:
+Differentiating with respect to time:
 
 $$
 \boxed{r_i(t)=\frac{du_i}{dt}=1-\dot d_i^{\mathrm{play}}(t)}.
 $$
 
-- Se bisogna **ridurre** il delay, $\dot d^{\mathrm{play}}<0$ e $r>1$: si accelera leggermente.
-- Se bisogna **aumentare** il delay, $\dot d^{\mathrm{play}}>0$ e $r<1$: si rallenta leggermente.
-- Raggiunto il target, $\dot d^{\mathrm{play}}=0$ e $r=1$: resta soltanto la compensazione del drift hardware.
+- To **reduce** the delay, $\dot d^{\mathrm{play}}<0$ and $r>1$: speed up slightly.
+- To **increase** the delay, $\dot d^{\mathrm{play}}>0$ and $r<1$: slow down slightly.
+- Once the target is reached, $\dot d^{\mathrm{play}}=0$ and $r=1$: only hardware-drift compensation remains.
 
-Con $r>0$ e cursore continuo non si eseguono seek, duplicazioni di blocchi o salti improvvisi di contenuto. Si cambia gradualmente la durata della porzione riprodotta. Un delay variabile produce però una variazione di frequenza: per una sinusoide $f_{\mathrm{out}}=f_{\mathrm{in}}r$ ([Julius O. Smith — Doppler Simulation](https://www.dsprelated.com/freebooks/pasp/Doppler_Simulation.html)). «Senza click» non significa automaticamente «impercettibile» o «in fase con i vicini».
+With $r>0$ and a continuous cursor, there are no seeks, duplicated blocks, or sudden jumps in content. The duration of the played segment changes gradually. A varying delay does, however, produce a frequency shift: for a sinusoid, $f_{\mathrm{out}}=f_{\mathrm{in}}r$ ([Julius O. Smith — Doppler Simulation](https://www.dsprelated.com/freebooks/pasp/Doppler_Simulation.html)). “Click-free” does not automatically mean “imperceptible” or “in phase with neighbors.”
 
-### 47.3 Pianificare una traiettoria con limiti di velocità e accelerazione
+### 47.3 Planning a trajectory with speed and acceleration limits
 
-Per un cambiamento da $d_0$ a $d_1$ che inizia e termina a velocità nominale, una possibile rampa è:
+For a change from $d_0$ to $d_1$ that starts and ends at nominal playback speed, one possible ramp is:
 
 $$
 d^{\mathrm{play}}(t)=d_0+(d_1-d_0)P(v),
@@ -2592,7 +2590,7 @@ P(v)=10v^3-15v^4+6v^5,
 \quad P'(v)=30v^2(1-v)^2.
 $$
 
-Fuori dall'intervallo la traiettoria resta rispettivamente a $d_0$ o $d_1$. Posizione, velocità e accelerazione del delay si raccordano agli estremi. Il massimo di $P'$ è $15/8$ e quello di $|P''|$ è $10\sqrt3/3$. Quindi, imponendo $|r-1|\le r_{\max}<1$ e $|\dot r|\le a_{\max}$:
+Outside the interval, the trajectory remains at $d_0$ or $d_1$, respectively. The delay's value, velocity, and acceleration join continuously at the endpoints. The maximum of $P'$ is $15/8$ and the maximum of $|P''|$ is $10\sqrt3/3$. Therefore, imposing $|r-1|\le r_{\max}<1$ and $|\dot r|\le a_{\max}$ gives:
 
 $$
 \boxed{H\ge\frac{15|d_1-d_0|}{8r_{\max}}},
@@ -2600,17 +2598,17 @@ $$
 \boxed{H\ge\sqrt{\frac{10\sqrt3\,|d_1-d_0|}{3a_{\max}}}}.
 $$
 
-$r_{\max}$ è adimensionale, $a_{\max}$ è in s$^{-1}$, $H$ è in secondi. Come esempio di calcolo, non soglia percettiva universale: correggere 12 ms con deviazione massima dello 0.1% richiede almeno **22.5 s con questa rampa**, eventualmente di più per accelerazione, buffer o coerenza. La semplice stima $|\Delta d|/r_{\max}=12$ s presupporrebbe di restare sempre al limite e non include i raccordi.
+$r_{\max}$ is dimensionless, $a_{\max}$ is in s$^{-1}$, and $H$ is in seconds. As a calculation example, not a universal perceptual threshold: correcting 12 ms with a maximum deviation of 0.1% requires at least **22.5 s with this ramp**, possibly longer because of acceleration, buffer, or coherence constraints. The simple estimate $|\Delta d|/r_{\max}=12$ s would assume staying at the limit throughout and does not include smooth transitions at the ends.
 
-Il nuovo piano parte dallo stato **realizzato**, non dal target precedente. Se arriva a transizione iniziata, la quintica sopra non può essere riavviata come se la velocità fosse zero: si conserva il piano in corso fino a un raccordo valido oppure si calcola un polinomio con posizione e derivate iniziali correnti, verificandone nuovamente tutti i limiti. È vietato sostituire il delay con $d_1$ direttamente nel callback.
+A new plan starts from the **realized** state, not the previous target. If it arrives after a transition has started, the quintic above cannot be restarted as if the delay's velocity were zero: either retain the current plan until a valid transition point, or compute a polynomial using the current initial value and derivatives, checking all limits again. Replacing the delay with $d_1$ directly in the callback is prohibited.
 
-Per seguire un target in movimento serve anche che la sua variazione sostenuta sia compatibile con il limite: $|\dot\delta_i^*|\le r_{\max}$ è una condizione necessaria per il tracking con questo meccanismo. Un percorso che varia di 1 m/s richiede circa $1/343.2\simeq0.00291$ s/s di compensazione: supera il limite illustrativo dello 0.1%. Più capacità di calcolo non elimina questo limite acustico; si rivedono velocità consentita, copertura o partecipazione della cassa.
+Tracking a moving target also requires its sustained rate of change to be compatible with the limit: $|\dot\delta_i^*|\le r_{\max}$ is a necessary tracking condition for this mechanism. A path changing at 1 m/s requires approximately $1/343.2\simeq0.00291$ s/s of compensation: this exceeds the illustrative 0.1% limit. More computing power does not remove this acoustic limit; the allowed speed, coverage, or speaker participation must be revised.
 
-Le sei bande seguono la stessa variazione comune. Le eventuali $\epsilon_{i,b}$ restano ferme durante il riaggancio ordinario; se devono cambiare si pianifica un aggiornamento congiunto, controllando il limite fra bande per tutta la traiettoria.
+All six bands follow the same common variation. Any $\epsilon_{i,b}$ remain fixed during ordinary realignment; if they must change, a joint update is planned, checking the inter-band limit throughout the trajectory.
 
-### 47.4 Comporre drift e variazione acustica senza contare due volte il delay
+### 47.4 Combining drift and acoustic variation without counting delay twice
 
-Definiamo il drift del DAC come $\rho_i=f_{\mathrm{out},i}^{\mathrm{actual}}/f_{\mathrm{out}}^{\mathrm{nominal}}-1$. Se $f_{\mathrm{src}}$ è il sample rate del programma, il numero di campioni sorgente consumati per campione di output è:
+Define DAC drift as $\rho_i=f_{\mathrm{out},i}^{\mathrm{actual}}/f_{\mathrm{out}}^{\mathrm{nominal}}-1$. If $f_{\mathrm{src}}$ is the program sample rate, the number of source samples consumed per output sample is:
 
 $$
 \boxed{R_i(t)=
@@ -2618,61 +2616,61 @@ $$
 \frac{1-\dot d_i^{\mathrm{play}}(t)}{1+\rho_i}}.
 $$
 
-Con sample rate nominali uguali e delay fisso si ritrova $R_i=1/(1+\rho_i)$ di §28. Un DAC veloce richiede meno contenuto per campione hardware; il fattore acustico si moltiplica, non sostituisce la disciplina del clock. Il drift del clock monotono e quello del DAC vanno stimati tramite la relazione fra timestamp hardware e contatore dei frame: non sono necessariamente lo stesso oscillatore.
+With equal nominal sample rates and a fixed delay, this recovers $R_i=1/(1+\rho_i)$ from §28. A fast DAC requires less content per hardware sample; the acoustic factor multiplies clock discipline rather than replacing it. Monotonic-clock drift and DAC drift must be estimated through the relationship between hardware timestamps and the frame counter: they do not necessarily use the same oscillator.
 
-Una sola mappatura contenuto→output governa il cursore frazionario e la sua fase. Non si applica lo stesso $\delta_i$ sia come seek nel buffer sia come ulteriore linea di ritardo. La latenza algoritmica comune del filtro entra una volta sola nella compensazione di output dello scheduler.
+A single content-to-output mapping governs the fractional cursor and its phase. The same $\delta_i$ must not be applied both as a buffer seek and as an additional delay line. The filter's common algorithmic latency enters the scheduler's output compensation only once.
 
-### 47.5 Vincoli di buffer, vicini e qualità del suono
+### 47.5 Buffer, neighbor, and sound-quality constraints
 
-Siano $u_{\min}$ e $u_{\max}$ gli estremi del contenuto già decodificato e ancora trattenuto, e $m_-,m_+$ i margini del filtro. Per tutta la transizione:
+Let $u_{\min}$ and $u_{\max}$ be the endpoints of content already decoded and still retained, and $m_-,m_+$ the filter margins. Throughout the transition:
 
 $$
 u_{\min}+m_-\le u_i(t)\le u_{\max}-m_+.
 $$
 
-Accelerare consuma la riserva futura; rallentare richiede di trattenere più passato. La previsione usa throughput conservativo e jitter: il look-ahead aiuta ma non rende infinita la memoria. Un campione mancante non viene recuperato aumentando ulteriormente la velocità. Se il piano non è sostenibile si riduce il contributo, si ricostituisce il buffer e si rientra con un piano valido; in un guasto prolungato la continuità assoluta non è garantibile.
+Speeding up consumes the future reserve; slowing down requires retaining more past content. Prediction uses conservative throughput and jitter estimates: look-ahead helps but does not make memory infinite. A missing sample cannot be recovered by speeding up further. If the plan is unsustainable, the contribution is reduced, the buffer replenished, and the speaker reintroduced with a valid plan; absolute continuity cannot be guaranteed during a prolonged failure.
 
-Le casse vicine non devono riagganciarsi ignorandosi. Per percorsi fissi, il microfono $k$ all'istante di ricezione $t$ sente contenuto approssimativamente indicizzato da:
+Neighboring speakers must not realign while ignoring each other. For fixed paths, microphone $k$ at receive time $t$ hears content approximately indexed by:
 
 $$
 u_{ikb}^{\mathrm{heard}}(t)=
 u_i(t-\tau_{ikb}-\epsilon_{i,b}).
 $$
 
-Si confrontano queste traiettorie ai rispettivi **tempi di emissione**, non i delay di due casse allo stesso istante di controllo. Il planner controlla lo scarto di contenuto e, dove necessario, la differenza di velocità nelle sovrapposizioni. Derive diverse durante la correzione possono produrre battimenti o comb filtering. Se il raccordo non mantiene la tolleranza si allunga la transizione, si coordina un gruppo oppure si attenua temporaneamente una delle sorgenti. Per percorsi in movimento si aggiorna anche la mappa di propagazione.
+These trajectories are compared at their respective **emission times**, rather than comparing the delays of two speakers at the same control instant. The planner checks the content offset and, where necessary, the speed difference in overlap regions. Different drifts during correction can produce beating or comb filtering. If the transition does not stay within tolerance, it is lengthened, a group is coordinated, or one source is temporarily attenuated. For moving paths, the propagation map is updated as well.
 
-Il semplice resampling cambia leggermente intonazione; la variazione in cent è $1200\log_2 r$. WSOLA o phase vocoder possono cambiare durata cercando di preservare l'intonazione, ma hanno costi, latenze e artefatti propri ([Driedger e Müller — TSM toolbox e pubblicazione DAFx](https://www.audiolabs-erlangen.de/resources/MIR/TSMtoolbox/)). Preservare l'intonazione non garantisce identica forma d'onda o fase tra dispositivi: algoritmi indipendenti richiedono una validazione specifica prima di usarli su sorgenti acusticamente sovrapposte.
+Simple resampling changes pitch slightly; the shift in cents is $1200\log_2 r$. WSOLA or a phase vocoder can change duration while trying to preserve pitch, but each has its own costs, latencies, and artifacts ([Driedger and Müller — TSM toolbox and DAFx publication](https://www.audiolabs-erlangen.de/resources/MIR/TSMtoolbox/)). Preserving pitch does not guarantee an identical waveform or phase between devices: independent algorithms require specific validation before being used on acoustically overlapping sources.
 
 ---
 
 <a id="calcolo-distribuito"></a>
 
-## 48. Calcolo in tempo reale e aiuto del server
+## 48. Real-time computation and server assistance
 
-### 48.1 Distribuire il lavoro secondo la sua scadenza
+### 48.1 Distributing work according to its deadline
 
-| Livello | Esegue | Output |
+| Layer | Executes | Output |
 | --- | --- | --- |
-| Callback audio locale | Lettura interpolata, filtri preallocati, traiettoria già approvata | Campioni con deadline hardware. Nessuna attesa di rete, lock bloccante o allocazione per blocco. |
-| Controllo locale | Stima clock/DAC, verifica buffer e scadenze, applicazione dei piani | Stato realizzato e disponibilità a una transizione. |
-| Analisi acustica locale | Pilot, correlazione, FFT, primi arrivi e confidenza | Misure derivate; il microfono grezzo resta sul dispositivo. |
-| Solver locale o su DJ/server | Grafo, minimi quadrati vincolati, zone, pianificazione di transizioni | Proposta versionata con istanti di validità e attivazione futuri. |
+| Local audio callback | Interpolated reading, preallocated filters, already approved trajectory | Samples meeting hardware deadlines. No network waits, blocking locks, or per-block allocation. |
+| Local control | Clock/DAC estimation, buffer and deadline checks, plan application | Realized state and readiness for a transition. |
+| Local acoustic analysis | Pilots, correlation, FFT, first arrivals, and confidence | Derived measurements; raw microphone audio stays on the device. |
+| Local or DJ/server solver | Graph, constrained least squares, zones, transition planning | Versioned proposal with future validity and activation times. |
 
-Con blocchi da $N_f$ campioni a $f_s$, il budget del callback è $N_f/f_s$: per 128 campioni a 48 kHz è circa 2.67 ms. È una deadline, non il tempo da spendere interamente nei calcoli. FFT e solver hanno budget separati, misurati anche su dispositivi lenti e sotto carico; frequenza di aggiornamento, dimensione della griglia e numero di iterazioni si adattano alle capacità dichiarate in $\mathcal K_i$.
+With blocks of $N_f$ samples at $f_s$, the callback budget is $N_f/f_s$: for 128 samples at 48 kHz, it is approximately 2.67 ms. This is a deadline, not an allowance to spend the entire interval computing. FFTs and solvers have separate budgets, measured on slow devices and under load as well; update rate, grid size, and iteration count adapt to the capabilities declared in $\mathcal K_i$.
 
-Un'iterazione del grafo sparso costa circa $O(|E|+N)$; con $I$ iterazioni il costo del solve è $O(I(|E|+N))$, non semplicemente $O(N)$. Il modello multibanda e la griglia aggiungono il numero di osservazioni attive; mantenere $K$ e $B$ limitati riduce il costo per iterazione, non garantiscono un numero costante di iterazioni. Si riusa la soluzione precedente, si arresta per residuo o budget e si pubblica solo una soluzione fattibile. Il calcolo della mappa e le FFT non sono inclusi in questa stima.
+One sparse-graph iteration costs approximately $O(|E|+N)$; with $I$ iterations, the solve costs $O(I(|E|+N))$, not simply $O(N)$. The multiband model and grid add the number of active observations; keeping $K$ and $B$ bounded reduces the cost per iteration but does not guarantee a constant iteration count. The previous solution is reused, stopping is based on residual or budget, and only a feasible solution is published. Map computation and FFTs are not included in this estimate.
 
-### 48.2 Il server propone, il dispositivo verifica ed esegue
+### 48.2 The server proposes; the device verifies and executes
 
-Un server può aggregare residui temporali, intervalli di fattibilità, stime di clock, relazioni fra peer e identificatori di zona grossolani. Può risolvere un grafo o coordinare gruppi senza ricevere coordinate precise, mappa 3D dettagliata o audio dei microfoni. Relazioni acustiche e loro granularità devono essere valutate per la privacy prima di definire un nuovo contratto; un helper cloud non ottiene automaticamente accesso a tutti i dati locali.
+A server can aggregate timing residuals, feasibility intervals, clock estimates, relationships between peers, and coarse zone identifiers. It can solve a graph or coordinate groups without receiving precise coordinates, a detailed 3D map, or microphone audio. Acoustic relationships and their granularity must be assessed for privacy before defining a new contract; a cloud helper does not automatically gain access to all local data.
 
-Il supporto al calcolo non rende il server un'autorità temporale: quella scelta resta separata, come in PROTOCOL.md §5. Ogni dispositivo esegue contro il proprio clock audio disciplinato; una risposta cloud tardiva non decide quando far partire un campione. Il funzionamento locale conserva un piano valido quando il server è assente.
+Computational support does not make the server a timing authority: that remains a separate decision, as in PROTOCOL.md §5. Each device executes against its own disciplined audio clock; a late cloud response does not decide when to start a sample. Local operation retains a valid plan when the server is absent.
 
-Una proposta futura dovrebbe indicare almeno: versione della configurazione di partenza, epoca del riferimento, timestamp delle misure, target e vincoli, traiettoria o parametri per calcolarla, intervallo di validità e attivazione su clock di riferimento. Il dispositivo conferma solo dopo aver verificato buffer, hardware, confidenza e continuità rispetto allo stato realizzato. Rifiuta piani scaduti, riferimenti non riconosciuti e target non raggiungibili. Sono requisiti di progetto, non nuovi campi già disponibili nel protocollo v0.
+A future proposal should specify at least: the starting configuration version, reference epoch, measurement timestamps, targets and constraints, a trajectory or the parameters to compute it, a validity interval, and activation on the reference clock. The device confirms only after checking buffer, hardware, confidence, and continuity from the realized state. It rejects expired plans, unrecognized references, and unreachable targets. These are design requirements, not new fields already available in protocol v0.
 
-Per un handoff di gruppo si raccolgono le disponibilità e si programma l'attivazione con margine. Conferme e versioni riducono i conflitti, ma una rete soggetta a partizioni non garantisce che tutti applichino sempre lo stesso piano. Si valuta anche il caso di un vicino rimasto al vecchio piano e si conserva una sorgente di riferimento oppure si attenuano i contributi non confermati. La perdita di un messaggio non deve causare un salto del cursore.
+For a group handoff, readiness is collected and activation is scheduled with a margin. Acknowledgments and versions reduce conflicts, but a network subject to partitions cannot guarantee that everyone always applies the same plan. The case of a neighbor remaining on the old plan is also evaluated, and a reference source is retained or unconfirmed contributions are attenuated. Losing a message must not cause a cursor jump.
 
-### 48.3 Ciclo completo con budget finito
+### 48.3 Complete loop with a finite budget
 
 ```pseudo
 onAcousticControlTick():
@@ -2698,35 +2696,35 @@ onAudioCallback(outputFrames, hardwareTimestamp):
     writeOutput(outputFrames)
 ```
 
-Il controllo osserva il residuo **dopo** una finestra di assestamento compatibile con propagazione, filtro e misura. Deadband commisurata all'incertezza, limiti alle variazioni e isteresi evitano di inseguire il rumore. Anche il numero di cambi di piano al secondo va limitato: una successione di target sempre nuovi può impedire qualunque riaggancio.
+Control observes the residual **after** a settling window compatible with propagation, filtering, and measurement. A deadband matched to uncertainty, rate limits, and hysteresis prevent chasing noise. The number of plan changes per second must also be limited: a continuous succession of new targets can prevent any realignment from completing.
 
 ---
 
 <a id="esempi-e-verifiche"></a>
 
-## 49. Esempi numerici e verifiche da portare nel simulatore
+## 49. Numerical examples and checks to bring into the simulator
 
-### 49.1 Due casse a quote diverse
+### 49.1 Two speakers at different elevations
 
-Usiamo $c=343.2$ m/s costante, correzioni di banda nulle e percorso diretto libero. Le coordinate sono un esempio sintetico locale:
+Use a constant $c=343.2$ m/s, zero band corrections, and an unobstructed direct path. The coordinates are a synthetic local example:
 
-| Elemento | Posizione in m | Distanza dal microfono | Tempo di propagazione |
+| Element | Position in m | Distance from the microphone | Propagation time |
 | --- | --- | --- | --- |
-| Cassa A | $(0,0,0)$ | $\sqrt{404}\simeq20.100$ m | 58.566 ms |
-| Cassa B | $(30,0,4)$ | $\sqrt{104}\simeq10.198$ m | 29.715 ms |
-| Microfono | $(20,0,2)$ | — | — |
+| Speaker A | $(0,0,0)$ | $\sqrt{404}\simeq20.100$ m | 58.566 ms |
+| Speaker B | $(30,0,4)$ | $\sqrt{104}\simeq10.198$ m | 29.715 ms |
+| Microphone | $(20,0,2)$ | — | — |
 
-Scegliamo $\delta_A=0$ e $\delta_B\simeq28.851$ ms. Lo stesso evento arriva da entrambe a circa 58.566 ms dall'epoca di emissione di A. Se una nuova misura, dopo controllo di clock e hardware, mostra B in ritardo di 3 ms rispetto ad A, il target di B diminuisce di 3 ms. B deve quindi **accelerare temporaneamente**, non rallentare. Il planner controlla prima che il nuovo equilibrio e il percorso di transizione siano accettabili anche negli altri punti della zona.
+Choose $\delta_A=0$ and $\delta_B\simeq28.851$ ms. The same event arrives from both approximately 58.566 ms after A's emission epoch. If a new measurement, after checking clocks and hardware, shows B arriving 3 ms late relative to A, B's target decreases by 3 ms. B must therefore **speed up temporarily**, not slow down. The planner first checks that the new equilibrium and transition path are also acceptable at the other points in the zone.
 
-### 49.2 Tre casse con misure incompatibili
+### 49.2 Three speakers with inconsistent measurements
 
-Riprendiamo i vincoli 40, 20 e 50 ms di §46.4, con pesi uguali, nessun prior e $\delta_C=0$. Espresse le incognite in ms, il costo è proporzionale a $(\delta_A-\delta_B-40)^2+(\delta_B-20)^2+(\delta_A-50)^2$. Annullando le due derivate si ottiene:
+Return to the 40, 20, and 50 ms constraints from §46.4, with equal weights, no prior, and $\delta_C=0$. Expressing the unknowns in ms, the cost is proportional to $(\delta_A-\delta_B-40)^2+(\delta_B-20)^2+(\delta_A-50)^2$. Setting the two derivatives to zero gives:
 
 $$
 2\delta_A-\delta_B=90,\qquad -\delta_A+2\delta_B=-20.
 $$
 
-Il minimo quadratico dà:
+The least-squares minimum gives:
 
 $$
 \delta_A=53.333\ldots\,\mathrm{ms},\qquad
@@ -2734,27 +2732,27 @@ $$
 \delta_C=0.
 $$
 
-I residui di A−B, B−C e A−C sono rispettivamente −3.333, −3.333 e +3.333 ms. Se la tolleranza è 1 ms, il solver ha trovato il minimo ma **non un allineamento accettabile**. Il sistema deve individuare misure errate, modificare le sovrapposizioni o dichiarare il target non raggiungibile.
+The residuals for A−B, B−C, and A−C are −3.333, −3.333, and +3.333 ms, respectively. If the tolerance is 1 ms, the solver has found the minimum but **not an acceptable alignment**. The system must identify incorrect measurements, modify overlaps, or declare the target unreachable.
 
-### 49.3 Recuperare 12 ms senza salto
+### 49.3 Recovering 12 ms without a jump
 
-Per diminuire il delay di 12 ms con la rampa quintica, $r_{\max}=0.001$ e $H=22.5$ s, la velocità parte da 1, raggiunge 1.001 a metà e torna a 1. La variazione massima d'intonazione del resampling semplice è circa +1.73 cent; non è una garanzia di impercettibilità. L'integrale della velocità in eccesso restituisce esattamente 12 ms di contenuto recuperato. Per aumentare il delay di 12 ms il verso è opposto e la velocità minima è 0.999. Entrambi i casi devono soddisfare anche accelerazione, buffer e vincoli con i vicini.
+To reduce the delay by 12 ms using the quintic ramp, $r_{\max}=0.001$ and $H=22.5$ s, speed starts at 1, reaches 1.001 halfway through, and returns to 1. The maximum pitch shift with simple resampling is approximately +1.73 cents; this is not a guarantee of imperceptibility. Integrating the excess speed yields exactly 12 ms of recovered content. To increase the delay by 12 ms, the direction is reversed and the minimum speed is 0.999. Both cases must also satisfy acceleration, buffer, and neighbor constraints.
 
-### 49.4 Casi di verifica richiesti prima dell'implementazione nelle app
+### 49.4 Required checks before implementation in the apps
 
-| Caso | Risultato da verificare |
+| Case | Result to verify |
 | --- | --- |
-| Distanze uguali, clock corretti | Nessuna compensazione differenziale; nessuna deriva del cursore. |
-| Un punto in campo libero | Recupero esatto della formula $(D-d_i)/c$ e dei segni dei ritardi. |
-| Collina, sorgente verticale, ostacolo | Uso delle quote e delle mappe per banda; nessuna assunzione di distanza lungo il terreno. |
-| Grafo con ciclo incoerente | Residuo esplicito; il minimo numerico non viene dichiarato coerente se supera la tolleranza. |
-| Grafo disconnesso che si ricongiunge | Ancoraggi distinti e raccordo graduale, senza cambio istantaneo di epoca. |
-| Misure vecchie o rumorose | Riduzione dei pesi, verifica della versione e nessuna rincorsa al rumore. |
-| Delay ±12 ms, con e senza drift DAC | Verso corretto della velocità, integrale della correzione e ritorno al rapporto nominale disciplinato. |
-| Nuovo target a metà rampa | Continuità del cursore e delle derivate previste; rispetto dei limiti sull'intero nuovo piano. |
-| Correzioni delle bande ai limiti | Vincolo fra qualunque coppia, inclusi crossover e tutta la transizione. |
-| Riaggancio di casse sovrapposte | Scarto del contenuto ai tempi ritardati di ricezione, battimenti e fase valutati lungo il raccordo. |
-| Buffer quasi vuoto/pieno, messaggio perso, server assente | Nessun seek improvviso; piano valido conservato o contributo attenuato e reinserito. |
-| Dispositivo lento o solver interrotto | Deadline audio rispettata; ultimo piano fattibile, memoria limitata, zero attese nel callback. |
+| Equal distances, correct clocks | No differential compensation; no cursor drift. |
+| One point in a free field | Exact recovery of the formula $(D-d_i)/c$ and delay signs. |
+| Hillside, upward-pointing source, obstacle | Use of elevations and per-band maps; no assumption that distance follows the ground. |
+| Graph with an inconsistent cycle | Explicit residual; the numerical minimum is not declared coherent if it exceeds tolerance. |
+| Disconnected graph that reconnects | Separate anchors and gradual transition, without an instantaneous epoch change. |
+| Old or noisy measurements | Reduced weights, version checks, and no chasing noise. |
+| ±12 ms delay, with and without DAC drift | Correct speed direction, integrated correction, and return to the disciplined nominal ratio. |
+| New target halfway through a ramp | Continuity of the cursor and specified derivatives; limits respected throughout the new plan. |
+| Band corrections at their limits | Constraint between every pair, including crossovers and the entire transition. |
+| Realignment of overlapping speakers | Content offset at delayed reception times, with beating and phase evaluated throughout the transition. |
+| Nearly empty/full buffer, lost message, absent server | No sudden seek; valid plan retained or contribution attenuated and reintroduced. |
+| Slow device or interrupted solver | Audio deadline met; last feasible plan, bounded memory, and zero waits in the callback. |
 
-Questa tabella è un piano di verifica futuro. Gli esempi aritmetici possono essere controllati separatamente; non dimostrano stabilità percettiva, convergenza distribuita o funzionamento su hardware reale.
+This table is a future verification plan. The arithmetic examples can be checked separately; they do not demonstrate perceptual stability, distributed convergence, or operation on real hardware.
