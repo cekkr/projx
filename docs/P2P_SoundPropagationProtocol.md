@@ -36,7 +36,7 @@ $$
 \mathbf{o}_i
 $$
 
-è l'orientamento dello speaker;
+è l'orientamento dello speaker; !! Da correggere: uno speaker sì può avere un orientamento, ma può anche puntare verso l'alto o puntare in tutte le direzioni: quindi uno speaker ha bisogno di una mappatura del suono che può cambiare per ogni frequenza in conformità col terreno, edifici etc. Queste funzioni degli speaker, possono essere separate per canale di frequenza per il volume ma non oltre un limite di pochi ms per il delay, di fatto rendendo il volume V_c_i (il volume per canale di equalizzazione) indipendenti per lo stesso speaker, ma il V_d_i (il delay di produzione del suono) piuttosto legato.
 
 $$
 V_i
