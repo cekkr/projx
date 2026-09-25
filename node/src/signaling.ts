@@ -1,10 +1,12 @@
 // WebSocket peer handling: connects sockets to the session registry, relays control messages between
-// the host and its speakers, answers clock probes, and fans host audio frames out to speakers.
+// the host and its speakers, answers clock probes, fans host audio frames out to speakers, and runs or
+// forwards spatial-alignment planning (docs/PROTOCOL.md §9).
 
 import { randomUUID } from 'node:crypto';
 import type { RawData, WebSocket, WebSocketServer } from 'ws';
 import { encode, parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
+import { AcousticPlanner, type PlannerOptions } from './spatial/index.ts';
 
 export interface SignalingOptions {
   registry: SessionRegistry;
@@ -12,6 +14,9 @@ export interface SignalingOptions {
   now: () => number;
   heartbeatIntervalMs: number;
   maxBufferedBytes: number;
+  /** Plan alignment for sessions that ask the helper to; otherwise the host plans. */
+  planner: boolean;
+  plannerOptions?: Partial<PlannerOptions>;
 }
 
 export interface SignalingStats {
@@ -25,9 +30,18 @@ interface PeerSocket {
   alive: boolean;
 }
 
+/** Helper-side planning state of one helper-planner session. */
+interface Planning {
+  planner: AcousticPlanner;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  /** Last `acoustic.status` sent to the host, to skip unchanged ones. */
+  sentStatus: string;
+}
+
 export function attachSignaling(wss: WebSocketServer, options: SignalingOptions): SignalingStats {
   const { registry, now } = options;
   const peers = new Map<string, PeerSocket>();
+  const planning = new Map<string, Planning>();
   let droppedFrames = 0;
 
   function send(peerId: string, message: ServerMessage): void {
@@ -49,7 +63,10 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     if (!outcome) {
       return;
     }
+    const plan = planning.get(outcome.session.code);
     if (outcome.closed) {
+      clearTimeout(plan?.timer);
+      planning.delete(outcome.session.code);
       for (const memberId of outcome.session.members.keys()) {
         if (memberId !== peerId) {
           send(memberId, { type: 'session.closed', sessionCode: outcome.session.code, reason: 'host_left' });
@@ -57,18 +74,62 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
       }
     } else {
       broadcastPeers(outcome.session);
+      plan?.planner.removeMember(peerId, now());
+      schedulePlanning(outcome.session);
+      sendPlanningStatus(outcome.session);
+    }
+  }
+
+  /** Arms the session's solve timer for the planner's next due time. */
+  function schedulePlanning(session: Session): void {
+    const plan = planning.get(session.code);
+    if (!plan) {
+      return;
+    }
+    clearTimeout(plan.timer);
+    const due = plan.planner.dueAt();
+    if (due === undefined) {
+      plan.timer = undefined;
+      return;
+    }
+    plan.timer = setTimeout(() => {
+      plan.timer = undefined;
+      for (const [memberId, entry] of plan.planner.solve(now())) {
+        send(memberId, { type: 'acoustic.plan', ...entry });
+      }
+      sendPlanningStatus(session);
+    }, Math.max(0, (due - now()) / 1e6));
+    plan.timer.unref();
+  }
+
+  function sendPlanningStatus(session: Session): void {
+    const plan = planning.get(session.code);
+    if (!plan) {
+      return;
+    }
+    const status = plan.planner.status();
+    const text = JSON.stringify(status);
+    if (text !== plan.sentStatus) {
+      plan.sentStatus = text;
+      send(session.hostPeerId, { type: 'acoustic.status', ...status });
     }
   }
 
   function handleMessage(peerId: string, message: ClientMessage, receivedAt: number): void {
     switch (message.type) {
       case 'session.create': {
-        const result = registry.create(peerId, message.name);
+        const planner = message.planner === 'helper' && options.planner ? 'helper' : 'host';
+        const result = registry.create(peerId, message.name, planner);
         if (!result.ok) {
           send(peerId, { type: 'error', code: result.code, message: result.message });
           return;
         }
-        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId });
+        if (planner === 'helper') {
+          const acousticPlanner = new AcousticPlanner(options.plannerOptions);
+          acousticPlanner.addMember(peerId, 'host');
+          planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '' });
+        }
+        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner });
         broadcastPeers(result.session);
         return;
       }
@@ -85,6 +146,8 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           hostPeerId: result.session.hostPeerId,
         });
         broadcastPeers(result.session);
+        planning.get(result.session.code)?.planner.addMember(peerId, 'speaker');
+        sendPlanningStatus(result.session);
         return;
       }
       case 'session.leave': {
@@ -103,7 +166,59 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
       case 'relay':
         relay(peerId, message.to, message.payload);
         return;
+      case 'acoustic.report':
+      case 'acoustic.ack':
+        acousticFromMember(peerId, message);
+        return;
+      case 'acoustic.plan':
+        planFromHost(peerId, message);
+        return;
     }
+  }
+
+  /** Reports and acknowledgements go to the helper planner, or to the host when the host plans. */
+  function acousticFromMember(
+    peerId: string,
+    message: Extract<ClientMessage, { type: 'acoustic.report' | 'acoustic.ack' }>,
+  ): void {
+    const session = registry.sessionOf(peerId);
+    if (!session) {
+      send(peerId, { type: 'error', code: 'not_in_session', message: 'join or create a session first' });
+      return;
+    }
+    const plan = planning.get(session.code);
+    if (!plan) {
+      if (peerId === session.hostPeerId) {
+        send(peerId, { type: 'error', code: 'forbidden', message: 'the host plans this session itself' });
+        return;
+      }
+      send(session.hostPeerId, { ...message, from: peerId });
+      return;
+    }
+    if (message.type === 'acoustic.report') {
+      const { type: _type, ...report } = message;
+      plan.planner.report(peerId, report, now());
+      schedulePlanning(session);
+    } else {
+      const { type: _type, ...ack } = message;
+      plan.planner.ack(peerId, ack);
+      sendPlanningStatus(session);
+    }
+  }
+
+  /** In a host-planner session, the host sends each speaker its plan entry through the helper. */
+  function planFromHost(peerId: string, message: Extract<ClientMessage, { type: 'acoustic.plan' }>): void {
+    const session = registry.sessionOf(peerId);
+    if (!session || session.hostPeerId !== peerId || session.planner !== 'host') {
+      send(peerId, { type: 'error', code: 'forbidden', message: 'only the host of a host-planner session sends plans' });
+      return;
+    }
+    const { to, type: _type, ...entry } = message;
+    if (to === peerId || !session.members.has(to)) {
+      send(peerId, { type: 'error', code: 'unknown_peer', message: `no speaker ${to} in this session` });
+      return;
+    }
+    send(to, { type: 'acoustic.plan', ...entry });
   }
 
   /** Speakers may only address the host; the host may address one speaker or "all" speakers. */
@@ -189,6 +304,13 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     });
 
     send(peerId, { type: 'welcome', peerId, protocolVersion: PROTOCOL_VERSION });
+  });
+
+  wss.on('close', () => {
+    for (const plan of planning.values()) {
+      clearTimeout(plan.timer);
+    }
+    planning.clear();
   });
 
   const heartbeat = setInterval(() => {

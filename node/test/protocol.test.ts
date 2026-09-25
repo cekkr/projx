@@ -3,12 +3,23 @@ import { describe, test } from 'node:test';
 import { encode, isSessionCode, MAX_NAME_LENGTH, parseClientMessage, PROTOCOL_VERSION } from '../src/protocol.ts';
 
 const frame = (message: Record<string, unknown>) => JSON.stringify({ v: PROTOCOL_VERSION, ...message });
+const report = {
+  delayWindow: { minNanos: 0, maxNanos: 1_000_000_000 },
+  bands: [false, true, true, true, true, true],
+  maxBandSpreadNanos: 0,
+  observations: [{ peerId: 'p1', band: 2, propagationNanos: 29_714_566, sigmaNanos: 40_000, ageNanos: 1_000, relevance: 0.5 }],
+};
+const plan = { version: 1, delayNanos: 28_851_143, bandGainDb: [null, 0, 0, 0, 0, 0], bandDelayNanos: [0, 0, 0, 0, 0, 0] };
 
 describe('parseClientMessage', () => {
   test('accepts every client message type', () => {
     assert.deepEqual(parseClientMessage(frame({ type: 'session.create', name: ' DJ ' })), {
       ok: true,
-      message: { type: 'session.create', name: 'DJ' },
+      message: { type: 'session.create', name: 'DJ', planner: 'helper' },
+    });
+    assert.deepEqual(parseClientMessage(frame({ type: 'session.create', planner: 'host' })), {
+      ok: true,
+      message: { type: 'session.create', name: '', planner: 'host' },
     });
     assert.deepEqual(parseClientMessage(frame({ type: 'session.join', sessionCode: 'abc234' })), {
       ok: true,
@@ -22,6 +33,18 @@ describe('parseClientMessage', () => {
     assert.deepEqual(parseClientMessage(frame({ type: 'relay', to: 'all', payload: { a: 1 } })), {
       ok: true,
       message: { type: 'relay', to: 'all', payload: { a: 1 } },
+    });
+    assert.deepEqual(parseClientMessage(frame({ type: 'acoustic.report', ...report })), {
+      ok: true,
+      message: { type: 'acoustic.report', ...report },
+    });
+    assert.deepEqual(parseClientMessage(frame({ type: 'acoustic.ack', version: 2, accepted: false, reason: 'stale_version' })), {
+      ok: true,
+      message: { type: 'acoustic.ack', version: 2, accepted: false, reason: 'stale_version' },
+    });
+    assert.deepEqual(parseClientMessage(frame({ type: 'acoustic.plan', to: 'p1', ...plan })), {
+      ok: true,
+      message: { type: 'acoustic.plan', to: 'p1', ...plan },
     });
   });
 
@@ -40,6 +63,11 @@ describe('parseClientMessage', () => {
       [frame({ type: 'clock.probe', t0: '1' }), 'bad_message'],
       [frame({ type: 'relay', to: '', payload: {} }), 'bad_message'],
       [frame({ type: 'relay', to: 'host', payload: [1] }), 'bad_message'],
+      [frame({ type: 'session.create', planner: 'cloud' }), 'bad_message'],
+      [frame({ type: 'acoustic.report', ...report, bands: [true] }), 'bad_message'],
+      [frame({ type: 'acoustic.ack', version: 0, accepted: true }), 'bad_message'],
+      [frame({ type: 'acoustic.plan', ...plan }), 'bad_message'],
+      [frame({ type: 'acoustic.plan', to: 'p1', ...plan, bandGainDb: [0] }), 'bad_message'],
     ];
     for (const [text, code] of cases) {
       const result = parseClientMessage(text);

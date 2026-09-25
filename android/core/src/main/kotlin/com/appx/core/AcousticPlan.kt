@@ -1,0 +1,191 @@
+package com.appx.core
+
+import kotlin.math.abs
+import kotlin.math.floor
+
+/** Why a device refuses a plan entry. Serialize [wireName], the code of `docs/PROTOCOL.md` §9.5. */
+enum class PlanRejection(val wireName: String) {
+    BAD_PLAN("bad_plan"),
+    STALE_VERSION("stale_version"),
+    OUT_OF_WINDOW("out_of_window"),
+    UNSUPPORTED_BAND("unsupported_band"),
+    UNSAFE_GAIN("unsafe_gain"),
+    BAND_DELAY("band_delay"),
+}
+
+/** Ranges of spatial-alignment message fields. See `docs/PROTOCOL.md` §9.3 and §9.5. */
+object AcousticLimits {
+    const val MAX_OBSERVATIONS = 32
+    const val MAX_DELAY_MAGNITUDE_NANOS = 60_000_000_000L
+    const val MAX_PROPAGATION_NANOS = 10_000_000_000L
+    const val MAX_SIGMA_NANOS = 1_000_000_000L
+    const val MAX_AGE_NANOS = 3_600_000_000_000L
+    const val MAX_PEER_ID_LENGTH = 64
+
+    /** Largest integer a JSON number carries exactly (2^53 − 1). */
+    internal const val MAX_EXACT_INTEGER = 9_007_199_254_740_991L
+}
+
+/** What a device can execute: its common-delay window, its bands, and its band-delay limit. */
+data class SpeakerCapabilities(
+    /** Common delays the device can execute, relative to the content epoch (causality and buffer). */
+    val minDelayNanos: Long,
+    val maxDelayNanos: Long,
+    val supportedBands: List<Boolean>,
+    val maxBandSpreadNanos: Long = 0,
+) {
+    init {
+        require(
+            -AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS <= minDelayNanos && minDelayNanos <= maxDelayNanos &&
+                maxDelayNanos <= AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS,
+        ) { "delay window must be ordered and within the wire range" }
+        require(supportedBands.size == FrequencyBands.COUNT) { "one flag per band" }
+        require(maxBandSpreadNanos in 0..BandControls.MAXIMUM_SPREAD_NANOS) { "band spread out of range" }
+    }
+}
+
+/** One device's entry of a session plan. See `docs/PROTOCOL.md` §9.5. */
+data class SpeakerPlan(
+    val version: Long,
+    val delayNanos: Long,
+    val bands: BandControls,
+) {
+    companion object {
+        /** Decodes an untrusted `acoustic.plan` message; `null` when it is malformed (`bad_plan`). */
+        fun parse(message: Any?): SpeakerPlan? {
+            val fields = message as? Map<*, *> ?: return null
+            val version = versionOf(fields) ?: return null
+            val delay = jsonInteger(fields["delayNanos"]) ?: return null
+            if (abs(delay) > AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS) return null
+            val gainValues = fields["bandGainDb"] as? List<*> ?: return null
+            val delayValues = fields["bandDelayNanos"] as? List<*> ?: return null
+            if (gainValues.size != FrequencyBands.COUNT || delayValues.size != FrequencyBands.COUNT) return null
+
+            val gains = gainValues.map { value -> if (value == null) null else jsonNumber(value) ?: return null }
+            val delays = delayValues.map { value ->
+                jsonInteger(value)?.takeIf { abs(it) <= AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS } ?: return null
+            }
+            return SpeakerPlan(version, delay, BandControls(gains, delays))
+        }
+
+        /** The plan version of a message, if readable, so even a malformed plan can be acknowledged. */
+        internal fun versionOf(fields: Map<*, *>): Long? = jsonInteger(fields["version"])?.takeIf { it >= 1 }
+
+        /** A JSON integer that a double represents exactly. Booleans are not numbers. */
+        internal fun jsonInteger(value: Any?): Long? = when (value) {
+            is Long, is Int, is Short, is Byte -> (value as Number).toLong().takeIf { abs(it) <= AcousticLimits.MAX_EXACT_INTEGER }
+            is Double, is Float -> {
+                val double = value.toDouble()
+                if (double.isFinite() && double == floor(double) && abs(double) <= AcousticLimits.MAX_EXACT_INTEGER.toDouble()) {
+                    double.toLong()
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+
+        internal fun jsonNumber(value: Any?): Double? = (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
+    }
+}
+
+/** A device's answer to a plan entry; [rejection] is `null` when the plan was accepted. */
+data class PlanAck(val version: Long, val rejection: PlanRejection?) {
+    val accepted: Boolean
+        get() = rejection == null
+
+    /** The `acoustic.ack` message, without `v`, which the helper transport adds. */
+    val message: Map<String, Any?>
+        get() = buildMap {
+            put("type", "acoustic.ack")
+            put("version", version)
+            put("accepted", accepted)
+            rejection?.let { put("reason", it.wireName) }
+        }
+}
+
+/** The plan to execute when accepted, and the acknowledgement to send (`null` when not even its version is readable). */
+data class PlanDecision(val accepted: SpeakerPlan?, val ack: PlanAck?)
+
+/** The device side of `docs/PROTOCOL.md` §9.5: a plan proposes, the device verifies before executing. */
+object PlanAcceptance {
+    /** The first check a well-formed plan fails on this device, or `null` to accept it. */
+    fun evaluate(plan: SpeakerPlan, currentVersion: Long, capabilities: SpeakerCapabilities): PlanRejection? {
+        if (plan.version <= currentVersion) return PlanRejection.STALE_VERSION
+        if (plan.delayNanos < capabilities.minDelayNanos || plan.delayNanos > capabilities.maxDelayNanos) {
+            return PlanRejection.OUT_OF_WINDOW
+        }
+        return plan.bands.violation(capabilities.supportedBands, capabilities.maxBandSpreadNanos)
+    }
+
+    /** Handles an untrusted `acoustic.plan` message. */
+    fun decide(message: Any?, currentVersion: Long, capabilities: SpeakerCapabilities): PlanDecision {
+        val plan = SpeakerPlan.parse(message)
+        if (plan == null) {
+            val version = (message as? Map<*, *>)?.let { SpeakerPlan.versionOf(it) }
+            return PlanDecision(null, version?.let { PlanAck(it, PlanRejection.BAD_PLAN) })
+        }
+        val rejection = evaluate(plan, currentVersion, capabilities)
+        return PlanDecision(if (rejection == null) plan else null, PlanAck(plan.version, rejection))
+    }
+}
+
+/**
+ * The first reliable arrival of [peerId]'s probe at this device's microphone, in one band, as a
+ * propagation time after clock and latency compensation. See `docs/PROTOCOL.md` §9.3.
+ */
+data class ArrivalObservation(
+    val peerId: String,
+    val band: Int,
+    val propagationNanos: Long,
+    /** One standard deviation. */
+    val sigmaNanos: Long,
+    /** Time since the measurement, on this device's clock. */
+    val ageNanos: Long,
+    /** Acoustic relevance and listening priority, 0 to 1. */
+    val relevance: Double,
+) {
+    init {
+        require(peerId.isNotEmpty() && peerId.length <= AcousticLimits.MAX_PEER_ID_LENGTH) { "peer id length" }
+        require(band in 0 until FrequencyBands.COUNT) { "band index" }
+        require(propagationNanos in 0..AcousticLimits.MAX_PROPAGATION_NANOS) { "propagation range" }
+        require(sigmaNanos in 0..AcousticLimits.MAX_SIGMA_NANOS) { "sigma range" }
+        require(ageNanos in 0..AcousticLimits.MAX_AGE_NANOS) { "age range" }
+        require(relevance >= 0 && relevance <= 1) { "relevance range" }
+    }
+}
+
+/**
+ * A device's derived timing measurements and capabilities for the planner. Carries no audio,
+ * coordinates, or maps. See `docs/PROTOCOL.md` §9.3.
+ */
+data class AcousticReport(
+    val capabilities: SpeakerCapabilities,
+    val observations: List<ArrivalObservation>,
+) {
+    init {
+        require(observations.size <= AcousticLimits.MAX_OBSERVATIONS) { "too many observations" }
+        require(observations.map { it.band to it.peerId }.toSet().size == observations.size) {
+            "at most one observation per peer and band"
+        }
+    }
+
+    /** The `acoustic.report` message, without `v`, which the helper transport adds. */
+    val message: Map<String, Any?>
+        get() = mapOf(
+            "type" to "acoustic.report",
+            "delayWindow" to mapOf("minNanos" to capabilities.minDelayNanos, "maxNanos" to capabilities.maxDelayNanos),
+            "bands" to capabilities.supportedBands,
+            "maxBandSpreadNanos" to capabilities.maxBandSpreadNanos,
+            "observations" to observations.map {
+                mapOf(
+                    "peerId" to it.peerId,
+                    "band" to it.band,
+                    "propagationNanos" to it.propagationNanos,
+                    "sigmaNanos" to it.sigmaNanos,
+                    "ageNanos" to it.ageNanos,
+                    "relevance" to it.relevance,
+                )
+            },
+        )
+}

@@ -30,8 +30,8 @@ before(async () => {
 
 after(() => server.close());
 
-async function connect(): Promise<TestPeer & { peerId: string }> {
-  const socket = new WebSocket(wsUrl);
+async function connect(url = wsUrl): Promise<TestPeer & { peerId: string }> {
+  const socket = new WebSocket(url);
   socket.binaryType = 'arraybuffer';
   const inbox: Array<Message | ArrayBuffer> = [];
   let notify: (() => void) | undefined;
@@ -71,14 +71,14 @@ async function connect(): Promise<TestPeer & { peerId: string }> {
   return { ...peer, peerId: welcome.peerId };
 }
 
-async function session() {
-  const host = await connect();
-  host.send({ type: 'session.create', name: 'DJ' });
+async function session(url = wsUrl, planner?: 'helper' | 'host') {
+  const host = await connect(url);
+  host.send({ type: 'session.create', name: 'DJ', ...(planner ? { planner } : {}) });
   const created = (await host.next('session.created')) as Message;
-  const speaker = await connect();
+  const speaker = await connect(url);
   speaker.send({ type: 'session.join', sessionCode: created.sessionCode.toLowerCase(), name: 'Kitchen' });
   const joined = (await speaker.next('session.joined')) as Message;
-  return { host, speaker, code: created.sessionCode as string, joined };
+  return { host, speaker, code: created.sessionCode as string, joined, created };
 }
 
 describe('HTTP', () => {
@@ -207,5 +207,121 @@ describe('audio fan-out', () => {
 
     host.close();
     speaker.close();
+  });
+});
+
+describe('spatial alignment planning', () => {
+  const MS = 1_000_000;
+  const report = (observations: Message[], maxNanos = 2_000 * MS) => ({
+    type: 'acoustic.report',
+    delayWindow: { minNanos: 0, maxNanos },
+    bands: [true, true, true, true, true, true],
+    maxBandSpreadNanos: 0,
+    observations,
+  });
+  const observe = (peerId: string, propagationNanos: number) => ({
+    peerId,
+    band: 3,
+    propagationNanos,
+    sigmaNanos: 50_000,
+    ageNanos: 0,
+    relevance: 1,
+  });
+  let planning: HelperServer;
+  let planningUrl: string;
+
+  before(async () => {
+    // No debounce or spacing, so each report is solved at once.
+    planning = createHelperServer(
+      { ...DEFAULT_CONFIG, port: 0, plannerOptions: { debounceNanos: 0, minIntervalNanos: 0 } },
+      () => (clock += 10),
+    );
+    planningUrl = `ws://127.0.0.1:${(await planning.listen()).port}${WEBSOCKET_PATH}`;
+  });
+  after(() => planning.close());
+
+  test('the helper plans by default: reports in, plans and status out, acks recorded', async () => {
+    const { host, speaker, created } = await session(planningUrl);
+    assert.equal(created.planner, 'helper');
+
+    // The undelayable PA, and a phone that hears the PA 20 ms after its own 5 ms self path.
+    host.send(report([], 0));
+    speaker.send(report([observe(host.peerId, 20 * MS), observe(speaker.peerId, 5 * MS)]));
+    const hostPlan = (await host.next('acoustic.plan')) as Message;
+    const speakerPlan = (await speaker.next('acoustic.plan')) as Message;
+    assert.deepEqual(speakerPlan, {
+      v: PROTOCOL_VERSION,
+      type: 'acoustic.plan',
+      version: 1,
+      delayNanos: 15 * MS,
+      bandGainDb: [0, 0, 0, 0, 0, 0],
+      bandDelayNanos: [0, 0, 0, 0, 0, 0],
+    });
+    assert.equal(hostPlan.delayNanos, 0);
+
+    let status = (await host.next('acoustic.status')) as Message;
+    while (status.planVersion !== 1) status = (await host.next('acoustic.status')) as Message;
+    assert.equal(status.coherent, true);
+    assert.deepEqual(status.speakers.map((entry: Message) => [entry.state, entry.delayNanos]), [['aligned', 0], ['aligned', 15 * MS]]);
+
+    speaker.send({ type: 'acoustic.ack', version: 1, accepted: true });
+    for (;;) {
+      status = (await host.next('acoustic.status')) as Message;
+      if (status.speakers[1].ackedVersion === 1) break;
+    }
+
+    const { v: _v, type: _type, ...entry } = speakerPlan;
+    for (const peer of [speaker, host]) {
+      peer.send({ type: 'acoustic.plan', to: speaker.peerId, ...entry });
+      assert.equal(((await peer.next('error')) as Message).code, 'forbidden');
+    }
+    host.close();
+    speaker.close();
+  });
+
+  test('host-planner sessions: reports and acks are forwarded to the host, plans to one speaker', async () => {
+    const { host, speaker, created } = await session(planningUrl, 'host');
+    assert.equal(created.planner, 'host');
+
+    const sent = report([observe(speaker.peerId, 5 * MS)]);
+    speaker.send(sent);
+    const { type: _type, ...fields } = sent;
+    assert.deepEqual(await host.next('acoustic.report'), { v: PROTOCOL_VERSION, type: 'acoustic.report', ...fields, from: speaker.peerId });
+
+    const plan = { version: 1, delayNanos: 3 * MS, bandGainDb: [0, 0, 0, 0, 0, 0], bandDelayNanos: [0, 0, 0, 0, 0, 0] };
+    host.send({ type: 'acoustic.plan', to: speaker.peerId, ...plan });
+    assert.deepEqual(await speaker.next('acoustic.plan'), { v: PROTOCOL_VERSION, type: 'acoustic.plan', ...plan });
+
+    speaker.send({ type: 'acoustic.ack', version: 1, accepted: false, reason: 'out_of_window' });
+    assert.deepEqual(await host.next('acoustic.ack'), {
+      v: PROTOCOL_VERSION,
+      type: 'acoustic.ack',
+      version: 1,
+      accepted: false,
+      reason: 'out_of_window',
+      from: speaker.peerId,
+    });
+
+    host.send(report([]));
+    assert.equal(((await host.next('error')) as Message).code, 'forbidden');
+    host.send({ type: 'acoustic.plan', to: 'nobody', ...plan });
+    assert.equal(((await host.next('error')) as Message).code, 'unknown_peer');
+    host.close();
+    speaker.close();
+  });
+
+  test('a helper with planning off makes the host the planner; reports need a session', async () => {
+    const off = createHelperServer({ ...DEFAULT_CONFIG, port: 0, planner: false }, () => (clock += 10));
+    const url = `ws://127.0.0.1:${(await off.listen()).port}${WEBSOCKET_PATH}`;
+    const { host, speaker, created } = await session(url);
+    assert.equal(created.planner, 'host');
+    host.close();
+    speaker.close();
+    await off.close();
+
+    const loner = await connect(planningUrl);
+    loner.send(report([]));
+    assert.equal(((await loner.next('error')) as Message).code, 'not_in_session');
+    loner.close();
   });
 });

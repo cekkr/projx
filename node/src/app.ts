@@ -43,6 +43,8 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
     now,
     heartbeatIntervalMs: config.heartbeatIntervalMs,
     maxBufferedBytes: config.maxBufferedBytes,
+    planner: config.planner,
+    ...(config.plannerOptions ? { plannerOptions: config.plannerOptions } : {}),
   });
 
   function handleHttp(request: IncomingMessage, response: ServerResponse): void {

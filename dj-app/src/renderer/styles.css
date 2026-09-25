@@ -144,9 +144,14 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* Speakers */
 .speaker-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .speaker-list li { background: var(--raised); border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; }
+.alignment { margin-left: 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.alignment[data-tone="live"] { color: var(--live); }
+.alignment[data-tone="busy"] { color: var(--busy); }
+.alignment[data-tone="danger"] { color: var(--danger); }
 
 /* Network */
 .mode { display: grid; gap: 12px; }
+.mode-group { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 .mode label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
 .mode input[type="radio"] { width: 20px; height: 20px; accent-color: var(--accent); }
 .mode input[type="number"] { width: 110px; }

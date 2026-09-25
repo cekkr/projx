@@ -1,12 +1,33 @@
 // The "rave party instance": starts or reaches a helper, opens the DJ's host connection, creates a
-// session and tracks its members. Electron-free so it is testable with node --test.
+// session, tracks its members, and takes part in spatial alignment (docs/PROTOCOL.md §9): the helper
+// plans by default; in host-planner sessions this service runs the same planner itself. Electron-free
+// so it is testable with node --test.
 
 import { networkInterfaces } from 'node:os';
 import WebSocket from 'ws';
 import { createHelperServer, WEBSOCKET_PATH, type HelperServer } from 'appx-node-helper/app';
 import { DEFAULT_CONFIG } from 'appx-node-helper/config';
 import { PROTOCOL_VERSION } from 'appx-node-helper/protocol';
-import { idleStatus, type PartyMode, type PartyPeer, type PartyStatus } from '../shared/ipc.ts';
+import {
+  acceptPlan,
+  AcousticPlanner,
+  parseAcousticAck,
+  parseAcousticReport,
+  parseAcousticStatus,
+  parseSpeakerPlan,
+  type AcousticAck,
+  type AcousticReport,
+  type PlannerOptions,
+  type SpeakerPlan,
+} from 'appx-node-helper/spatial';
+import {
+  idleStatus,
+  type AlignmentStatus,
+  type PartyMode,
+  type PartyPeer,
+  type PartyStatus,
+  type PlannerChoice,
+} from '../shared/ipc.ts';
 
 export interface PartyServiceOptions {
   /** Display name announced in `session.create`. */
@@ -14,6 +35,26 @@ export interface PartyServiceOptions {
   /** Bind address of the embedded helper in `lan` mode: 0.0.0.0 to accept speakers on the network. */
   lanBindAddress: string;
   connectTimeoutMs?: number;
+  /** Planner tuning for this app's planner and the embedded helper's (tests); defaults are the §9.4 values. */
+  plannerOptions?: Partial<PlannerOptions>;
+}
+
+/**
+ * The DJ's own member of the alignment: the PA. AppX does not feed the PA yet (the mixer does), so its
+ * delay cannot change and it reproduces every band.
+ */
+export const PA_REPORT: Readonly<AcousticReport> = {
+  delayWindow: { minNanos: 0, maxNanos: 0 },
+  bands: [true, true, true, true, true, true],
+  maxBandSpreadNanos: 0,
+  observations: [],
+};
+
+const clockOrigin = process.hrtime.bigint();
+
+/** Monotonic nanoseconds for the planner (never wall-clock time). */
+function nowNanos(): number {
+  return Number(process.hrtime.bigint() - clockOrigin);
 }
 
 /** Validates an untrusted IPC argument. Throws with a user-readable message. */
@@ -27,7 +68,7 @@ export function parsePartyMode(value: unknown): PartyMode {
     if (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65_535) {
       throw new Error('port must be an integer between 0 and 65535');
     }
-    return { kind: 'lan', port };
+    return { kind: 'lan', port, planner: parsePlanner(mode.planner) };
   }
   if (mode.kind === 'remote') {
     const url = typeof mode.url === 'string' ? mode.url.trim() : '';
@@ -40,9 +81,16 @@ export function parsePartyMode(value: unknown): PartyMode {
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
       throw new Error('helper URL must start with ws:// or wss://');
     }
-    return { kind: 'remote', url: parsed.toString() };
+    return { kind: 'remote', url: parsed.toString(), planner: parsePlanner(mode.planner) };
   }
   throw new Error('party mode kind must be "lan" or "remote"');
+}
+
+function parsePlanner(value: unknown): PlannerChoice {
+  if (value === undefined || value === 'helper' || value === 'host') {
+    return value ?? 'helper';
+  }
+  throw new Error('planner must be "helper" or "host"');
 }
 
 /** Non-internal IPv4 addresses of this machine, for speaker join URLs. */
@@ -54,11 +102,18 @@ export function lanIPv4Addresses(): string[] {
 }
 
 export class PartyService {
-  readonly #options: Required<PartyServiceOptions>;
+  readonly #options: PartyServiceOptions & { connectTimeoutMs: number };
   readonly #listeners = new Set<(status: PartyStatus) => void>();
   #status: PartyStatus = idleStatus();
   #helper: HelperServer | undefined;
   #socket: WebSocket | undefined;
+  /** This app's peer id in the session. */
+  #selfId: string | undefined;
+  /** Host-planner sessions only. */
+  #planner: AcousticPlanner | undefined;
+  #planTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Last plan version the PA accepted. */
+  #acceptedVersion = 0;
 
   constructor(options: PartyServiceOptions) {
     this.#options = { connectTimeoutMs: 5_000, ...options };
@@ -83,7 +138,8 @@ export class PartyService {
       let joinUrls: string[];
       if (mode.kind === 'lan') {
         const bind = this.#options.lanBindAddress;
-        this.#helper = createHelperServer({ ...DEFAULT_CONFIG, host: bind, port: mode.port });
+        const plannerOptions = this.#options.plannerOptions;
+        this.#helper = createHelperServer({ ...DEFAULT_CONFIG, host: bind, port: mode.port, ...(plannerOptions ? { plannerOptions } : {}) });
         const { port } = await this.#helper.listen();
         helperUrl = `ws://127.0.0.1:${port}${WEBSOCKET_PATH}`;
         const hosts = bind === '0.0.0.0' ? lanIPv4Addresses() : [bind];
@@ -92,7 +148,7 @@ export class PartyService {
         helperUrl = mode.url;
         joinUrls = [mode.url];
       }
-      const sessionCode = await this.#openHostConnection(helperUrl);
+      const sessionCode = await this.#openHostConnection(helperUrl, mode.planner ?? 'helper');
       this.#update({ ...this.#status, state: 'live', helperUrl, joinUrls, sessionCode });
     } catch (error) {
       await this.#teardown();
@@ -111,8 +167,8 @@ export class PartyService {
     return this.#status;
   }
 
-  /** Connects as host, creates the session, and keeps listening for membership changes. */
-  #openHostConnection(url: string): Promise<string> {
+  /** Connects as host, creates the session, and keeps listening for membership and alignment. */
+  #openHostConnection(url: string, planner: PlannerChoice): Promise<string> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
       this.#socket = socket;
@@ -134,18 +190,51 @@ export class PartyService {
         }
         switch (message.type) {
           case 'welcome':
-            socket.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'session.create', name: this.#options.hostName }));
+            socket.send(encode({ type: 'session.create', name: this.#options.hostName, planner }));
             break;
           case 'session.created':
             created = true;
             clearTimeout(timer);
+            // A helper that predates planning, or has it turned off, leaves the planning to the host.
+            this.#startAlignment(socket, String(message.peerId), message.planner === 'helper' ? 'helper' : 'host');
             resolve(String(message.sessionCode));
             break;
           case 'session.peers':
             if (Array.isArray(message.peers)) {
-              this.#update({ ...this.#status, peers: message.peers.filter(isPeer) });
+              const peers = message.peers.filter(isPeer);
+              this.#update({ ...this.#status, peers });
+              this.#syncPlannerMembers(socket, peers);
             }
             break;
+          case 'acoustic.plan': {
+            const plan = parseSpeakerPlan(message);
+            if (plan.ok && !this.#planner) {
+              this.#applyOwnPlan(plan.value, (ack) => socket.send(encode({ type: 'acoustic.ack', ...ack })));
+            }
+            break;
+          }
+          case 'acoustic.status': {
+            const status = parseAcousticStatus(message);
+            if (status.ok && !this.#planner) {
+              this.#setAlignment({ planner: 'helper', ...status.value });
+            }
+            break;
+          }
+          case 'acoustic.report': {
+            const report = parseAcousticReport(message);
+            if (report.ok && this.#planner && typeof message.from === 'string') {
+              this.#planner.report(message.from, report.value, nowNanos());
+              this.#schedulePlanning(socket);
+            }
+            break;
+          }
+          case 'acoustic.ack': {
+            const ack = parseAcousticAck(message);
+            if (ack.ok && this.#planner && typeof message.from === 'string' && this.#planner.ack(message.from, ack.value)) {
+              this.#setAlignment({ planner: 'host', ...this.#planner.status() });
+            }
+            break;
+          }
           case 'error':
             if (!created) {
               clearTimeout(timer);
@@ -162,13 +251,96 @@ export class PartyService {
       });
       socket.on('close', () => {
         if (created && this.#socket === socket && this.#status.state === 'live') {
-          this.#update({ ...this.#status, state: 'error', peers: [], error: 'connection to the helper was lost' });
+          this.#stopPlanning();
+          this.#update({ ...this.#status, state: 'error', peers: [], alignment: null, error: 'connection to the helper was lost' });
         }
       });
     });
   }
 
+  /** The PA joins the alignment: reported to the helper planner, or to this app's own planner. */
+  #startAlignment(socket: WebSocket, selfId: string, planner: PlannerChoice): void {
+    this.#selfId = selfId;
+    this.#acceptedVersion = 0;
+    if (planner === 'host') {
+      this.#planner = new AcousticPlanner(this.#options.plannerOptions);
+      this.#planner.addMember(selfId, 'host');
+      this.#planner.report(selfId, PA_REPORT, nowNanos());
+      this.#setAlignment({ planner, ...this.#planner.status() });
+      this.#schedulePlanning(socket);
+    } else {
+      this.#setAlignment({ planner, planVersion: 0, coherent: false, maxArrivalSpreadNanos: null, speakers: [] });
+      socket.send(encode({ type: 'acoustic.report', ...PA_REPORT }));
+    }
+  }
+
+  /** Host-planner sessions follow the helper's member list. */
+  #syncPlannerMembers(socket: WebSocket, peers: readonly PartyPeer[]): void {
+    const planner = this.#planner;
+    if (!planner) {
+      return;
+    }
+    const current = new Set(peers.map((peer) => peer.peerId));
+    for (const member of planner.status().speakers) {
+      if (!current.has(member.peerId)) {
+        planner.removeMember(member.peerId, nowNanos());
+      }
+    }
+    for (const peer of peers) {
+      planner.addMember(peer.peerId, peer.role);
+    }
+    this.#setAlignment({ planner: 'host', ...planner.status() });
+    this.#schedulePlanning(socket);
+  }
+
+  #schedulePlanning(socket: WebSocket): void {
+    clearTimeout(this.#planTimer);
+    this.#planTimer = undefined;
+    const due = this.#planner?.dueAt();
+    if (due === undefined) {
+      return;
+    }
+    this.#planTimer = setTimeout(() => {
+      this.#planTimer = undefined;
+      const planner = this.#planner;
+      if (!planner || this.#socket !== socket) {
+        return;
+      }
+      for (const [peerId, plan] of planner.solve(nowNanos())) {
+        if (peerId === this.#selfId) {
+          this.#applyOwnPlan(plan, (ack) => planner.ack(peerId, ack));
+        } else {
+          socket.send(encode({ type: 'acoustic.plan', to: peerId, ...plan }));
+        }
+      }
+      this.#setAlignment({ planner: 'host', ...planner.status() });
+    }, Math.max(0, (due - nowNanos()) / 1e6));
+  }
+
+  /** Verifies the PA's plan entry against what the PA can do (§9.5) and acknowledges it. */
+  #applyOwnPlan(plan: SpeakerPlan, acknowledge: (ack: AcousticAck) => void): void {
+    const rejection = acceptPlan(plan, this.#acceptedVersion, PA_REPORT);
+    if (rejection) {
+      acknowledge({ version: plan.version, accepted: false, reason: rejection });
+      return;
+    }
+    this.#acceptedVersion = plan.version;
+    acknowledge({ version: plan.version, accepted: true });
+  }
+
+  #setAlignment(alignment: AlignmentStatus): void {
+    this.#update({ ...this.#status, alignment });
+  }
+
+  #stopPlanning(): void {
+    clearTimeout(this.#planTimer);
+    this.#planTimer = undefined;
+    this.#planner = undefined;
+    this.#selfId = undefined;
+  }
+
   async #teardown(): Promise<void> {
+    this.#stopPlanning();
     const socket = this.#socket;
     this.#socket = undefined;
     socket?.close();
@@ -183,6 +355,10 @@ export class PartyService {
       listener(status);
     }
   }
+}
+
+function encode(message: Record<string, unknown>): string {
+  return JSON.stringify({ v: PROTOCOL_VERSION, ...message });
 }
 
 function isPeer(value: unknown): value is PartyPeer {

@@ -1,0 +1,369 @@
+// Spatial alignment (docs/PROTOCOL.md §9): band controls, transition durations, the delay-graph solver,
+// message parsing and acceptance, and the session planner. Vectors shared with the Swift and Kotlin
+// cores carry the same values in BandControlsTests / DelayTransitionTests there.
+
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import {
+  acceptPlan,
+  AcousticPlanner,
+  bandControlsViolation,
+  bandIndex,
+  bandSpreadNanos,
+  MAX_OBSERVATIONS,
+  minimumTransitionNanos,
+  neutralBandControls,
+  parseAcousticAck,
+  parseAcousticReport,
+  parseAcousticStatus,
+  parseSpeakerPlan,
+  roundHalfAwayFromZero,
+  solveDifferenceGraph,
+  type AcousticReport,
+  type ArrivalObservation,
+  type SpeakerPlan,
+} from '../src/spatial/index.ts';
+
+const MS = 1_000_000;
+const ALL_BANDS = [true, true, true, true, true, true];
+const controls = (delaysMs: number[], gainsDb: Array<number | null> = [0, 0, 0, 0, 0, 0]) => ({
+  gainsDb,
+  delaysNanos: delaysMs.map((ms) => ms * MS),
+});
+
+describe('bands and band controls', () => {
+  test('band edges', () => {
+    const cases: Array<[number, number | undefined]> = [
+      [39.9, undefined], [40, 0], [119.9, 0], [120, 1], [799.9, 2], [800, 3], [4_999, 4], [5_000, 5], [16_000, 5],
+      [16_000.1, undefined], [Number.NaN, undefined],
+    ];
+    for (const [frequency, band] of cases) {
+      assert.equal(bandIndex(frequency), band, String(frequency));
+    }
+  });
+
+  test('band delay spread applies to every pair of active bands', () => {
+    assert.equal(bandControlsViolation(controls([0, 1, 3, 0, 0, 0]), ALL_BANDS, 3 * MS), undefined);
+    assert.equal(bandControlsViolation(controls([0, 2, 4, 0, 0, 0]), ALL_BANDS, 3 * MS), 'band_delay');
+    assert.equal(bandSpreadNanos(controls([0, 2, 4, 0, 0, 0]), ALL_BANDS), 4 * MS);
+    // The device limit never exceeds the 3 ms trial cap.
+    assert.equal(bandControlsViolation(controls([0, 0, 4, 0, 0, 0]), ALL_BANDS, 10 * MS), 'band_delay');
+    // Without declared support, every band shares the common delay.
+    assert.equal(bandControlsViolation(controls([0, 1, 0, 0, 0, 0]), ALL_BANDS, 0), 'band_delay');
+  });
+
+  test('band delays: non-negative, zero minimum, zero on inactive bands, chain residuals count', () => {
+    assert.equal(bandControlsViolation(controls([1, 2, 1, 1, 1, 1]), ALL_BANDS, 3 * MS), 'band_delay');
+    assert.equal(bandControlsViolation(controls([0, -1, 0, 0, 0, 0]), ALL_BANDS, 3 * MS), 'band_delay');
+    assert.equal(bandControlsViolation(controls([0, 0, 0, 0, 0, 2], [0, 0, 0, 0, 0, null]), ALL_BANDS, 3 * MS), 'band_delay');
+    // A muted band does not count towards the spread, and its gain may be null.
+    assert.equal(bandControlsViolation(controls([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, null]), ALL_BANDS, 0), undefined);
+    const residuals = [0, 2 * MS, 0, 0, 0, 0];
+    assert.equal(bandControlsViolation(controls([0, 0, 0, 0, 0, 0]), ALL_BANDS, MS, residuals), 'band_delay');
+    // Corrections that compensate the residual leave no spread.
+    assert.equal(bandControlsViolation(controls([2, 0, 2, 2, 2, 2]), ALL_BANDS, MS, residuals), undefined);
+    assert.equal(bandSpreadNanos(controls([2, 0, 2, 2, 2, 2]), ALL_BANDS, residuals), 0);
+  });
+
+  test('gains are never positive, never below −24 dB, and null on unsupported bands', () => {
+    const supported = [false, true, true, true, true, true];
+    assert.equal(bandControlsViolation(controls([0, 0, 0, 0, 0, 0], [null, 0, -24, -3, 0, 0]), supported, 0), undefined);
+    assert.equal(bandControlsViolation(controls([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]), supported, 0), 'unsupported_band');
+    for (const gain of [0.1, -24.5, Number.NaN]) {
+      assert.equal(bandControlsViolation(controls([0, 0, 0, 0, 0, 0], [null, 0, gain, 0, 0, 0]), supported, 0), 'unsafe_gain', String(gain));
+    }
+    assert.deepEqual(neutralBandControls(supported), { gainsDb: [null, 0, 0, 0, 0, 0], delaysNanos: [0, 0, 0, 0, 0, 0] });
+  });
+
+  test('rounding is half away from zero', () => {
+    assert.equal(roundHalfAwayFromZero(2.5), 3);
+    assert.equal(roundHalfAwayFromZero(-2.5), -3);
+    assert.equal(roundHalfAwayFromZero(0.49999999999999994), 0);
+  });
+});
+
+describe('transition duration', () => {
+  test('rate and acceleration limits', () => {
+    // P2P §49.3: 12 ms at 0.1% takes 22.5 s, in either direction.
+    assert.equal(minimumTransitionNanos(12 * MS), 22_500_000_000);
+    assert.equal(minimumTransitionNanos(-12 * MS), 22_500_000_000);
+    // Small changes are limited by acceleration.
+    assert.equal(minimumTransitionNanos(3 * MS), 5_885_661_913);
+    assert.equal(minimumTransitionNanos(1_000), 107_456_994);
+    assert.equal(minimumTransitionNanos(0), 0);
+  });
+});
+
+describe('solveDifferenceGraph', () => {
+  test('inconsistent triangle: least squares, anchored at the latest node (P2P §49.2)', () => {
+    const nodes = [{ min: 0 }, { min: 0 }, { min: 0 }];
+    const rows = [
+      { a: 0, b: 1, target: 40 * MS, weight: 1 },
+      { a: 1, b: 2, target: 20 * MS, weight: 1 },
+      { a: 0, b: 2, target: 50 * MS, weight: 1 },
+    ];
+    const { values, components } = solveDifferenceGraph(nodes, rows);
+    assert.deepEqual(components.map((component) => component.status), ['solved']);
+    assert.ok(Math.abs(values[0]! - 53_333_333.333) < 1, String(values[0]));
+    assert.ok(Math.abs(values[1]! - 16_666_666.667) < 1, String(values[1]));
+    assert.ok(Math.abs(values[2]!) < 1, String(values[2]));
+  });
+
+  test('a fixed node anchors its component; windows are respected by shifting', () => {
+    const fixed = solveDifferenceGraph([{ fixed: 5 * MS }, {}], [{ a: 1, b: 0, target: 2 * MS, weight: 1 }]);
+    assert.ok(Math.abs(fixed.values[1]! - 7 * MS) < 1);
+
+    // A PA that cannot be delayed ({0, 0}) sets the shift.
+    const pa = solveDifferenceGraph([{ min: 0, max: 0 }, { min: 0 }], [{ a: 1, b: 0, target: 15 * MS, weight: 1 }]);
+    assert.ok(Math.abs(pa.values[0]!) < 1e-6);
+    assert.ok(Math.abs(pa.values[1]! - 15 * MS) < 1);
+  });
+
+  test('the first prior anchors the free shift within the windows; isolated nodes keep theirs', () => {
+    const nodes = [{ min: 0 }, { min: 0, prior: 30 * MS }, { min: 0, prior: 10 * MS }, { prior: 4 }];
+    const rows = [{ a: 1, b: 2, target: 10 * MS, weight: 1 }, { a: 0, b: 1, target: 5 * MS, weight: 1 }];
+    const { values, components } = solveDifferenceGraph(nodes, rows);
+    assert.ok(Math.abs(values[1]! - 30 * MS) < 1);
+    assert.ok(Math.abs(values[2]! - 20 * MS) < 1);
+    assert.ok(Math.abs(values[0]! - 35 * MS) < 1);
+    assert.equal(values[3], 4);
+    assert.deepEqual(components.map((component) => component.status), ['solved', 'isolated']);
+
+    // Keeping node 1 at 30 ms would need node 2 at −10 ms: the shift stops at node 2's bound.
+    const bounded = solveDifferenceGraph(nodes.slice(1, 3), [{ a: 0, b: 1, target: 40 * MS, weight: 1 }]);
+    assert.ok(Math.abs(bounded.values[0]! - 40 * MS) < 1);
+    assert.ok(Math.abs(bounded.values[1]!) < 1);
+  });
+
+  test('a node needing a value below its window is pinned at the bound; impossible fixes are infeasible', () => {
+    // Node 1 would need −15 ms relative to the undelayable PA.
+    const pinned = solveDifferenceGraph([{ min: 0, max: 0 }, { min: 0 }], [{ a: 1, b: 0, target: -15 * MS, weight: 1 }]);
+    assert.equal(pinned.components[0]!.status, 'solved');
+    assert.ok(pinned.values[0]! >= -1e-3 && pinned.values[0]! <= 1e-3);
+    assert.ok(pinned.values[1]! >= -1e-3);
+
+    const infeasible = solveDifferenceGraph([{ fixed: 5, max: 0 }, {}], [{ a: 1, b: 0, target: 1, weight: 1 }]);
+    assert.equal(infeasible.components[0]!.status, 'infeasible');
+    assert.ok(Number.isNaN(infeasible.values[1]!));
+  });
+});
+
+describe('messages', () => {
+  const report = (overrides: Record<string, unknown> = {}) => ({
+    delayWindow: { minNanos: 0, maxNanos: 2_000 * MS },
+    bands: ALL_BANDS,
+    maxBandSpreadNanos: 0,
+    observations: [{ peerId: 'a', band: 3, propagationNanos: 58 * MS, sigmaNanos: 50_000, ageNanos: 0, relevance: 1 }],
+    ...overrides,
+  });
+
+  test('reports: valid fields are copied, unknown fields dropped', () => {
+    const parsed = parseAcousticReport({ ...report(), extra: 1, v: 0 });
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.value, report());
+  });
+
+  test('reports: invalid fields are rejected', () => {
+    const observation = report().observations[0]!;
+    const invalid: Array<Record<string, unknown>> = [
+      { delayWindow: { minNanos: 5, maxNanos: 4 } },
+      { delayWindow: { minNanos: 0, maxNanos: 61_000 * MS } },
+      { bands: [true, true] },
+      { bands: [1, 1, 1, 1, 1, 1] },
+      { maxBandSpreadNanos: 3 * MS + 1 },
+      { observations: [{ ...observation, band: 6 }] },
+      { observations: [{ ...observation, propagationNanos: 1.5 }] },
+      { observations: [{ ...observation, relevance: 2 }] },
+      { observations: [{ ...observation, peerId: '' }] },
+      { observations: [observation, observation] },
+      { observations: Array.from({ length: MAX_OBSERVATIONS + 1 }, (_, band) => ({ ...observation, peerId: `p${band}` })) },
+    ];
+    for (const overrides of invalid) {
+      assert.equal(parseAcousticReport(report(overrides)).ok, false, JSON.stringify(overrides));
+    }
+  });
+
+  test('plans and acknowledgements', () => {
+    const plan = { version: 3, delayNanos: -5, bandGainDb: [null, 0, 0, -3, 0, 0], bandDelayNanos: [0, 0, 0, 0, 0, 0] };
+    assert.deepEqual(parseSpeakerPlan({ ...plan, to: 'x' }), { ok: true, value: plan });
+    for (const bad of [{ version: 0 }, { delayNanos: 0.5 }, { bandGainDb: [0, 0, 0, 0, 0, '0'] }, { bandDelayNanos: [0] }]) {
+      assert.equal(parseSpeakerPlan({ ...plan, ...bad }).ok, false, JSON.stringify(bad));
+    }
+    assert.deepEqual(parseAcousticAck({ version: 3, accepted: true, reason: 'ignored' }), { ok: true, value: { version: 3, accepted: true } });
+    assert.deepEqual(parseAcousticAck({ version: 3, accepted: false, reason: 'out_of_window' }), {
+      ok: true,
+      value: { version: 3, accepted: false, reason: 'out_of_window' },
+    });
+    assert.equal(parseAcousticAck({ version: 3, accepted: false, reason: 'Nope!' }).ok, false);
+  });
+
+  test('status bodies from the helper are validated', () => {
+    const status = {
+      planVersion: 2,
+      coherent: true,
+      maxArrivalSpreadNanos: 120,
+      speakers: [{ peerId: 'a', state: 'aligned', delayNanos: 5, planVersion: 2, ackedVersion: 1, reason: null }],
+    };
+    assert.deepEqual(parseAcousticStatus({ ...status, v: 0, type: 'acoustic.status' }), { ok: true, value: status });
+    for (const speaker of [{ state: 'happy' }, { delayNanos: 0.5 }, { peerId: '' }, { reason: 7 }]) {
+      const bad = { ...status, speakers: [{ ...status.speakers[0], ...speaker }] };
+      assert.equal(parseAcousticStatus(bad).ok, false, JSON.stringify(speaker));
+    }
+    assert.equal(parseAcousticStatus({ ...status, maxArrivalSpreadNanos: -1 }).ok, false);
+  });
+
+  test('acceptance checks version, window, then band controls', () => {
+    const capabilities = { delayWindow: { minNanos: 0, maxNanos: 100 * MS }, bands: [false, true, true, true, true, true], maxBandSpreadNanos: 0 };
+    const plan: SpeakerPlan = { version: 2, delayNanos: 10 * MS, bandGainDb: [null, 0, 0, 0, 0, 0], bandDelayNanos: [0, 0, 0, 0, 0, 0] };
+    assert.equal(acceptPlan(plan, 1, capabilities), undefined);
+    assert.equal(acceptPlan(plan, 2, capabilities), 'stale_version');
+    assert.equal(acceptPlan({ ...plan, delayNanos: 101 * MS }, 1, capabilities), 'out_of_window');
+    assert.equal(acceptPlan({ ...plan, bandGainDb: [0, 0, 0, 0, 0, 0] }, 1, capabilities), 'unsupported_band');
+    assert.equal(acceptPlan({ ...plan, bandGainDb: [null, 1, 0, 0, 0, 0] }, 1, capabilities), 'unsafe_gain');
+    assert.equal(acceptPlan({ ...plan, bandDelayNanos: [0, 1, 0, 0, 0, 0] }, 1, capabilities), 'band_delay');
+  });
+});
+
+describe('AcousticPlanner', () => {
+  const window = (maxMs = 2_000, minMs = 0) => ({ minNanos: minMs * MS, maxNanos: maxMs * MS });
+  const observe = (peerId: string, propagationNanos: number, sigmaNanos = 50_000): ArrivalObservation => ({
+    peerId,
+    band: 3,
+    propagationNanos,
+    sigmaNanos,
+    ageNanos: 0,
+    relevance: 1,
+  });
+  const reportOf = (observations: ArrivalObservation[], delayWindow = window()): AcousticReport => ({
+    delayWindow,
+    bands: ALL_BANDS,
+    maxBandSpreadNanos: 0,
+    observations,
+  });
+  const delays = (plans: Map<string, SpeakerPlan>) => Object.fromEntries([...plans].map(([id, plan]) => [id, plan.delayNanos]));
+  const states = (planner: AcousticPlanner) => Object.fromEntries(planner.status().speakers.map((s) => [s.peerId, s.state]));
+
+  // P2P §49.1: A at (0,0,0), B at (30,0,4), microphone M at (20,0,2), c = 343.2 m/s.
+  const TAU_A = 58_565_709;
+  const TAU_B = 29_714_566;
+
+  function hillside(): AcousticPlanner {
+    const planner = new AcousticPlanner();
+    for (const id of ['A', 'B', 'M']) planner.addMember(id, 'speaker');
+    planner.report('A', reportOf([]), 0);
+    planner.report('B', reportOf([]), 0);
+    planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B)]), 0);
+    return planner;
+  }
+
+  test('two speakers at different elevations: the nearer one waits (P2P §49.1)', () => {
+    const planner = hillside();
+    const plans = planner.solve(1_000);
+    assert.deepEqual(delays(plans), { A: 0, B: TAU_A - TAU_B });
+    assert.equal(plans.get('B')!.delayNanos, 28_851_143);
+    assert.deepEqual(plans.get('A')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
+    assert.equal(planner.planVersion, 1);
+    assert.deepEqual(states(planner), { A: 'aligned', B: 'aligned', M: 'unmeasured' });
+    const status = planner.status();
+    assert.equal(status.coherent, true);
+    assert.equal(status.maxArrivalSpreadNanos, 0);
+  });
+
+  test('B arriving 3 ms late lowers only B, which is then held for its transition', () => {
+    const planner = hillside();
+    planner.solve(0);
+    assert.ok(planner.ack('A', { version: 1, accepted: true }));
+    assert.ok(planner.ack('B', { version: 1, accepted: true }));
+
+    const settled = 3_000_000_000;
+    planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B + 3 * MS)]), settled);
+    const plans = planner.solve(settled);
+    assert.deepEqual(delays(plans), { B: 28_851_143 - 3 * MS });
+    assert.equal(plans.get('B')!.version, 2);
+
+    // Inside its hold (settle + 5.886 s ramp) B stays fixed on its way, whatever M hears. A cannot play
+    // 3 ms early to match, so A gets no new plan until B is free to move back.
+    planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B)]), settled + 1_000_000_000);
+    assert.equal(planner.solve(settled + 1_000_000_000).size, 0);
+    assert.equal(planner.status().coherent, false);
+    assert.equal(states(planner).A, 'excluded');
+
+    planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B)]), settled + 9_000_000_000);
+    assert.deepEqual(delays(planner.solve(settled + 9_000_000_000)), { B: 28_851_143 });
+  });
+
+  test('a change inside the deadband publishes nothing', () => {
+    const planner = hillside();
+    planner.solve(0);
+    planner.ack('A', { version: 1, accepted: true });
+    planner.ack('B', { version: 1, accepted: true });
+    planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B + 50_000)]), 3_000_000_000);
+    assert.equal(planner.solve(3_000_000_000).size, 0);
+    assert.equal(planner.planVersion, 1);
+  });
+
+  test('an inconsistent cycle is not declared coherent; the worst speaker is excluded (P2P §49.2)', () => {
+    const planner = new AcousticPlanner();
+    for (const id of ['A', 'B', 'C', 'R1', 'R2', 'R3']) planner.addMember(id, 'speaker');
+    for (const id of ['A', 'B', 'C']) planner.report(id, reportOf([]), 0);
+    const sigma = 10_000;
+    planner.report('R1', reportOf([observe('A', 10 * MS, sigma), observe('B', 50 * MS, sigma)]), 0); // A − B = 40
+    planner.report('R2', reportOf([observe('B', 10 * MS, sigma), observe('C', 30 * MS, sigma)]), 0); // B − C = 20
+    planner.report('R3', reportOf([observe('A', 10 * MS, sigma), observe('C', 60 * MS, sigma)]), 0); // A − C = 50
+    const plans = planner.solve(0);
+
+    // The minimum (53.3, 16.7, 0) leaves ±3.3 ms: A−B misses by 3 333 334 ns after rounding, the most.
+    // A and B tie, and B joined later, so B goes; A − C = 50 ms then holds exactly.
+    assert.deepEqual(delays(plans), { A: 50 * MS, C: 0 });
+    assert.deepEqual(states(planner), { A: 'aligned', B: 'excluded', C: 'aligned', R1: 'unmeasured', R2: 'unmeasured', R3: 'unmeasured' });
+    assert.equal(planner.status().coherent, false);
+  });
+
+  test('an undelayable PA stays at 0 and a phone that would have to play early is excluded', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.addMember('near', 'speaker');
+    planner.addMember('late', 'speaker');
+    planner.report('dj', reportOf([], window(0)), 0);
+    planner.report('near', reportOf([observe('dj', 20 * MS), observe('near', 5 * MS)]), 0);
+    planner.report('late', reportOf([observe('dj', 5 * MS), observe('late', 20 * MS)]), 0);
+    const plans = planner.solve(0);
+    assert.deepEqual(delays(plans), { dj: 0, near: 15 * MS });
+    assert.deepEqual(states(planner), { dj: 'aligned', near: 'aligned', late: 'excluded' });
+  });
+
+  test('imprecise, unknown-peer, and unreported observations do not connect a speaker', () => {
+    const planner = new AcousticPlanner();
+    for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
+    planner.addMember('silent', 'speaker');
+    planner.report('A', reportOf([observe('B', 10 * MS, 600_000), observe('ghost', 3 * MS), observe('silent', 4 * MS)]), 0);
+    planner.report('B', reportOf([]), 0);
+    assert.equal(planner.solve(0).size, 0);
+    assert.deepEqual(states(planner), { A: 'unmeasured', B: 'unmeasured', silent: 'waiting' });
+  });
+
+  test('acknowledgements: rejections are reported, stale versions ignored', () => {
+    const planner = hillside();
+    planner.solve(0);
+    assert.equal(planner.ack('B', { version: 7, accepted: true }), false);
+    assert.equal(planner.ack('B', { version: 1, accepted: false, reason: 'out_of_window' }), true);
+    const b = planner.status().speakers.find((speaker) => speaker.peerId === 'B')!;
+    assert.deepEqual(b, { peerId: 'B', state: 'rejected', delayNanos: 28_851_143, planVersion: 1, ackedVersion: 0, reason: 'out_of_window' });
+    assert.equal(planner.status().coherent, false);
+  });
+
+  test('solves are debounced after changes and spaced by the minimum interval', () => {
+    const planner = new AcousticPlanner({ debounceNanos: 100, minIntervalNanos: 1_000 });
+    assert.equal(planner.dueAt(), undefined);
+    planner.addMember('A', 'speaker');
+    assert.equal(planner.dueAt(), undefined);
+    planner.report('A', reportOf([]), 50);
+    assert.equal(planner.dueAt(), 150);
+    planner.solve(150);
+    assert.equal(planner.dueAt(), undefined);
+    planner.report('A', reportOf([]), 200);
+    assert.equal(planner.dueAt(), 1_150);
+    planner.removeMember('A', 300);
+    assert.equal(planner.dueAt(), 1_150);
+  });
+});

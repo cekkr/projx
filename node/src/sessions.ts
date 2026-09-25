@@ -1,6 +1,7 @@
 // In-memory session registry. Pure state: no sockets, no I/O, so it is unit-testable in isolation.
 
 import { randomInt } from 'node:crypto';
+import type { PlannerKind } from './spatial/index.ts';
 import {
   SESSION_CODE_ALPHABET,
   SESSION_CODE_LENGTH,
@@ -12,6 +13,8 @@ import {
 export interface Session {
   readonly code: string;
   readonly hostPeerId: string;
+  /** Who plans spatial alignment (docs/PROTOCOL.md §9.1). */
+  readonly planner: PlannerKind;
   /** Members in join order; the host is always first. */
   readonly members: Map<string, PeerSummary>;
 }
@@ -20,6 +23,7 @@ export interface Session {
 export interface SessionSnapshot {
   code: string;
   hostPeerId: string;
+  planner: PlannerKind;
   members: PeerSummary[];
 }
 
@@ -69,6 +73,7 @@ export class SessionRegistry {
     return [...this.#sessions.values()].map((session) => ({
       code: session.code,
       hostPeerId: session.hostPeerId,
+      planner: session.planner,
       members: [...session.members.values()].map((member) => ({ ...member })),
     }));
   }
@@ -78,8 +83,8 @@ export class SessionRegistry {
     return code === undefined ? undefined : this.#sessions.get(code);
   }
 
-  /** Creates a session with `peerId` as its host. */
-  create(peerId: string, name: string): RegistryResult {
+  /** Creates a session with `peerId` as its host. `planner` records the choice signaling made. */
+  create(peerId: string, name: string, planner: PlannerKind = 'host'): RegistryResult {
     if (this.#peerSessions.has(peerId)) {
       return { ok: false, code: 'already_in_session', message: 'leave the current session first' };
     }
@@ -93,6 +98,7 @@ export class SessionRegistry {
     const session: Session = {
       code,
       hostPeerId: peerId,
+      planner,
       members: new Map([[peerId, { peerId, role: 'host', name }]]),
     };
     this.#sessions.set(code, session);

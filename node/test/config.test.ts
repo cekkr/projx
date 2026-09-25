@@ -20,6 +20,13 @@ test('reads overrides', () => {
   assert.equal(config.maxPeersPerSession, 8);
 });
 
+test('the planner is on by default and can be turned off', () => {
+  assert.equal(loadConfig({}).planner, true);
+  assert.equal(loadConfig({ APPX_PLANNER: 'OFF' }).planner, false);
+  assert.equal(loadConfig({ APPX_PLANNER: 'on' }).planner, true);
+  assert.throws(() => loadConfig({ APPX_PLANNER: 'yes' }), ConfigError);
+});
+
 test('rejects invalid numbers', () => {
   for (const env of [{ APPX_PORT: 'http' }, { APPX_PORT: '70000' }, { APPX_PORT: '-1' }, { APPX_MAX_PEERS_PER_SESSION: '1' }]) {
     assert.throws(() => loadConfig(env), ConfigError, JSON.stringify(env));

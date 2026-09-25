@@ -1,0 +1,267 @@
+// Spatial-alignment message bodies (docs/PROTOCOL.md §9.3, §9.5) and plan acceptance. The parsers never
+// throw and copy only known fields, so a forwarded message cannot smuggle extra data. Mirrors
+// AcousticReport, SpeakerPlan and PlanAcceptance in the Swift and Kotlin cores.
+
+import { BAND_COUNT, bandControlsViolation, MAXIMUM_BAND_SPREAD_NANOS, type PlanRejection } from './bands.ts';
+import type { AcousticStatus, AlignmentState, SpeakerAlignment } from './planner.ts';
+
+export const MAX_OBSERVATIONS = 32;
+export const MAX_DELAY_MAGNITUDE_NANOS = 60_000_000_000;
+export const MAX_PROPAGATION_NANOS = 10_000_000_000;
+export const MAX_SIGMA_NANOS = 1_000_000_000;
+export const MAX_AGE_NANOS = 3_600_000_000_000;
+export const MAX_PEER_ID_LENGTH = 64;
+export const MAX_REASON_LENGTH = 40;
+
+/** Who solves a session's alignment (§9.1). */
+export type PlannerKind = 'helper' | 'host';
+
+export interface DelayWindow {
+  minNanos: number;
+  maxNanos: number;
+}
+
+/** First reliable arrival of `peerId`'s probe at the reporter's microphone, in one band. */
+export interface ArrivalObservation {
+  peerId: string;
+  band: number;
+  propagationNanos: number;
+  sigmaNanos: number;
+  ageNanos: number;
+  relevance: number;
+}
+
+export interface AcousticReport {
+  delayWindow: DelayWindow;
+  /** Bands the member can reproduce. */
+  bands: boolean[];
+  maxBandSpreadNanos: number;
+  observations: ArrivalObservation[];
+}
+
+/** One member's entry of a session plan. */
+export interface SpeakerPlan {
+  version: number;
+  delayNanos: number;
+  bandGainDb: Array<number | null>;
+  bandDelayNanos: number[];
+}
+
+export interface AcousticAck {
+  version: number;
+  accepted: boolean;
+  /** Rejection code (§9.5); only when not accepted. */
+  reason?: string;
+}
+
+/** What a member can execute: the capability half of its report. */
+export type SpeakerCapabilities = Pick<AcousticReport, 'delayWindow' | 'bands' | 'maxBandSpreadNanos'>;
+
+export type Parsed<T> = { ok: true; value: T } | { ok: false; message: string };
+
+export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
+  if (!isObject(value)) {
+    return fail('report must be an object');
+  }
+  const window = value.delayWindow;
+  if (
+    !isObject(window) ||
+    !isInteger(window.minNanos, -MAX_DELAY_MAGNITUDE_NANOS, MAX_DELAY_MAGNITUDE_NANOS) ||
+    !isInteger(window.maxNanos, window.minNanos as number, MAX_DELAY_MAGNITUDE_NANOS)
+  ) {
+    return fail(`delayWindow must be { minNanos, maxNanos } integers within ±${MAX_DELAY_MAGNITUDE_NANOS}, min ≤ max`);
+  }
+  const bands = value.bands;
+  if (!Array.isArray(bands) || bands.length !== BAND_COUNT || !bands.every((band) => typeof band === 'boolean')) {
+    return fail(`bands must be ${BAND_COUNT} booleans`);
+  }
+  if (!isInteger(value.maxBandSpreadNanos, 0, MAXIMUM_BAND_SPREAD_NANOS)) {
+    return fail(`maxBandSpreadNanos must be an integer from 0 to ${MAXIMUM_BAND_SPREAD_NANOS}`);
+  }
+  const list = value.observations;
+  if (!Array.isArray(list) || list.length > MAX_OBSERVATIONS) {
+    return fail(`observations must be an array of at most ${MAX_OBSERVATIONS} items`);
+  }
+  const observations: ArrivalObservation[] = [];
+  const seen = new Set<string>();
+  for (const [index, item] of list.entries()) {
+    const observation = parseObservation(item);
+    if (!observation) {
+      return fail(`observations[${index}] is invalid`);
+    }
+    const key = `${observation.band}:${observation.peerId}`;
+    if (seen.has(key)) {
+      return fail(`observations[${index}] repeats peer and band`);
+    }
+    seen.add(key);
+    observations.push(observation);
+  }
+  return {
+    ok: true,
+    value: {
+      delayWindow: { minNanos: window.minNanos as number, maxNanos: window.maxNanos as number },
+      bands: [...(bands as boolean[])],
+      maxBandSpreadNanos: value.maxBandSpreadNanos as number,
+      observations,
+    },
+  };
+}
+
+export function parseSpeakerPlan(value: unknown): Parsed<SpeakerPlan> {
+  if (!isObject(value)) {
+    return fail('plan must be an object');
+  }
+  if (!isInteger(value.version, 1, Number.MAX_SAFE_INTEGER)) {
+    return fail('version must be a positive integer');
+  }
+  if (!isInteger(value.delayNanos, -MAX_DELAY_MAGNITUDE_NANOS, MAX_DELAY_MAGNITUDE_NANOS)) {
+    return fail(`delayNanos must be an integer within ±${MAX_DELAY_MAGNITUDE_NANOS}`);
+  }
+  const gains = value.bandGainDb;
+  if (
+    !Array.isArray(gains) ||
+    gains.length !== BAND_COUNT ||
+    !gains.every((gain) => gain === null || (typeof gain === 'number' && Number.isFinite(gain)))
+  ) {
+    return fail(`bandGainDb must be ${BAND_COUNT} numbers or nulls`);
+  }
+  const delays = value.bandDelayNanos;
+  if (
+    !Array.isArray(delays) ||
+    delays.length !== BAND_COUNT ||
+    !delays.every((delay) => isInteger(delay, -MAX_DELAY_MAGNITUDE_NANOS, MAX_DELAY_MAGNITUDE_NANOS))
+  ) {
+    return fail(`bandDelayNanos must be ${BAND_COUNT} integers`);
+  }
+  return {
+    ok: true,
+    value: {
+      version: value.version as number,
+      delayNanos: value.delayNanos as number,
+      bandGainDb: [...(gains as Array<number | null>)],
+      bandDelayNanos: [...(delays as number[])],
+    },
+  };
+}
+
+export function parseAcousticAck(value: unknown): Parsed<AcousticAck> {
+  if (!isObject(value)) {
+    return fail('ack must be an object');
+  }
+  if (!isInteger(value.version, 1, Number.MAX_SAFE_INTEGER)) {
+    return fail('version must be a positive integer');
+  }
+  if (typeof value.accepted !== 'boolean') {
+    return fail('accepted must be a boolean');
+  }
+  if (value.accepted || value.reason === undefined) {
+    return { ok: true, value: { version: value.version as number, accepted: value.accepted } };
+  }
+  if (typeof value.reason !== 'string' || !/^[a-z_]+$/.test(value.reason) || value.reason.length > MAX_REASON_LENGTH) {
+    return fail(`reason must be a code of at most ${MAX_REASON_LENGTH} characters from a-z and _`);
+  }
+  return { ok: true, value: { version: value.version as number, accepted: false, reason: value.reason } };
+}
+
+const ALIGNMENT_STATES: readonly AlignmentState[] = ['waiting', 'unmeasured', 'aligned', 'excluded', 'incoherent', 'infeasible', 'rejected'];
+
+/** Validates an `acoustic.status` body from the helper (the host treats the helper as untrusted). */
+export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
+  if (!isObject(value) || !Array.isArray(value.speakers)) {
+    return fail('status must be an object with speakers');
+  }
+  if (!isInteger(value.planVersion, 0, Number.MAX_SAFE_INTEGER) || typeof value.coherent !== 'boolean') {
+    return fail('planVersion must be an integer and coherent a boolean');
+  }
+  const spread = value.maxArrivalSpreadNanos;
+  if (spread !== null && !(typeof spread === 'number' && spread >= 0 && Number.isFinite(spread))) {
+    return fail('maxArrivalSpreadNanos must be a non-negative number or null');
+  }
+  const speakers: SpeakerAlignment[] = [];
+  for (const item of value.speakers) {
+    if (
+      !isObject(item) ||
+      typeof item.peerId !== 'string' ||
+      item.peerId.length === 0 ||
+      item.peerId.length > MAX_PEER_ID_LENGTH ||
+      !ALIGNMENT_STATES.includes(item.state as AlignmentState) ||
+      !(item.delayNanos === null || isInteger(item.delayNanos, -MAX_DELAY_MAGNITUDE_NANOS, MAX_DELAY_MAGNITUDE_NANOS)) ||
+      !isInteger(item.planVersion, 0, Number.MAX_SAFE_INTEGER) ||
+      !isInteger(item.ackedVersion, 0, Number.MAX_SAFE_INTEGER) ||
+      !(item.reason === null || (typeof item.reason === 'string' && item.reason.length <= MAX_REASON_LENGTH))
+    ) {
+      return fail('speakers entries must be { peerId, state, delayNanos, planVersion, ackedVersion, reason }');
+    }
+    speakers.push({
+      peerId: item.peerId,
+      state: item.state as AlignmentState,
+      delayNanos: item.delayNanos as number | null,
+      planVersion: item.planVersion as number,
+      ackedVersion: item.ackedVersion as number,
+      reason: item.reason as string | null,
+    });
+  }
+  return {
+    ok: true,
+    value: { planVersion: value.planVersion as number, coherent: value.coherent, maxArrivalSpreadNanos: spread, speakers },
+  };
+}
+
+/** The first §9.5 check a well-formed plan fails on this member, or `undefined` to accept it. */
+export function acceptPlan(
+  plan: SpeakerPlan,
+  currentVersion: number,
+  capabilities: SpeakerCapabilities,
+): PlanRejection | undefined {
+  if (plan.version <= currentVersion) {
+    return 'stale_version';
+  }
+  if (plan.delayNanos < capabilities.delayWindow.minNanos || plan.delayNanos > capabilities.delayWindow.maxNanos) {
+    return 'out_of_window';
+  }
+  return bandControlsViolation(
+    { gainsDb: plan.bandGainDb, delaysNanos: plan.bandDelayNanos },
+    capabilities.bands,
+    capabilities.maxBandSpreadNanos,
+  );
+}
+
+function parseObservation(value: unknown): ArrivalObservation | undefined {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const { peerId, band, propagationNanos, sigmaNanos, ageNanos, relevance } = value;
+  if (
+    typeof peerId !== 'string' ||
+    peerId.length === 0 ||
+    peerId.length > MAX_PEER_ID_LENGTH ||
+    !isInteger(band, 0, BAND_COUNT - 1) ||
+    !isInteger(propagationNanos, 0, MAX_PROPAGATION_NANOS) ||
+    !isInteger(sigmaNanos, 0, MAX_SIGMA_NANOS) ||
+    !isInteger(ageNanos, 0, MAX_AGE_NANOS) ||
+    typeof relevance !== 'number' ||
+    !(relevance >= 0 && relevance <= 1)
+  ) {
+    return undefined;
+  }
+  return {
+    peerId,
+    band: band as number,
+    propagationNanos: propagationNanos as number,
+    sigmaNanos: sigmaNanos as number,
+    ageNanos: ageNanos as number,
+    relevance,
+  };
+}
+
+function isInteger(value: unknown, min: number, max: number): boolean {
+  return Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(message: string): { ok: false; message: string } {
+  return { ok: false, message };
+}

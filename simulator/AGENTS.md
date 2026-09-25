@@ -190,4 +190,5 @@ The DJ app's party takes the booth PA, and simulated phones join it and appear i
   - The alignment treats the floor reference device as the listening point.
   - No per-zone alignment, continuous refinement from program material, or recalibration on movement.
 - **Parties:** only the booth party is simulated acoustically, and the DJ app's own audio is not transmitted (transmission is not implemented).
+- **Alignment planning:** the embedded helper plans by default ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)), but calibration results are not sent as reports, so the planner never sees the simulated phones yet.
 - **Tests:** no browser tests of the dashboard.

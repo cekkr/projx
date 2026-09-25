@@ -10,8 +10,16 @@ export const IPC = {
   smokeReport: 'smoke:report',
 } as const;
 
-/** `lan`: embed the helper in this app, reachable on the local network. `remote`: use a helper URL. */
-export type PartyMode = { kind: 'lan'; port: number } | { kind: 'remote'; url: string };
+/** Who plans spatial alignment (docs/PROTOCOL.md §9.1): the helper (default) or this app (`host`). */
+export type PlannerChoice = 'helper' | 'host';
+
+/**
+ * `lan`: embed the helper in this app, reachable on the local network. `remote`: use a helper URL.
+ * `planner` defaults to `helper`.
+ */
+export type PartyMode =
+  | { kind: 'lan'; port: number; planner?: PlannerChoice }
+  | { kind: 'remote'; url: string; planner?: PlannerChoice };
 
 export type PartyState = 'idle' | 'starting' | 'live' | 'stopping' | 'error';
 
@@ -19,6 +27,28 @@ export interface PartyPeer {
   peerId: string;
   role: 'host' | 'speaker';
   name: string;
+}
+
+/** Per-member alignment, as in `acoustic.status` (docs/PROTOCOL.md §6). */
+export type AlignmentState = 'waiting' | 'unmeasured' | 'aligned' | 'excluded' | 'incoherent' | 'infeasible' | 'rejected';
+
+export interface SpeakerAlignment {
+  peerId: string;
+  state: AlignmentState;
+  /** Last planned common delay, or null before the first plan. */
+  delayNanos: number | null;
+  planVersion: number;
+  ackedVersion: number;
+  reason: string | null;
+}
+
+export interface AlignmentStatus {
+  /** The effective planner: the helper, or this app. */
+  planner: PlannerChoice;
+  planVersion: number;
+  coherent: boolean;
+  maxArrivalSpreadNanos: number | null;
+  speakers: SpeakerAlignment[];
 }
 
 export interface PartyStatus {
@@ -30,6 +60,8 @@ export interface PartyStatus {
   joinUrls: string[];
   sessionCode: string | null;
   peers: PartyPeer[];
+  /** Spatial alignment of the live party, or null when not live. */
+  alignment: AlignmentStatus | null;
   error: string | null;
 }
 
@@ -64,5 +96,5 @@ export interface DjApi {
 }
 
 export function idleStatus(): PartyStatus {
-  return { state: 'idle', mode: null, helperUrl: null, joinUrls: [], sessionCode: null, peers: [], error: null };
+  return { state: 'idle', mode: null, helperUrl: null, joinUrls: [], sessionCode: null, peers: [], alignment: null, error: null };
 }

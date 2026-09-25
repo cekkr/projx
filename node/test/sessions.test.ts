@@ -78,11 +78,11 @@ test('list returns detached snapshots with the host first', () => {
   const registry = new SessionRegistry(limits, sequence('AAAAAA', 'BBBBBB'));
   registry.create('h1', 'DJ');
   registry.join('AAAAAA', 's1', 'Hill');
-  registry.create('h2', '');
+  registry.create('h2', '', 'helper');
   const snapshot = registry.list();
   assert.deepEqual(snapshot, [
-    { code: 'AAAAAA', hostPeerId: 'h1', members: [{ peerId: 'h1', role: 'host', name: 'DJ' }, { peerId: 's1', role: 'speaker', name: 'Hill' }] },
-    { code: 'BBBBBB', hostPeerId: 'h2', members: [{ peerId: 'h2', role: 'host', name: '' }] },
+    { code: 'AAAAAA', hostPeerId: 'h1', planner: 'host', members: [{ peerId: 'h1', role: 'host', name: 'DJ' }, { peerId: 's1', role: 'speaker', name: 'Hill' }] },
+    { code: 'BBBBBB', hostPeerId: 'h2', planner: 'helper', members: [{ peerId: 'h2', role: 'host', name: '' }] },
   ]);
   snapshot[0]?.members.pop();
   assert.equal(registry.list()[0]?.members.length, 2);

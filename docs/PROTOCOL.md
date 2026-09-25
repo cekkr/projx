@@ -7,6 +7,7 @@
 - §5: the direct device-to-device transport is **Planned**.
 - §7: automatic calibration (microphone and location) is **Planned**. A prototype runs in the [simulator](../simulator/AGENTS.md), with the detection kernel in [`dsp/`](../dsp).
 - §8: nearby discovery and reach is **Planned**. The phone UI already displays it, using simulated data in desktop-browser previews only.
+- §9: spatial alignment plans (a first slice of [`P2P_SoundPropagationProtocol.md`](P2P_SoundPropagationProtocol.md)). Band controls, plan acceptance, and delay transitions are implemented and unit-tested in both native cores; the solver and planner are implemented in the helper and the DJ app. No device measures or plays yet, so no reports exist outside tests.
 
 This document is the cross-platform contract between the iOS app ([`ios/`](../ios)), the Android app ([`android/`](../android)), the DJ desktop app ([`dj-app/`](../dj-app)), and the Node.js helper ([`node/`](../node)). A DJ device and speaker devices from different platforms must interoperate, so every implementation MUST produce the same results for the same inputs. Change this document first, then every implementation and its tests, in the same change. The separate web-UI↔native contract is [`BRIDGE.md`](BRIDGE.md).
 
@@ -84,23 +85,29 @@ Client → helper:
 
 | `type` | Fields | Effect |
 | --- | --- | --- |
-| `session.create` | `name?` | Creates a session with the sender as host. Replies `session.created`. |
+| `session.create` | `name?`, `planner?` (`"helper"`, the default, or `"host"`) | Creates a session with the sender as host. Replies `session.created`. `planner` chooses who plans spatial alignment (§9.1). |
 | `session.join` | `sessionCode`, `name?` | Joins as a speaker. Replies `session.joined`. |
 | `session.leave` | none | Leaves. Replies `session.left`. If the host leaves, the session closes. |
 | `clock.probe` | `t0` (integer ns, sender's clock) | Replies `clock.reply` with `t1`/`t2` on the helper clock. |
 | `relay` | `to`, `payload` (object) | Forwards `{ type: "relay", from, payload }`. A speaker may address only `"host"` or the host's peer id. The host may address a speaker's peer id or `"all"`. |
 | *(binary frame)* | audio bytes | Host only. Forwarded unchanged to every speaker. A speaker whose send buffer exceeds 1 MiB misses that frame (counted in `/health`). |
+| `acoustic.report` | §9.3 fields | Any member. Helper planner: replaces the member's previous report and schedules a solve. Host planner: forwarded to the host with `from`; the host itself gets `forbidden`. |
+| `acoustic.ack` | `version`, `accepted`, `reason?` (§9.5) | Any member. Helper planner: recorded in `acoustic.status`. Host planner: forwarded to the host with `from`; the host itself gets `forbidden`. |
+| `acoustic.plan` | `to`, §9.5 fields | Host only, in host-planner sessions only (otherwise `forbidden`). Forwarded to speaker `to` without `to` (`unknown_peer` if it is not a speaker of the session). |
 
 Helper → client:
 
 - `welcome` `{ peerId, protocolVersion }`: first message on every connection.
-- `session.created` `{ sessionCode, peerId }`
+- `session.created` `{ sessionCode, peerId, planner }`: `planner` is the effective planner (§9.1).
 - `session.joined` `{ sessionCode, peerId, hostPeerId }`
 - `session.peers` `{ sessionCode, peers: [{ peerId, role, name }] }`: sent to every member after each membership change. The host is listed first.
 - `session.left` `{ sessionCode }`
 - `session.closed` `{ sessionCode, reason: "host_left" }`
 - `clock.reply` `{ t0, t1, t2 }`
 - `relay` `{ from, payload }`
+- `acoustic.plan` §9.5 fields: the recipient's own plan entry, from the helper planner or forwarded from the host.
+- `acoustic.report` `{ from, …§9.3 fields }` and `acoustic.ack` `{ from, version, accepted, reason? }`: to the host of a host-planner session.
+- `acoustic.status` `{ planVersion, coherent, maxArrivalSpreadNanos, speakers: [{ peerId, state, delayNanos, planVersion, ackedVersion, reason }] }`: to the host of a helper-planner session, after each solve, acknowledgement, or membership change that alters it. `state` is `waiting` (no report yet), `unmeasured`, `aligned`, `excluded`, `incoherent`, `infeasible`, or `rejected` (§9.4–§9.5). `delayNanos` is the last planned delay or `null`; `maxArrivalSpreadNanos` is the largest arrival difference at any point of an aligned component, or `null`.
 - `error` `{ code, message }`. Codes: `bad_message`, `unsupported_version`, `already_in_session`, `not_in_session`, `session_not_found`, `session_full`, `server_full`, `forbidden`, `unknown_peer`.
 
 The helper keeps no persistent state. Sessions live in memory and disappear when the host disconnects or the helper restarts. Authentication, rate limiting, and TLS termination are not implemented (see [`node/AGENTS.md`](../node/AGENTS.md)).
@@ -144,3 +151,73 @@ Phones are **players** (speakers) by default. They find DJ sets around them and 
 - **Where the math runs:** the reach test and distances are computed natively, with shared test vectors like the rest of this document. The phone web UI only displays `reachable` and `distanceMeters`.
 - **Open decision: reach versus probe range.** A 100 m reach exceeds the ~50 m range of a phone's near-ultrasonic probe (§7). Phones can then join but not calibrate. Choose between a shorter `R`, louder or longer probes, a lower (audible but masked) probe band, and relaying calibration through intermediate phones.
 - **Open decision: privacy of the reach test.** The test needs member positions, but precise coordinates MUST NOT leave a device. Candidates: members publish only coarse cells (for example geohash cells) and reach is tested at cell granularity; proximity comes from BLE or acoustic signals instead of GPS; or a combination. Decide before implementing.
+
+## 9. Spatial alignment plans — Implemented (first slice)
+
+Status: this section adopts a first slice of the exploratory model in [`P2P_SoundPropagationProtocol.md`](P2P_SoundPropagationProtocol.md) (cited below as "P2P §n"): bands and band controls (P2P §13–§14, §19), measurement weights, the delay graph and its checks (P2P §46.2–§46.7), jump-free transitions (P2P §47), and verify-then-execute plans (P2P §48.2).
+
+- **Implemented:** band controls, plan acceptance, delay transitions, and report encoding in both native cores; the same checks, the solver, and the session planner in TypeScript ([`node/src/spatial/`](../node/src/spatial), exported as `appx-node-helper/spatial`), used by the helper and the DJ app.
+- **Not implemented:** probe capture and playback on the devices (§7), so no device sends reports yet; transfer maps, pilot assignment, the level/EQ optimizer (P2P §19–§22), zone field deformation (P2P §46.5), and group activation at a shared instant, which waits for the clock-authority decision (§5).
+
+### 9.1 Planner
+
+- One **planner** per session collects **reports** (derived timing measurements, §9.3) from the members, solves every member's common delay (§9.4), and sends each member its **plan** (§9.5). The device verifies a plan before executing it and acknowledges it.
+- The planner is the **helper** by default. The host may ask for `"host"` in `session.create`. A helper whose planner is disabled (`APPX_PLANNER=off`) makes the host the planner, and so does a helper that predates this section: `session.created.planner` gives the effective planner, and a missing value means `"host"`.
+- Members never need to know which one plans: they send `acoustic.report` and `acoustic.ack` to the helper and receive `acoustic.plan`. In host-planner sessions the helper forwards these messages (§6).
+- A plan proposes; it carries no clock instant and confers no timing authority (§5). A member that loses the planner keeps executing its last accepted plan.
+- **Privacy:** reports carry propagation times between peer ids, their uncertainty, and capabilities. They never carry audio, coordinates, or maps. Many pairwise times do constrain the members' relative geometry; the helper keeps them in memory for the session only.
+
+### 9.2 Bands and band controls
+
+- **Bands:** edges 40, 120, 300, 800, 2000, 5000, and 16 000 Hz. Band `b` covers `[edge_b, edge_{b+1})`; band 5 includes 16 kHz. Other frequencies belong to no band.
+- **Controls:** `bandGainDb[6]` and `bandDelayNanos[6]` (the band corrections ε). A band is **active** when the device supports it and its gain is not `null`.
+- **Gains (hearing safety):** `null` mutes the band. Otherwise a gain is finite and `−24 ≤ g ≤ 0` dB. An unsupported band must have a `null` gain.
+- **Band delays:** integers. Inactive bands have 0. Active bands have values `≥ 0` whose minimum is 0, and `max − min` of `ℓ_b + ε_b` over the active bands is at most `min(maxBandSpreadNanos, 3 000 000)`, where `ℓ_b` is the device's calibrated residual chain delay (0 when uncalibrated). The limit applies to every pair of bands: corrections of 0, 1, and 3 ms fit a 3 ms limit; 0, 2, and 4 ms do not. The 3 ms cap is a trial value, not a validated threshold, and the default limit is 0 (every band shares the common delay).
+- **Planner output today:** 0 dB for supported bands, `null` for the others, and all band delays 0. Level and EQ optimization are **Planned**.
+
+### 9.3 Reports
+
+| Field | Meaning |
+| --- | --- |
+| `delayWindow` `{ minNanos, maxNanos }` | Common delays this member can execute, relative to the content epoch (causality and buffer, P2P §46.7). Integers, magnitude ≤ 60 s, `min ≤ max`. A PA that AppX cannot delay reports `{ 0, 0 }`. |
+| `bands` | Six booleans: the bands the member can reproduce. |
+| `maxBandSpreadNanos` | Integer, 0 to 3 000 000 (§9.2). |
+| `observations` | Up to 32 `{ peerId, band, propagationNanos, sigmaNanos, ageNanos, relevance }`, at most one per `(peerId, band)`. |
+
+- An observation is the first reliable arrival, at this member's microphone and in `band`, of the probe emitted by `peerId` (possibly the member itself). It is given as a propagation time: arrival minus the estimated acoustic emission, after clock and latency compensation (§7).
+- Ranges: `propagationNanos` 0 to 10 s, `sigmaNanos` (one standard deviation) 0 to 1 s, `ageNanos` (time since the measurement, on the reporter's clock) 0 to 1 h, and `relevance` 0 to 1 (acoustic relevance and listening priority).
+- A new report replaces the member's previous one.
+
+### 9.4 Solving the common delay
+
+Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid` = 60 s, deadband 100 µs, settle 2 s.
+
+1. **Weights:** `w = relevance / (σ² + σ₀²) · exp(−age / T_valid)`. The age includes the time since the planner received the report. Observations of peers that have not reported, and observations with `κσ > ε_t`, get no weight.
+2. **Rows:** the unknowns are one delay `δ` per reporting member and one arrival appointment `ψ` per (reporter, band) point. Each weighted observation gives the row `δ_i − ψ_kb ≈ −(τ_ikb + ε_ib)`, and the planner minimizes `Σ w·r²`. A member inside its hold time (step 6) is fixed at its planned delay; a fixed member outside its window makes its component `infeasible`.
+3. **Components and anchoring:** rows connect members into components. A member in no row is `unmeasured`. Differences leave a component without fixed members free to shift as a whole (P2P §46.4), and the shift is chosen within the range that fits every window:
+   - If some members have an accepted plan, the earliest-joined of them keeps its planned delay. One member's changed measurements then move only the members they concern (P2P §49.1: B arriving 3 ms late lowers B's delay by 3 ms and leaves A's).
+   - Otherwise the tightest member sits at its window minimum. With windows starting at 0, the latest-arriving speaker gets 0, which recovers §3's `(D − d)/c`.
+   - If no shift fits, or a fixed member leaves another outside its window, the worst violator is fixed at its nearest bound and the component is solved again, at most once per member. A member still outside its window makes the component `infeasible`.
+4. **Method:** Jacobi-preconditioned conjugate gradient on the weighted Laplacian, anchored by the fixed members or, when there are none, by one member held at 0 before the shift (P2P §46.4). No convergence also means `infeasible`. Delays are rounded half away from zero to integer nanoseconds.
+5. **Coherence:** at every point, every pair of observed speakers must satisfy `|Δt| + κ·√(σ_i² + σ_j²) ≤ ε_t`, where `Δt = (δ_i + ε_i + τ_i) − (δ_j + ε_j + τ_j)` uses the delays that would be sent. Otherwise the planner excludes the speaker with the largest violation (never the host or a fixed member; ties go to the most recent joiner) and solves again, up to 8 times per solve. Excluded speakers receive no new plan; a component that stays incoherent keeps its previous plans.
+   - Example (P2P §49.2): rows A − B = 40, B − C = 20, and A − C = 50 ms give A = 53.333, B = 16.667, and C = 0 ms, with residuals of ∓3.333 ms. That is the least-squares minimum, but it is not coherent at 1 ms.
+6. **Publishing:** a solved delay within the deadband of the planned one keeps the planned one. Members whose entry changed, or who have none yet, receive it under the next session plan version (1, 2, …). A member whose delay changed by `Δ` is then held for `minimumDuration(Δ) + settle` (§9.6); after its first plan, for `settle`.
+7. **Rate:** a solve runs 250 ms after the last report or membership change, and at most once per second.
+
+### 9.5 Plans and acceptance
+
+- `acoustic.plan` fields: `version` (integer ≥ 1), `delayNanos` (integer, magnitude ≤ 60 s), `bandGainDb` (six numbers or `null`), and `bandDelayNanos` (six integers).
+- The member checks, in this order, and rejects with the first failing code:
+  1. `bad_plan`: malformed.
+  2. `stale_version`: `version` is not above the last version it accepted.
+  3. `out_of_window`: `delayNanos` is outside its delay window.
+  4. `unsupported_band`, `unsafe_gain`, `band_delay`: §9.2, against its own capabilities.
+- It then sends `acoustic.ack` `{ version, accepted, reason? }` (`reason` is the rejection code). An accepted plan becomes a delay transition from the member's realized state (§9.6).
+
+### 9.6 Delay transitions
+
+- A change of common delay follows `d(t) = d₀ + (d₁ − d₀)·P(v)`, with `P(v) = 10v³ − 15v⁴ + 6v⁵` and `v = (t − t_s)/H`. The content advances at rate `r = 1 − ḋ`: speeding up (`r > 1`) reduces the delay, and slowing down increases it.
+- **Minimum duration:** `H = max(15|Δ| / (8·r_max), √(10√3·|Δ| / (3·a_max)))`, rounded up to a whole nanosecond. The defaults `r_max = 0.001` and `a_max = 0.0005 s⁻¹` are design values to validate. For `Δ = −12 ms`, `H = 22.5 s` and the peak rate is 1.001 (+1.73 cents with plain resampling); for `Δ = +12 ms` it is 0.999.
+- **Evaluation:** `d₀ + round((d₁ − d₀)·P(v))`, with `v` computed from integer nanosecond differences and `P` evaluated as `v·v·v·(10 + v·(−15 + 6·v))`.
+- A member that is not playing yet starts at the target. A new target that arrives during a transition starts when the current one ends: a ramp is never restarted, so the content cursor and its first two derivatives stay continuous. Band delays do not change during a transition.
+- The output resampler reads `R = (f_src / f_out) · r / (1 + ρ)` source frames per output frame, where `ρ = (frames / f_nominal) / elapsed − 1` is the DAC drift (P2P §28, §47.4). The delay is never applied a second time as a buffer seek.

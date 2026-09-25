@@ -51,6 +51,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
   try {
     const status = await api.party.start({ kind: 'lan', port: 0 });
     check(status.state === 'live' && /^[A-HJ-NP-Z2-9]{6}$/.test(status.sessionCode ?? ''), `LAN party ${status.state}, session ${status.sessionCode}, ${status.error ?? 'no error'}`);
+    check(status.alignment?.planner === 'helper', `alignment planned by ${status.alignment?.planner ?? 'nobody'} (expected the embedded helper)`);
     const stopped = await api.party.stop();
     check(stopped.state === 'idle', `party stopped (${stopped.state})`);
   } catch (error) {

@@ -1,5 +1,7 @@
 // Runtime configuration from environment variables. Every variable is optional; see node/AGENTS.md.
 
+import type { PlannerOptions } from './spatial/index.ts';
+
 export interface HelperConfig {
   /** Interface to bind. Loopback by default; set APPX_HOST=0.0.0.0 to serve a LAN or a cloud container. */
   host: string;
@@ -13,6 +15,10 @@ export interface HelperConfig {
   heartbeatIntervalMs: number;
   /** Per-speaker send-buffer ceiling; audio frames are dropped for a speaker above it. */
   maxBufferedBytes: number;
+  /** Whether this helper plans spatial alignment for sessions that ask it to (docs/PROTOCOL.md §9.1). */
+  planner: boolean;
+  /** Planner tuning for embedding programs and tests; the defaults are the §9.4 values. */
+  plannerOptions?: Partial<PlannerOptions>;
 }
 
 export const DEFAULT_CONFIG: Readonly<HelperConfig> = {
@@ -23,6 +29,7 @@ export const DEFAULT_CONFIG: Readonly<HelperConfig> = {
   maxMessageBytes: 64 * 1024,
   heartbeatIntervalMs: 30_000,
   maxBufferedBytes: 1024 * 1024,
+  planner: true,
 };
 
 export class ConfigError extends Error {
@@ -36,7 +43,19 @@ export function loadConfig(env: NodeJS.ProcessEnv): HelperConfig {
     port: integer(env, 'APPX_PORT', DEFAULT_CONFIG.port, 0, 65_535),
     maxSessions: integer(env, 'APPX_MAX_SESSIONS', DEFAULT_CONFIG.maxSessions, 1, 100_000),
     maxPeersPerSession: integer(env, 'APPX_MAX_PEERS_PER_SESSION', DEFAULT_CONFIG.maxPeersPerSession, 2, 1_000),
+    planner: onOff(env, 'APPX_PLANNER', DEFAULT_CONFIG.planner),
   };
+}
+
+function onOff(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+  const raw = env[name]?.trim().toLowerCase();
+  if (!raw) {
+    return fallback;
+  }
+  if (raw !== 'on' && raw !== 'off') {
+    throw new ConfigError(`${name} must be "on" or "off", got "${raw}"`);
+  }
+  return raw === 'on';
 }
 
 function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {

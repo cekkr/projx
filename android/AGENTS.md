@@ -163,6 +163,25 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/AppXCore/So
 
 - **Tests:** [`SpeakerAlignmentTest.kt`](core/src/test/kotlin/com/appx/core/SpeakerAlignmentTest.kt).
 
+### [`core/src/main/kotlin/com/appx/core/BandControls.kt`](core/src/main/kotlin/com/appx/core/BandControls.kt)
+
+`FrequencyBands` (`COUNT`, `EDGES_HZ`, `bandIndex`) and `BandControls` (`neutral`, `spreadNanos`, `violation`). It mirrors [`BandControls.swift`](../ios/Packages/AppXCore/Sources/AppXCore/BandControls.swift).
+
+- **Tests:** [`BandControlsTest.kt`](core/src/test/kotlin/com/appx/core/BandControlsTest.kt).
+
+### [`core/src/main/kotlin/com/appx/core/DelayTransition.kt`](core/src/main/kotlin/com/appx/core/DelayTransition.kt)
+
+`TransitionLimits` (`DEFAULT`), `DelayTransition`, `DelayTrajectory` (a class, not thread-safe), `ResamplingRatio`, and the internal `roundHalfAwayFromZero`. It mirrors [`DelayTransition.swift`](../ios/Packages/AppXCore/Sources/AppXCore/DelayTransition.swift).
+
+- **Tests:** [`DelayTransitionTest.kt`](core/src/test/kotlin/com/appx/core/DelayTransitionTest.kt).
+- **Common mistakes:** Rounding a negative nanosecond value with `roundToLong()`, which rounds half up; §9 rounds half away from zero, like Swift.
+
+### [`core/src/main/kotlin/com/appx/core/AcousticPlan.kt`](core/src/main/kotlin/com/appx/core/AcousticPlan.kt)
+
+`PlanRejection` (serialize `wireName`), `AcousticLimits`, `SpeakerCapabilities`, `SpeakerPlan.parse` (plain `Map`/`List` values as `JsonMaps` delivers them), `PlanAck`, `PlanDecision`, `PlanAcceptance`, `ArrivalObservation`, and `AcousticReport`. It mirrors [`AcousticPlan.swift`](../ios/Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift).
+
+- **Tests:** [`AcousticPlanTest.kt`](core/src/test/kotlin/com/appx/core/AcousticPlanTest.kt).
+
 ### [`core/src/main/kotlin/com/appx/core/PlaybackSchedule.kt`](core/src/main/kotlin/com/appx/core/PlaybackSchedule.kt)
 
 `PlaybackSchedule.localSubmitTimeNanos`.

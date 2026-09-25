@@ -1,4 +1,15 @@
-// Helper wire protocol, version 0. Normative description: docs/PROTOCOL.md §6.
+// Helper wire protocol, version 0. Normative description: docs/PROTOCOL.md §6 (and §9 for acoustic.*).
+
+import {
+  parseAcousticAck,
+  parseAcousticReport,
+  parseSpeakerPlan,
+  type AcousticAck,
+  type AcousticReport,
+  type AcousticStatus,
+  type PlannerKind,
+  type SpeakerPlan,
+} from './spatial/index.ts';
 
 export const PROTOCOL_VERSION = 0;
 export const MAX_NAME_LENGTH = 40;
@@ -19,11 +30,14 @@ export type ErrorCode =
   | 'unknown_peer';
 
 export type ClientMessage =
-  | { type: 'session.create'; name: string }
+  | { type: 'session.create'; name: string; planner: PlannerKind }
   | { type: 'session.join'; sessionCode: string; name: string }
   | { type: 'session.leave' }
   | { type: 'clock.probe'; t0: number }
-  | { type: 'relay'; to: string; payload: Record<string, unknown> };
+  | { type: 'relay'; to: string; payload: Record<string, unknown> }
+  | ({ type: 'acoustic.report' } & AcousticReport)
+  | ({ type: 'acoustic.ack' } & AcousticAck)
+  | ({ type: 'acoustic.plan'; to: string } & SpeakerPlan);
 
 export interface PeerSummary {
   peerId: string;
@@ -33,13 +47,17 @@ export interface PeerSummary {
 
 export type ServerMessage =
   | { type: 'welcome'; peerId: string; protocolVersion: number }
-  | { type: 'session.created'; sessionCode: string; peerId: string }
+  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind }
   | { type: 'session.joined'; sessionCode: string; peerId: string; hostPeerId: string }
   | { type: 'session.peers'; sessionCode: string; peers: PeerSummary[] }
   | { type: 'session.left'; sessionCode: string }
   | { type: 'session.closed'; sessionCode: string; reason: 'host_left' }
   | { type: 'clock.reply'; t0: number; t1: number; t2: number }
   | { type: 'relay'; from: string; payload: Record<string, unknown> }
+  | ({ type: 'acoustic.plan' } & SpeakerPlan)
+  | ({ type: 'acoustic.report'; from: string } & AcousticReport)
+  | ({ type: 'acoustic.ack'; from: string } & AcousticAck)
+  | ({ type: 'acoustic.status' } & AcousticStatus)
   | { type: 'error'; code: ErrorCode; message: string };
 
 export type ParseResult =
@@ -68,7 +86,14 @@ export function parseClientMessage(text: string): ParseResult {
   switch (value.type) {
     case 'session.create': {
       const name = parseName(value.name);
-      return name === undefined ? fail('bad_message', nameError) : ok({ type: 'session.create', name });
+      if (name === undefined) {
+        return fail('bad_message', nameError);
+      }
+      const planner = value.planner ?? 'helper';
+      if (planner !== 'helper' && planner !== 'host') {
+        return fail('bad_message', 'planner must be "helper" or "host"');
+      }
+      return ok({ type: 'session.create', name, planner });
     }
     case 'session.join': {
       const name = parseName(value.name);
@@ -95,6 +120,21 @@ export function parseClientMessage(text: string): ParseResult {
         return fail('bad_message', 'payload must be a JSON object');
       }
       return ok({ type: 'relay', to: value.to, payload: value.payload });
+    case 'acoustic.report': {
+      const report = parseAcousticReport(value);
+      return report.ok ? ok({ type: 'acoustic.report', ...report.value }) : fail('bad_message', report.message);
+    }
+    case 'acoustic.ack': {
+      const ack = parseAcousticAck(value);
+      return ack.ok ? ok({ type: 'acoustic.ack', ...ack.value }) : fail('bad_message', ack.message);
+    }
+    case 'acoustic.plan': {
+      if (typeof value.to !== 'string' || value.to.length === 0) {
+        return fail('bad_message', 'to must be a peer id');
+      }
+      const plan = parseSpeakerPlan(value);
+      return plan.ok ? ok({ type: 'acoustic.plan', to: value.to, ...plan.value }) : fail('bad_message', plan.message);
+    }
     default:
       return fail('bad_message', `unknown message type ${JSON.stringify(value.type)}`);
   }

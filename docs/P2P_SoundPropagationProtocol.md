@@ -11,7 +11,7 @@ For a guided reading, start with the final sections: they develop the reasoning 
 
 ## 1. Objective
 
-**Status: proposed model, not implemented.** This document explores a spatial and multiband extension. The current contract remains [PROTOCOL.md](PROTOCOL.md); the formulas, structures, and pseudocode below do not introduce new wire messages or capabilities already available in the apps.
+**Status: proposed model; a first slice is adopted.** This document explores a spatial and multiband extension. The contract remains [PROTOCOL.md](PROTOCOL.md): its §9 adopts the six bands and bounded band controls (§13–§14, §19), measurement weights and the delay graph with its checks (§46.2–§46.7), quintic realignment (§47), and verify-then-execute plans (§48.2), with the helper as the default planner. Everything else here, including the formulas, structures, and pseudocode, introduces no wire messages or capabilities.
 
 Consider a distributed set of $N$ speakers $S=\{S_1,\ldots,S_N\}$ connected through a P2P network. Each speaker is described by:
 

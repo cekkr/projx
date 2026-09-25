@@ -12,7 +12,8 @@ It provides:
 - session rendezvous with 6-character codes;
 - peer signaling and a control-message relay between the DJ and speakers;
 - a clock-probe responder;
-- fan-out of the DJ's binary audio frames to speakers.
+- fan-out of the DJ's binary audio frames to speakers;
+- spatial-alignment planning ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): by default it collects members' reports, solves their common delays, and sends each member its plan. In host-planner sessions it only forwards.
 
 It speaks helper protocol v0 ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-protocol-v0--implemented-in-node)).
 
@@ -21,10 +22,10 @@ It speaks helper protocol v0 ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-p
 - Implemented and tested end to end with WebSocket clients.
 - The DJ desktop app ([`dj-app/`](../dj-app)) uses it in two ways: it **embeds** it in LAN mode (via `createHelperServer`), and it connects to it as host in both modes.
 - The [simulator](../simulator/AGENTS.md) embeds it too. The DJ app connects to it in remote mode, and simulated phones join as speakers.
-- The phone apps do not talk to it yet.
+- The phone apps do not talk to it yet, so no speaker sends alignment reports outside tests.
 - Not hardened for public exposure: there is no authentication, rate limiting, or TLS (see [Known gaps](#known-gaps)).
 
-The helper is **not** a music source, a user-account system, or a timing authority for direct sessions. It stores nothing on disk.
+The helper is **not** a music source, a user-account system, or a timing authority for direct sessions. Its plans propose delays and carry no clock instant. It stores nothing on disk.
 
 ## Local Rules
 
@@ -33,8 +34,8 @@ The helper is **not** a music source, a user-account system, or a timing authori
   - Relative imports include the `.ts` extension.
   - Type-only imports use `import type` / `type` (`verbatimModuleSyntax`).
 - **I/O-free core:**
-  - [`protocol.ts`](src/protocol.ts) and [`sessions.ts`](src/sessions.ts) never touch sockets or the process.
-  - [`signaling.ts`](src/signaling.ts) does socket I/O only.
+  - [`protocol.ts`](src/protocol.ts), [`sessions.ts`](src/sessions.ts), and [`src/spatial/`](src/spatial) never touch sockets, timers, or the process. The planner takes the clock as an argument.
+  - [`signaling.ts`](src/signaling.ts) does socket I/O and the planners' solve timers.
   - [`app.ts`](src/app.ts) wires components and has no process-level side effects.
   - [`server.ts`](src/server.ts) is the only file that reads `process.env`, handles signals, or logs startup.
 - **Never trust frames:**
@@ -44,7 +45,7 @@ The helper is **not** a music source, a user-account system, or a timing authori
   - Add validation for any new message type in the parser, with tests.
 - **Clock:** only `helperNowNanos` (monotonic `process.hrtime`). Never use `Date.now()` for protocol timestamps. `Date` is used only for `/health` uptime.
 - **Dependencies:** the only runtime dependency is `ws`. Adding one requires user approval. This package is an npm workspace; the lockfile is the root [`package-lock.json`](../package-lock.json). Install with `npm ci` at the repository root.
-- **Embeddable:** [`dj-app`](../dj-app/AGENTS.md) and [`simulator`](../simulator/AGENTS.md) import `appx-node-helper/app`, `/config`, and `/protocol` and bundles them into Electron's main process. Keep those modules free of process-level side effects (no `process.env` reads, signal handlers, or `console` output outside `server.ts`), and keep the `exports` map in [`package.json`](package.json) current.
+- **Embeddable:** [`dj-app`](../dj-app/AGENTS.md) and [`simulator`](../simulator/AGENTS.md) import `appx-node-helper/app`, `/config`, `/protocol`, and (the DJ app) `/spatial`, and the DJ app bundles them into Electron's main process. Keep those modules free of process-level side effects (no `process.env` reads, signal handlers, or `console` output outside `server.ts`), and keep the `exports` map in [`package.json`](package.json) current.
 - **Protocol changes:** update [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) §6 first, bump `PROTOCOL_VERSION` for breaking changes, and extend [`test/server.test.ts`](test/server.test.ts).
 
 ## Configuration
@@ -57,18 +58,20 @@ Environment variables, read by `loadConfig` in [`config.ts`](src/config.ts). All
 | `APPX_PORT` | `8787` | 0–65535 | HTTP and WebSocket port (0 picks a free port). |
 | `APPX_MAX_SESSIONS` | `1000` | 1–100000 | Concurrent sessions. |
 | `APPX_MAX_PEERS_PER_SESSION` | `64` | 2–1000 | Host plus speakers. |
+| `APPX_PLANNER` | `on` | `on`, `off` | Plan alignment for sessions that ask for the helper (the default). `off` makes every host its own planner. |
 
 Fixed in `DEFAULT_CONFIG` (not environment-configurable):
 
 - `maxMessageBytes`: 64 KiB.
 - `heartbeatIntervalMs`: 30 s. A peer that misses a pong is terminated.
 - `maxBufferedBytes`: 1 MiB per speaker, after which audio frames are dropped for that speaker.
+- `plannerOptions` (optional, for embedding programs and tests): overrides of the §9.4 planner defaults, such as `debounceNanos: 0`.
 
 ## Linked File Reference
 
 ### [`package.json`](package.json)
 
-`appx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, and `./protocol`, pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
+`appx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, and `./spatial`, pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
 
 - **Scripts:** `start`, `dev` (`--watch`), `test`, `typecheck` (`tsc --noEmit`, TypeScript 7), and `check` (typecheck + test).
 - **Dependencies:** `ws`. **Dev dependencies:** `typescript`, `@types/node@24`, `@types/ws`.
@@ -110,7 +113,10 @@ Process entry.
 
 - **Key symbols:**
   - Connection handler: assigns a `randomUUID()` peer id, sends `welcome`, and stamps `receivedAt = now()` **before** parsing (this becomes `t1` for clock probes).
-  - `handleMessage`: covers `session.create`, `session.join`, `session.leave`, `clock.probe` (replies with `t1 = receivedAt`, `t2 = now()` at send time), and `relay`.
+  - `handleMessage`: covers `session.create` (the effective planner is `helper` only when asked for and `planner` is on), `session.join`, `session.leave`, `clock.probe` (replies with `t1 = receivedAt`, `t2 = now()` at send time), `relay`, and the `acoustic.*` messages.
+  - `planning`: one `AcousticPlanner` per helper-planner session, kept in step with joins and leaves. `schedulePlanning` arms a timer for `dueAt()`; the solve sends each changed entry as `acoustic.plan`, then `sendPlanningStatus` pushes `acoustic.status` to the host when it changed.
+  - `acousticFromMember`: reports and acks go to the session's planner, or are forwarded to the host with `from` when the host plans (the host itself gets `forbidden`).
+  - `planFromHost`: only the host of a host-planner session may send `acoustic.plan`; it is forwarded to `to` without `to`.
   - `relay`: a speaker may address only `"host"` or the host id. The host may address `"all"` or a speaker id; otherwise `unknown_peer`.
   - `fanOutAudio`: binary frames from the host only, skipping speakers above `maxBufferedBytes` (counted in `droppedFrames`).
   - `leave`: when the host leaves, remaining members get `session.closed`. Otherwise `session.peers` is re-broadcast.
@@ -124,11 +130,11 @@ Process entry.
 `SessionRegistry`: in-memory sessions and the peer → session index.
 
 - **Key symbols:**
-  - `create` (the host is the first member).
+  - `create` (the host is the first member; records the effective `planner`).
   - `join` (the speaker role; enforces `maxPeersPerSession`).
   - `leave` (a host leaving removes everyone and returns `closed: true`).
   - `sessionOf` and `sessionCount`.
-  - `list()`: detached `SessionSnapshot` copies (`code`, `hostPeerId`, and `members` with the host first).
+  - `list()`: detached `SessionSnapshot` copies (`code`, `hostPeerId`, `planner`, and `members` with the host first).
   - `randomSessionCode` (`crypto.randomInt` over `SESSION_CODE_ALPHABET`). `#uniqueCode` retries collisions up to 16 times, then reports `server_full`.
 - **Tests:** [`test/sessions.test.ts`](test/sessions.test.ts).
 
@@ -139,16 +145,30 @@ Wire types and validation.
 - **Key symbols:**
   - `PROTOCOL_VERSION = 0`, `MAX_NAME_LENGTH = 40`, and the session code alphabet and length.
   - `ClientMessage`, `ServerMessage`, and `ErrorCode` unions.
-  - `parseClientMessage(text)`: never throws. It checks JSON, the object shape, `v`, and each type's fields, uppercases and validates session codes, and requires `t0` to be a safe integer.
+  - `parseClientMessage(text)`: never throws. It checks JSON, the object shape, `v`, and each type's fields, uppercases and validates session codes, requires `t0` to be a safe integer, defaults `session.create`'s `planner` to `helper`, and validates `acoustic.*` bodies with the `spatial` parsers.
   - `encode(message)`: adds `v`.
   - `isSessionCode`.
 - **Tests:** [`test/protocol.test.ts`](test/protocol.test.ts).
 
 ### [`src/config.ts`](src/config.ts)
 
-`HelperConfig`, `DEFAULT_CONFIG`, `ConfigError`, and `loadConfig(env)`, with integer parsing and range checks.
+`HelperConfig`, `DEFAULT_CONFIG`, `ConfigError`, and `loadConfig(env)`, with integer parsing and range checks, and `on`/`off` parsing for `APPX_PLANNER`.
 
 - **Tests:** [`test/config.test.ts`](test/config.test.ts).
+
+### [`src/spatial/`](src/spatial)
+
+Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)), exported as `appx-node-helper/spatial` through [`index.ts`](src/spatial/index.ts). Pure; values are nanoseconds.
+
+- [`bands.ts`](src/spatial/bands.ts): `BAND_EDGES_HZ`, `bandIndex`, the gain and spread limits, `bandControlsViolation`, `bandSpreadNanos`, `neutralBandControls`, `PlanRejection`, and `roundHalfAwayFromZero`. Mirrors `BandControls` in both cores.
+- [`transition.ts`](src/spatial/transition.ts): `TransitionLimits` and `minimumTransitionNanos`, for the planner's hold times. Devices execute transitions (`DelayTransition` in the cores).
+- [`graph.ts`](src/spatial/graph.ts): `solveDifferenceGraph(nodes, rows)`: per connected component, Jacobi-preconditioned conjugate gradient on the weighted Laplacian. Fixed nodes anchor a component. Otherwise the first node with a prior keeps it, or the tightest node sits at its lower bound. Window violators are pinned at their bound one at a time; components that still violate are `infeasible`.
+- [`messages.ts`](src/spatial/messages.ts): the report, plan, ack, and status types and their parsers (never throw, copy only known fields), the wire limits, and `acceptPlan` (the §9.5 order). Mirrors `AcousticPlan` in both cores.
+- [`planner.ts`](src/spatial/planner.ts): `AcousticPlanner`: members in join order, `report`, `ack`, `dueAt` (debounce and minimum interval), `solve` (weights, point nodes per reporter and band, holds as fixed nodes, coherence with greedy exclusion, deadband, versioning), and `status()`. `DEFAULT_PLANNER_OPTIONS` holds the §9.4 defaults.
+- **Common mistakes:**
+  - Solving with ε in the targets while plans publish zero band delays; the two must match.
+  - Treating the least-squares minimum as aligned: only the coherence check decides.
+  - Using `Math.round` on negative nanoseconds; use `roundHalfAwayFromZero`.
 
 ### [`src/clock.ts`](src/clock.ts)
 
@@ -158,7 +178,11 @@ Wire types and validation.
 
 End-to-end suite. It starts a helper on port 0 with a deterministic clock and drives it with Node's built-in `WebSocket` client.
 
-- **Covers:** `/health`, 404, create/join/peers (and the `sessions()` snapshot), unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, and binary fan-out.
+- **Covers:** `/health`, 404, create/join/peers (and the `sessions()` snapshot), unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
+
+### [`test/spatial.test.ts`](test/spatial.test.ts)
+
+Band controls, transition durations, the solver (P2P §49.2 triangle, anchors, windows), message parsing and acceptance, and the planner (P2P §49.1 hillside, the 3 ms correction and hold, deadband, exclusion, the undelayable PA, weights, acks, scheduling). Shares its vectors with the Swift and Kotlin suites.
 - **Helpers:** `connect()` returns a peer whose `next(type)` waits for the next message of that type, skipping others, with a 2 s timeout.
 
 ## Commands
@@ -181,5 +205,6 @@ Cloud deployment (not yet verified): install production dependencies for this wo
 - No rate limiting or connection caps per IP address.
 - No TLS in-process (use a proxy). No mDNS/Bonjour advertisement for LAN mode.
 - Audio frames are opaque. No codec, sequencing, or presentation timestamps are defined yet (planned in `PROTOCOL.md`).
-- Clock authority for helper sessions is an open decision ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)).
+- Clock authority for helper sessions is an open decision ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)), so plans cannot yet be activated at a shared instant.
+- The planner's cost grows with members and observations (at most 32 per report); it has not been profiled beyond the unit tests, and there is no per-session CPU budget yet.
 - Sessions do not survive a helper restart, and there is no horizontal scaling: one process holds all sessions.

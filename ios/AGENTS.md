@@ -129,6 +129,25 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 
 - **Tests:** [`SpeakerAlignmentTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/SpeakerAlignmentTests.swift).
 
+### [`Packages/AppXCore/Sources/AppXCore/BandControls.swift`](Packages/AppXCore/Sources/AppXCore/BandControls.swift)
+
+`FrequencyBands` (`count`, `edgesHz`, `bandIndex(frequencyHz:)`) and `BandControls` (`gainsDb`, `delaysNanos`, `neutral(supportedBands:)`, `spreadNanos`, `violation`) for [`PROTOCOL.md` §9.2](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice): gains `nil` or −24…0 dB, band delays starting at 0 with a spread of at most `min(limit, maximumSpreadNanos)`.
+
+- **Tests:** [`BandControlsTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/BandControlsTests.swift).
+
+### [`Packages/AppXCore/Sources/AppXCore/DelayTransition.swift`](Packages/AppXCore/Sources/AppXCore/DelayTransition.swift)
+
+§9.6 transitions: `TransitionLimits` (`.default`: 0.001 and 0.0005/s), `DelayTransition` (the quintic ramp, `minimumDurationNanos`, `delayNanos(atNanos:)`, `contentRate(atNanos:)`), `DelayTrajectory` (the current ramp plus one queued target; `retarget` never restarts a ramp), and `ResamplingRatio` (`sourceFramesPerOutputFrame`, `dacDrift`, `pitchShiftCents`). Not wired to audio yet.
+
+- **Tests:** [`DelayTransitionTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/DelayTransitionTests.swift).
+- **Common mistakes:** Replacing the delay directly instead of calling `retarget`, which jumps the content cursor.
+
+### [`Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift`](Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift)
+
+§9.3 and §9.5 on the device: `PlanRejection` (raw values are wire codes), `AcousticLimits`, `SpeakerCapabilities`, `SpeakerPlan.parse` (untrusted messages; rejects `CFBoolean`), `PlanAck.message`, `PlanAcceptance.evaluate` / `decide`, `ArrivalObservation`, and `AcousticReport.message`. Messages omit `v`, which the future helper client adds. No helper client uses them yet.
+
+- **Tests:** [`AcousticPlanTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/AcousticPlanTests.swift).
+
 ### [`Packages/AppXCore/Sources/AppXCore/PlaybackSchedule.swift`](Packages/AppXCore/Sources/AppXCore/PlaybackSchedule.swift)
 
 `localSubmitTimeNanos(hostStartNanos:clock:compensationDelayNanos:outputLatencyNanos:)`.
@@ -140,7 +159,7 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-09-25: 5 suites pass)
+# Core tests on macOS (verified 2026-09-25: 8 suites pass)
 swift test --package-path ios/Packages/AppXCore
 
 # Validate a hand-edited project file
