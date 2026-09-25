@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "esnext", "module": "nodenext", "moduleResolution": "nodenext", "noEmit": true, "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true, "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true, "skipLibCheck": true, "lib": ["esnext"], "types": ["node"] },
+  "include": ["src/main", "src/preload", "src/shared", "test"]
+}

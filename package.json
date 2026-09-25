@@ -1,0 +1,18 @@
+{
+  "name": "appx",
+  "private": true,
+  "description": "AppX JavaScript workspaces: helper server, DSP kernels, DJ desktop app and shared mobile UI.",
+  "workspaces": [
+    "node",
+    "dsp",
+    "dj-app",
+    "mobile-ui"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "check": "npm run check --workspaces --if-present"
+  }
+}

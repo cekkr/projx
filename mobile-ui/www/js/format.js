@@ -1,0 +1,30 @@
+// Display formatting only. Physics and timing values come from the native bridge.
+
+const formatters = new Map();
+
+/** Formats `value` with exactly `digits` fraction digits in the given locale. */
+export function formatNumber(value, digits, locale = undefined) {
+  const key = `${locale ?? ''}|${digits}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    formatters.set(key, formatter);
+  }
+  return formatter.format(value);
+}
+
+/** Converts a nanosecond count to milliseconds for display. */
+export function nanosToMillis(nanos) {
+  return nanos / 1_000_000;
+}
+
+/** Human-readable text for a BridgeError or any other thrown value. */
+export function describeError(error) {
+  if (error?.code === 'bridge_unavailable') {
+    return 'Browser preview: values appear only inside the AppX app.';
+  }
+  return error?.message ? String(error.message) : 'Something went wrong.';
+}

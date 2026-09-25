@@ -1,0 +1,15 @@
+{
+  "targets": {
+    "release": {
+      "outFile": "build/appx-dsp.wasm",
+      "textFile": "build/appx-dsp.wat",
+      "optimizeLevel": 3,
+      "shrinkLevel": 0,
+      "noAssert": true
+    }
+  },
+  "options": {
+    "runtime": "stub",
+    "bindings": false
+  }
+}

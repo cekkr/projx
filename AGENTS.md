@@ -1,0 +1,482 @@
+# AppX — AI Agent Reference
+
+This is the fast-access operational reference for AI agents working in this repository. Read it completely before changing anything, then read the nested handbook for every directory you touch.
+
+**AppX** turns many devices into one distributed sound system for a party:
+
+- **The DJ** runs the **DJ desktop app**. It creates the party (the session), captures the music from one or more audio inputs, and transmits it.
+- **The guests' phones** (iOS and Android) join as **speakers** and play the audio through their own outputs.
+
+The system aims for:
+
+- **exact playback timing:** every speaker is synchronized to a common reference clock;
+- **acoustic delay compensation:** nearer speakers wait for sound from farther ones to travel through the air (speed of sound depends on temperature);
+- **volume regulation:** nearer speakers are attenuated so all reach the listeners at the same level;
+- **automatic calibration:** placement and delays are detected with the microphone and location, never typed in by users.
+
+The repository has six parts:
+
+| Part | Folder | Technology |
+| --- | --- | --- |
+| DJ desktop app (session host) | [`dj-app/`](dj-app) | Electron 44, TypeScript, AudioWorklet |
+| Signal-processing kernels | [`dsp/`](dsp) | AssemblyScript → WebAssembly |
+| Helper server (rendezvous, relay, clock probes; LAN or cloud) | [`node/`](node) | Node 24, TypeScript, `ws` |
+| Shared phone UI | [`mobile-ui/`](mobile-ui) | HTML/CSS/JS in a WebView |
+| iOS speaker app shell and core | [`ios/`](ios) | Swift 6, WKWebView, Swift package |
+| Android speaker app shell and core | [`android/`](android) | Kotlin, WebView, JVM module |
+
+Shared contracts live in [`docs/`](docs). The four JavaScript parts are **npm workspaces** under the root [`package.json`](package.json).
+
+**Maturity:** bootstrap scaffold, version `0.1.0`.
+
+- **Implemented and tested:**
+  - Timing and acoustics math (Swift and Kotlin cores).
+  - The web↔native bridge.
+  - The helper protocol.
+  - FFT and metering kernels.
+  - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
+- **Not implemented:** audio transmission, phone playback, clock sync over the network, automatic calibration, and ML.
+- Nothing has been released.
+
+**Not to be confused with:** a music streaming service or a Bluetooth multi-speaker pairing feature. The helper is a coordination and relay service, not a music catalogue. The README tagline "Distributed Destroying of Sound" is branding.
+
+## Read This First
+
+Source-of-truth order, highest first. When sources disagree, follow the higher one, fix the lower one within task scope, or record the conflict under [Known Gaps](#known-gaps) and ask.
+
+1. **Hearing-safety and privacy principles** in [Essential Project Principles](#essential-project-principles). No separate legal/safety document exists yet.
+2. [`docs/PROTOCOL.md`](docs/PROTOCOL.md): time base, clock sync, acoustics, scheduling, connection modes, helper wire protocol, and automatic calibration.
+3. [`docs/BRIDGE.md`](docs/BRIDGE.md): phone web UI ↔ native bridge.
+4. Tests (see the [Test Ownership Map](#test-ownership-map)).
+5. Source and build configuration, described by the nested handbooks: [`dj-app/AGENTS.md`](dj-app/AGENTS.md), [`dsp/AGENTS.md`](dsp/AGENTS.md), [`node/AGENTS.md`](node/AGENTS.md), [`mobile-ui/AGENTS.md`](mobile-ui/AGENTS.md), [`ios/AGENTS.md`](ios/AGENTS.md), and [`android/AGENTS.md`](android/AGENTS.md).
+6. [`README.md`](README.md): public summary only.
+7. Git history: chronology only.
+
+No roadmap, ADR (architecture decision record), product specification, contribution guide, or license file exists yet. Do not cite one.
+
+## Collaboration and Maintenance Rules
+
+- **Scope and inheritance:** before you edit a file, read this file plus every `AGENTS.md` between the root and that file. A nested rule overrides this file only inside its directory, and never overrides a principle below.
+- **`CLAUDE.md` files are pointers only:** each directory with an `AGENTS.md` has a `CLAUDE.md` that imports it (`@AGENTS.md`) so Claude Code loads the handbook. Never put instructions in `CLAUDE.md`. Edit `AGENTS.md`, and add a matching `CLAUDE.md` when you add a nested `AGENTS.md`.
+- **Contract parity:** a change to shared behavior updates, in one change, the contract document, every implementation, and every implementation's tests:
+  - [`PROTOCOL.md`](docs/PROTOCOL.md) → Swift core, Kotlin core, the helper, and the DJ app where affected.
+  - [`BRIDGE.md`](docs/BRIDGE.md) → `bridge.js`, both `BridgeRouter`s, and both platform hosts.
+  - Never merge a one-sided change.
+- **Mirrored names:** shared Swift and Kotlin types, members, constants, and test cases keep the same names; only the casing convention differs (Swift `minimumGainDb`, Kotlin `MINIMUM_GAIN_DB`; `ClockSyncTests.swift` pairs with `ClockSyncTest.kt`).
+- **JavaScript workspaces:**
+  - Install once at the root (`npm ci`). There is **one** lockfile, [`package-lock.json`](package-lock.json). Do not create per-package lockfiles or `node_modules`.
+  - Cross-package imports use package names and `exports`: `appx-node-helper/app`, `appx-dsp`.
+  - Adding any dependency needs user approval.
+- **Tests:** every behavior change adds or updates focused tests. Report which suites ran and which could not (see [Build, Run, Test](#build-run-test-debug-and-release)).
+- **Generated and runtime files:**
+  - Never commit `DerivedData/`, `xcuserdata/`, `.build/`, `.gradle/`, `.kotlin/`, `build/` (including `dsp/build`), `dist/` (including `dj-app/dist`), `local.properties`, `node_modules/`, `.env`, or `.claude/settings.local.json`. [`.gitignore`](.gitignore) excludes them.
+  - DO commit `android/gradlew*`, `android/gradle/wrapper/gradle-wrapper.jar`, and the root `package-lock.json`.
+- **Dirty tree:** preserve unrelated user changes. Never use `git reset --hard`, `git clean`, or a force checkout to make work easier.
+- **Commits:** commit only when the user asks. No branch or commit-message convention has been established. Ask before inventing one. The handbook update goes in the same commit as the code it describes.
+- **Future work:** record ideas in the [Planned](#planned) list, or in a roadmap file once one exists. Never describe them as current behavior.
+
+## Essential Project Principles
+
+### Timing is the product
+
+- Every scheduled instant is a signed 64-bit nanosecond value on a **monotonic** clock. Wall-clock APIs (`Date`, `System.currentTimeMillis`, `Date.now()`) MUST NOT be used for synchronization or scheduling.
+- Playback MUST be scheduled against the audio hardware clock: `AVAudioTime` on iOS, `AudioTimestamp` on Android, and `AudioContext` time / `outputLatency` on the DJ app. It MUST NOT be scheduled with UI timers, `sleep`, coroutine `delay`, or `setTimeout`.
+- Precision loss is a bug. Keep nanosecond integers end to end.
+
+### Automatic calibration, not manual setup
+
+- Users MUST NOT be asked to enter distances, delays, or volumes. Placement and per-speaker delay come from **microphone-based acoustic time of flight** (precise), assisted by **location and proximity signals** (coarse); see [`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned).
+- Manual inputs exist only as diagnostics or failure fallbacks: today's speaker and DJ preview screens, and the `acoustics.preview` / `alignment.compute` bridge methods.
+
+### Any device joins any party
+
+- iOS and Android speakers MUST interoperate with the DJ app in every connection mode. Shared behavior is defined in [`docs/`](docs).
+- Timing math is implemented natively (Swift, Kotlin), and in TypeScript in the DJ app when needed, always with shared test vectors. The phone web UI MUST NOT reimplement it.
+
+### One phone UI, native capabilities
+
+- Phone screens are written once in [`mobile-ui/www`](mobile-ui/www) and shown in `WKWebView` / Android `WebView`. Native code owns timing, audio I/O, networking, sensors (microphone, location), permissions, and background execution. The two meet only through the bridge ([`docs/BRIDGE.md`](docs/BRIDGE.md)).
+
+### Portable kernels first, GPU only when strictly needed
+
+- Signal processing (FFT, metering, correlation, dynamics, feature extraction) is written once as AssemblyScript kernels in [`dsp/`](dsp) and compiled to WebAssembly. The same module runs in the DJ app and, later, on phones.
+- Move up a tier only with a profiler measurement: WebAssembly SIMD → WebGPU/WebGL in Electron, or Metal/Vulkan on mobile → platform codecs and ML runtimes. See [`dsp/AGENTS.md`](dsp/AGENTS.md#compute-tiering-project-rule). Every native or GPU kernel keeps a WebAssembly reference and a parity test.
+- Audio-thread code never allocates per block and never waits on the GPU, the network, or ML.
+
+### Local-first, cloud-capable (hybrid)
+
+- A party runs through the DJ app's **embedded LAN helper**, a **cloud helper**, or, later, direct Wi-Fi/Bluetooth between devices ([`PROTOCOL.md` §5](docs/PROTOCOL.md#5-connection-modes)).
+- Timing accuracy MUST NOT depend on internet round trips. Cloud relays carry control and buffered audio, not timing authority (the open decision is under [Known Gaps](#known-gaps)).
+- Features that need no peers keep working with no network.
+
+### Hearing safety: compensation never amplifies
+
+- Level compensation only attenuates. `gainDb` is always `≤ 0`, the farthest speaker plays at `0 dB`, and attenuation is clamped at `-24 dB`. Code MUST NOT push a device above the level its user set.
+
+### Privacy: sensors on-device, derived values only
+
+- The microphone and location are used **only** for calibration and sync. Raw audio from calibration microphones and precise coordinates stay on the capturing device and are never recorded, persisted, or uploaded. Only derived values (delay in ns, distance in m, a coarse zone) enter the session.
+- The DJ app's capture inputs carry the program music the DJ chose to broadcast. That audio is transmitted to the party, never stored by the helper.
+- Request each permission only when its feature starts, with a purpose string that states this. The helper stores nothing persistently. Peer ids are random per connection, and display names are optional and at most 40 characters.
+
+### Pure, host-testable cores
+
+- Timing, acoustics, and bridge routing live in [`ios/Packages/AppXCore`](ios/Packages/AppXCore) and [`android/core`](android/core).
+- DSP lives in [`dsp/`](dsp).
+- The helper's [`sessions.ts`](node/src/sessions.ts) and [`protocol.ts`](node/src/protocol.ts), and the DJ app's [`party.ts`](dj-app/src/main/party.ts), are free of I/O frameworks: no UIKit, Android SDK, or Electron.
+- All of these run their tests on the development machine.
+
+## Critical Implementation Contracts
+
+- **Clock offset sign:** `offset = referenceClock − localClock`. `hostToLocal(h) = h − offset`. Owned by `ClockSample`/`ClockEstimate` in [`ClockSync.swift`](ios/Packages/AppXCore/Sources/AppXCore/ClockSync.swift) and [`ClockSync.kt`](android/core/src/main/kotlin/com/appx/core/ClockSync.kt).
+- **Clock sample selection:** keep the latest 32 accepted samples, and use the minimum round trip (the earliest wins ties). Reject impossible samples. Offsets use truncating integer division, with differences computed before sums.
+- **Physics and alignment:** `c = 331.3·√(1+T/273.15)`. Delay is `(farthest − d)/c`. Gain is `20·log10(max(d,0.5)/max(farthest,0.5))`, clamped to `≥ −24 dB`. Owned by `AcousticModel` / `SpeakerAlignment`.
+- **Untrusted input never reaches a trap:** core `precondition`/`require` failures are programmer errors. The following validate first:
+  - Bridge calls: `BridgeRouter` (distance 0–1000 m, temperature −50 to 60 °C, 1–64 speakers).
+  - Helper frames: `parseClientMessage`, 64 KiB.
+  - DJ app IPC: `parsePartyMode` and `assertTrustedSender`.
+- **Content origins:** each WebView or window loads only its bundled origin: iOS `appx://app`, Android `https://appassets.androidplatform.net`, DJ app `app://dj`. Navigation elsewhere is cancelled, and bridge or IPC access is limited to that origin. Never add remote content without a security review.
+- **DJ app isolation:**
+  - `contextIsolation`, `sandbox`, and no `nodeIntegration`.
+  - CSP `'self'` + `'wasm-unsafe-eval'`, with COOP/COEP (`crossOriginIsolated`).
+  - Only audio `media` permission, and only for `app://dj`.
+  - Enforced in [`main.ts`](dj-app/src/main/main.ts) and [`app-files.ts`](dj-app/src/main/app-files.ts); checked by the smoke test.
+- **DSP memory:** kernels use static `memory.data` buffers and the `stub` runtime, so WebAssembly memory never grows and wrapper views stay valid. A calibrated FFT reads 0 dBFS for a bin-centred full-scale sine. Owned by [`dsp/assembly/fft.ts`](dsp/assembly/fft.ts).
+- **Clock bases:**
+  - iOS `CLOCK_UPTIME_RAW`.
+  - Android `System.nanoTime()`.
+  - Helper `process.hrtime` from process start (`helperNowNanos`).
+  - DJ app: **to be defined** together with the transmission work, and aligned with `AudioContext.getOutputTimestamp()`.
+- **Wire names:** roles are `"host"` and `"speaker"`. Never serialize the Kotlin enum `name`.
+- **Network exposure:** the standalone helper binds loopback by default (`APPX_HOST`). The DJ app's embedded helper binds `0.0.0.0` only while a LAN party is running. There is no authentication yet, so never expose a helper publicly without TLS and the planned access control.
+- **Placeholder identifiers:** bundle ID and applicationId `com.appx.app` are placeholders. Choose the final identifiers before the first store upload.
+
+## Architecture and Data/Control Flow
+
+Implemented paths:
+
+- **DJ app capture:** `getUserMedia` (processing off) → `AudioWorkletNode('appx-analyzer')` → `appx-dsp` WebAssembly (meters, FFT) → `AudioEngine.onAnalysis` → meters and spectrum.
+- **DJ app party:**
+  1. `party-panel` → preload `appxDj.party.start`.
+  2. IPC `party:start` → `parsePartyMode` → `PartyService`.
+  3. In LAN mode `PartyService` embeds the helper from `node/`; otherwise it uses the remote helper URL. It opens a host WebSocket and sends `session.create`.
+  4. `session.peers` updates flow back as status pushes.
+- **Phone bridge (iOS / Android):**
+  - `mobile-ui/www` → `bridge.js`.
+  - iOS: `WebAppView.Coordinator`. Android: `WebAppHost` + `JsonMaps`.
+  - Then `BridgeRouter` → `AcousticModel` / `SpeakerAlignment`.
+- **Helper:** `server.ts` → `createHelperServer` (HTTP `/health` + WebSocket `/ws`) → `attachSignaling` → `SessionRegistry` / `parseClientMessage`.
+
+Target party flow (**Planned** beyond the steps marked done):
+
+1. The DJ app creates the party (done).
+2. Phones discover the party (session code, QR code, or LAN discovery) and join through the helper.
+3. Clock probes produce a `ClockEstimate`.
+4. Automatic calibration: the DJ app emits probes, and each phone's microphone measures time of flight with GCC-PHAT from `dsp`. The result feeds `SpeakerAlignment`.
+5. The DJ app encodes the audio (Opus via WebCodecs) with reference-clock timestamps; the helper fans it out (done in the helper).
+6. Each phone decodes it and schedules playback with `PlaybackSchedule` on its native audio engine.
+
+Trust boundaries:
+
+- Renderer and WebView content is bundled but still treated as untrusted input by its native side.
+- Helper peers are untrusted on both sides.
+- The helper keeps state in memory only.
+
+## Linked Source Tree and File Reference
+
+Root-level files are described here. Each part has a per-file reference in its nested handbook.
+
+### [`AGENTS.md`](AGENTS.md)
+
+Project-wide agent handbook (this file). It owns identity, principles, shared contracts, and cross-part rules.
+
+### [`CLAUDE.md`](CLAUDE.md)
+
+Pointer that imports this handbook for Claude Code. The nested pointers are in [`dj-app/`](dj-app/CLAUDE.md), [`dsp/`](dsp/CLAUDE.md), [`node/`](node/CLAUDE.md), [`mobile-ui/`](mobile-ui/CLAUDE.md), [`ios/`](ios/CLAUDE.md), and [`android/`](android/CLAUDE.md). They contain no instructions.
+
+### [`package.json`](package.json)
+
+npm workspace root (`node`, `dsp`, `dj-app`, `mobile-ui`), Node ≥ 24. `npm test` and `npm run check` run the scripts of the same name in every workspace that defines them.
+
+### [`package-lock.json`](package-lock.json)
+
+The single lockfile for all JavaScript workspaces. Commit it with every dependency change.
+
+### [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
+
+Normative synchronization model:
+
+- §1 clocks; §2 clock sync; §3 acoustics (distances come from calibration); §4 scheduling.
+- §5 connection modes, with the DJ app as host and the embedded LAN helper.
+- §6 helper protocol v0.
+- §7 automatic calibration (**Planned**).
+
+### [`docs/BRIDGE.md`](docs/BRIDGE.md)
+
+Phone web UI ↔ native bridge v1: origins, envelopes, error codes, and methods. The current methods are **diagnostics only**.
+
+### [`dj-app/AGENTS.md`](dj-app/AGENTS.md)
+
+DJ desktop app handbook: process model, security baseline, audio engine and worklet, party service, build and smoke test. Scope: [`dj-app/`](dj-app).
+
+### [`dsp/AGENTS.md`](dsp/AGENTS.md)
+
+DSP kernel handbook: AssemblyScript rules, static memory, the compute-tiering rule, and planned kernels. Scope: [`dsp/`](dsp).
+
+### [`node/AGENTS.md`](node/AGENTS.md)
+
+Helper server handbook. Scope: [`node/`](node).
+
+### [`mobile-ui/AGENTS.md`](mobile-ui/AGENTS.md)
+
+Phone web UI handbook. Scope: [`mobile-ui/`](mobile-ui).
+
+### [`ios/AGENTS.md`](ios/AGENTS.md)
+
+iOS shell and `AppXCore` handbook. Scope: [`ios/`](ios).
+
+### [`android/AGENTS.md`](android/AGENTS.md)
+
+Android shell and `:core` handbook. Scope: [`android/`](android).
+
+### [`.claude/launch.json`](.claude/launch.json)
+
+Claude Code preview-pane server: `mobile-ui` serves `mobile-ui/www` on `127.0.0.1:8080`, where the page runs in browser-preview mode without a bridge.
+
+### [`README.md`](README.md)
+
+Public summary with pointers to each part.
+
+### [`.gitignore`](.gitignore)
+
+Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`, `build/`), macOS, Android Studio `.idea/` (except `.idea/codeStyles/`), `.env` files (except `.env.example`), and `.claude/settings.local.json`.
+
+### [`.gitattributes`](.gitattributes)
+
+`* text=auto` line-ending normalization.
+
+## Features and Recurring Development Pitfalls
+
+### DJ party control — Implemented
+
+- **Behavior:**
+  - Start/stop a party in one of two modes: an embedded LAN helper on a chosen port, or a remote helper URL.
+  - Show the state, session code, speaker join URLs, and the live speaker list.
+- **Owners:** [`party.ts`](dj-app/src/main/party.ts), [`party-panel.ts`](dj-app/src/renderer/ui/party-panel.ts).
+- **Tests:** [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts) and the smoke test.
+- **Gaps:** No QR code for joining, and no speaker health (RTT, clock quality) yet.
+
+### DJ multi-input capture and analysis — Implemented
+
+- **Behavior:** Capture any number of input devices (plus test tones) with per-channel peak/RMS meters and a 2048-point spectrum at 30 Hz.
+- **Owners:** [`engine.ts`](dj-app/src/renderer/audio/engine.ts), [`analyzer-worklet.ts`](dj-app/src/renderer/audio/analyzer-worklet.ts), [`inputs-panel.ts`](dj-app/src/renderer/ui/inputs-panel.ts), and `appx-dsp`.
+- **Tests:** the smoke test (a tone through the real worklet and WebAssembly).
+- **Gaps:** Per-device channel count may be capped by Chromium. Loopback capture of DJ software is not wired.
+
+### DSP kernels — Implemented (FFT, meter)
+
+- **Owners:** [`dsp/assembly/`](dsp/assembly), [`dsp/src/index.ts`](dsp/src/index.ts).
+- **Tests:** [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts).
+- **Gaps:** GCC-PHAT, inverse and real-input FFT, dynamics, and SIMD.
+
+### Phone role picker and diagnostic previews — Experimental/scaffold
+
+- **Owners:** [`mobile-ui/www/js/views/`](mobile-ui/www/js/views).
+- **Behavior:** Manual distance and temperature previews through the bridge. These are diagnostics only; the automatic-calibration principle applies.
+- **Open question:** whether phones keep a "Be the DJ" role now that the DJ app is the host.
+
+### Web↔native bridge — Implemented (v1)
+
+- **Owners:** `bridge.js`, `WebAppView.swift`, `BundleSchemeHandler.swift`, `WebAppHost.kt`, `JsonMaps.kt`, and both `BridgeRouter`s.
+- **Tests:** router and client suites. The host glue has not run on a device.
+
+### Helper sessions, relay, clock probes, and audio fan-out — Implemented
+
+- **Owners:** [`node/src/`](node/src). Used by the DJ app.
+- **Gaps:** no phone client, authentication, rate limiting, or TLS.
+
+### Clock sync, alignment, and scheduling math — Implemented in the Swift and Kotlin cores, not wired
+
+- **Gaps:** no TypeScript implementation in the DJ app, no drift model, and no output-latency measurement.
+
+### Pitfall: manual setup creeping back
+
+- **Symptom:** A new screen asks users for a distance, delay, or offset.
+- **Rule:** Placement comes from automatic calibration. Manual values are diagnostics or failure fallbacks, clearly labelled.
+- **Status:** Regression risk.
+
+### Pitfall: logic creeping into UI code
+
+- **Symptom:** A view computes delay, gain, speed of sound, or spectrum values itself.
+- **Rule:** Phone UIs format bridge results. DJ UI panels draw engine output. Math lives in the cores and in `dsp`.
+- **Status:** Regression risk.
+
+### Pitfall: audio-thread allocation or blocking
+
+- **Symptom:** Clicks and dropouts under load, especially with many inputs.
+- **Cause:** Allocating (arrays, objects, typed-array views) or awaiting inside `process()`.
+- **Safe pattern:** Preallocate, reuse result objects (`analyzeLevel(samples, into)`), and post at a bounded rate.
+- **Status:** Regression risk.
+
+### Pitfall: platform math divergence
+
+- **Symptom:** Devices disagree even though each suite passes.
+- **Safe pattern:** Change the contract doc, then every implementation, then every test, with shared vectors. For example, the sample `(0, 1100, 1150, 250)` gives offset 1000 and RTT 200.
+- **Status:** Regression risk.
+
+### Pitfall: wrong clock domain
+
+- **Symptom:** Drift after sleep, or constant offsets.
+- **Safe pattern:** Use only monotonic clocks, convert via `ClockEstimate`, and re-sync after the app returns from the background.
+- **Status:** Regression risk.
+
+## Interface Ownership Map
+
+- **DJ app:**
+  - Main entry: [`dj-app/src/main/main.ts`](dj-app/src/main/main.ts).
+  - IPC channels: [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts).
+  - `window.appxDj`: [`preload.ts`](dj-app/src/preload/preload.ts).
+  - AudioWorklet processor `appx-analyzer`: [`analyzer-worklet.ts`](dj-app/src/renderer/audio/analyzer-worklet.ts).
+- **DSP WebAssembly exports:** [`dsp/assembly/index.ts`](dsp/assembly/index.ts), wrapped by [`dsp/src/index.ts`](dsp/src/index.ts).
+- **Helper:** HTTP `GET /health` in [`node/src/app.ts`](node/src/app.ts); WebSocket messages in [`node/src/signaling.ts`](node/src/signaling.ts) and [`protocol.ts`](node/src/protocol.ts). Package exports `./app`, `./config`, and `./protocol`.
+- **iOS entry:** [`ios/AppX/AppXApp.swift`](ios/AppX/AppXApp.swift).
+- **Android launcher:** [`MainActivity.kt`](android/app/src/main/java/com/appx/app/MainActivity.kt).
+- **Phone screens (`#/`, `#/host`, `#/speaker`):** [`mobile-ui/www/js/main.js`](mobile-ui/www/js/main.js).
+- **Bridge methods:** the `BridgeRouter.handle` switch in [`BridgeRouter.swift`](ios/Packages/AppXCore/Sources/AppXCore/BridgeRouter.swift) and [`BridgeRouter.kt`](android/core/src/main/kotlin/com/appx/core/BridgeRouter.kt).
+
+## Build, Run, Test, Debug, and Release
+
+Prerequisites:
+
+- Node.js 24+.
+- macOS with Xcode 27+ (license accepted) for iOS.
+- Android Studio 2026.1+ with SDK Platform and Build-Tools 36 for Android.
+- The Electron binary: `node node_modules/electron/install.js` after `npm ci`, if `node_modules/electron/dist` is missing.
+
+```sh
+# JavaScript workspaces (from the repository root)
+npm ci
+npm run check                       # typecheck + tests: node, dsp, dj-app, mobile-ui
+npm run smoke -w appx-dj-app        # headless Electron end-to-end
+npm start -w appx-dj-app            # run the DJ app
+npm start -w appx-node-helper       # standalone helper on 127.0.0.1:8787
+
+# iOS
+swift test --package-path ios/Packages/AppXCore
+xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platform=iOS Simulator' build
+
+# Android (from android/)
+./gradlew :core:test :app:assembleDebug
+```
+
+Verification record (2026-09-25):
+
+- **JavaScript workspaces:** root `npm run check` passes (helper, dsp, dj-app, mobile-ui).
+- **DJ app smoke test (Electron 44.4.5, macOS arm64):** passes. Tone analysis matches −6.02 / −9.03 dBFS, the LAN party goes live, and `crossOriginIsolated` is true.
+- **iOS:** `swift test` passes. The app sources typecheck with `swiftc`. `xcodebuild` needs `sudo xcodebuild -runFirstLaunch`.
+- **Android:** the Gradle build and tests pass.
+- **Not yet run:** neither phone app on a simulator, emulator, or device. The DJ app on Windows or Linux.
+
+Network use: dependency installation (npm registry, Gradle and Maven repositories), and the Electron binary download from GitHub releases. There is no signing, packaging, or release pipeline yet.
+
+## Test Ownership Map
+
+| Contract | Tests |
+| --- | --- |
+| Clock sync, acoustics, alignment, scheduling, bridge routing | Swift [`AppXCoreTests/`](ios/Packages/AppXCore/Tests/AppXCoreTests) ⇄ Kotlin [`core/src/test/`](android/core/src/test/kotlin/com/appx/core) (mirrored names) |
+| Phone bridge client, formatting | [`mobile-ui/test/`](mobile-ui/test) |
+| Helper protocol, sessions, config, end to end | [`node/test/`](node/test) |
+| FFT calibration and parity, meter | [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts) |
+| DJ party service, app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
+| DJ app end to end (worklet + WebAssembly + party + isolation) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
+
+Known test gaps:
+
+- No UI tests.
+- No phone WebView-host tests.
+- No cross-language golden-vector file.
+- No CI.
+
+## Data, Security, Privacy, and Compatibility Boundaries
+
+- **Persistence:** none anywhere.
+- **Secrets:** none exist. Signing material and `.env` files MUST NOT be committed.
+- **Sensors:** see the privacy principle. Calibration microphone audio and precise location never leave the device. Only derived values do.
+- **Untrusted input:** bridge calls, IPC arguments, helper frames, and everything received from peers are validated before use.
+- **Compatibility:**
+  - Helper frames carry `"v": 0`, and a breaking change bumps it.
+  - The bridge reports its version through `app.info`.
+  - The phone web UI ships with its native shell.
+  - The DJ app and the phone apps may run different versions, so they MUST negotiate through the protocol version.
+- **Planned permissions** (add each only with its feature, together with its purpose string):
+  - Microphone on phones (calibration) and on the DJ app (capture; `NSMicrophoneUsageDescription` in packaged macOS builds).
+  - Location on phones (coarse placement).
+  - Local network.
+  - Android `INTERNET`.
+  - Background audio.
+  - Bluetooth.
+
+## Current Status and Known Gaps
+
+### Shipped
+
+- Nothing has been released to users.
+
+### Implemented and tested
+
+- Native timing and acoustics cores.
+- The bridge.
+- Helper protocol v0.
+- DSP FFT and meter kernels.
+- DJ app party control and multi-input analysis.
+
+### Experimental / Scaffold
+
+- Phone app shells with diagnostic previews.
+- The DJ app UI (no menu, no packaging).
+
+### Known Gaps
+
+- No audio transmission (encoding, timestamps), phone playback, phone helper client, or network clock sync.
+- No automatic calibration yet ([`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned)); it needs the GCC-PHAT kernel, a probe signal, and phone microphone capture.
+- **Open decisions:**
+  1. Clock authority in helper sessions. The helper clock was proposed; in LAN mode it is the DJ app's own process.
+  2. Whether phones keep a DJ role.
+  3. Which ML model(s), and for what purpose.
+  4. "Audio compression": the transport codec (Opus) vs. dynamics processing. Both are planned; confirm priorities.
+- The DJ app has no packaging, signing, or update pipeline, and has not been tested on Windows or Linux. Multichannel capture per device may be limited by Chromium.
+- `xcodebuild` needs `sudo xcodebuild -runFirstLaunch` on this machine. The phone apps have never run on a simulator, emulator, or device.
+- AGP is pinned at 9.0.0 (9.4.1 exists).
+- The helper has no authentication, rate limiting, TLS, or mDNS.
+- No app icons, placeholder bundle and application IDs, no CI, no license or roadmap.
+
+### Planned
+
+1. Transmission: DJ app Opus encoding (WebCodecs) with reference-clock timestamps → helper fan-out → native decode and scheduled playback on phones.
+2. Clock authority decision and implementation, including a TypeScript clock-sync implementation for the DJ app with shared vectors.
+3. Automatic calibration: the GCC-PHAT kernel in `dsp`, probe emission from the DJ app, microphone capture on phones, and location-assisted grouping.
+4. Phone helper client and party join (session code, QR code, LAN discovery).
+5. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
+6. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
+
+## Task Start and Handoff Checklist
+
+1. Read this file and the nested handbook for every directory you will touch, and check `git status`.
+2. Find the owning files and focused tests in the nested file reference and the [Test Ownership Map](#test-ownership-map).
+3. If the task touches timing, calibration, acoustics, the protocol, or the bridge, read the relevant document in [`docs/`](docs) and plan the change for every implementation.
+4. Check the principles (timing, automatic calibration, interop, one phone UI, compute tiering, hybrid networking, hearing safety, privacy, pure cores).
+5. Implement, then run the focused tests for every part you changed (for DJ app audio changes, also `npm run smoke -w appx-dj-app`), or report precisely why you could not.
+6. Update the handbooks in the same change:
+
+| Change | Handbook update |
+| --- | --- |
+| Add, move, rename, or delete a file | Its `###` entry in the owning handbook. |
+| Change shared math, protocol, calibration, or bridge | The contract doc, Critical Implementation Contracts, affected nested handbooks, Test Ownership Map. |
+| New screen, IPC channel, bridge method, helper message, kernel export, permission, or env var | Interface Ownership Map, Data/Security boundaries, the nested handbook. |
+| New dependency, SDK, toolchain, or command | Build section here and in the nested handbook; verify the command. |
+| Move a kernel to SIMD or GPU | Record the profiler measurement in `dsp/AGENTS.md`; add a parity test. |
+| Feature reaches users | Move it from Planned or Scaffold to Shipped only after verification. |
+| Discovered pitfall | Add or merge a pitfall entry. |
+| New nested `AGENTS.md` | Add a sibling `CLAUDE.md` pointer and link both here. |
+
+7. Validate local Markdown links and run `git diff --check` before handing off.

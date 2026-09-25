@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- All other UI text lives in the shared web UI (mobile-ui/www). -->
+    <string name="app_name">AppX</string>
+</resources>

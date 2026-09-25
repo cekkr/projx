@@ -1,0 +1,55 @@
+// Runtime configuration from environment variables. Every variable is optional; see node/AGENTS.md.
+
+export interface HelperConfig {
+  /** Interface to bind. Loopback by default; set APPX_HOST=0.0.0.0 to serve a LAN or a cloud container. */
+  host: string;
+  /** TCP port; 0 picks a free port (tests). */
+  port: number;
+  maxSessions: number;
+  maxPeersPerSession: number;
+  /** Largest accepted WebSocket frame, text or binary. */
+  maxMessageBytes: number;
+  /** Interval between WebSocket pings; peers that miss one interval are dropped. */
+  heartbeatIntervalMs: number;
+  /** Per-speaker send-buffer ceiling; audio frames are dropped for a speaker above it. */
+  maxBufferedBytes: number;
+}
+
+export const DEFAULT_CONFIG: Readonly<HelperConfig> = {
+  host: '127.0.0.1',
+  port: 8787,
+  maxSessions: 1_000,
+  maxPeersPerSession: 64,
+  maxMessageBytes: 64 * 1024,
+  heartbeatIntervalMs: 30_000,
+  maxBufferedBytes: 1024 * 1024,
+};
+
+export class ConfigError extends Error {
+  override name = 'ConfigError';
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv): HelperConfig {
+  return {
+    ...DEFAULT_CONFIG,
+    host: env.APPX_HOST?.trim() || DEFAULT_CONFIG.host,
+    port: integer(env, 'APPX_PORT', DEFAULT_CONFIG.port, 0, 65_535),
+    maxSessions: integer(env, 'APPX_MAX_SESSIONS', DEFAULT_CONFIG.maxSessions, 1, 100_000),
+    maxPeersPerSession: integer(env, 'APPX_MAX_PEERS_PER_SESSION', DEFAULT_CONFIG.maxPeersPerSession, 2, 1_000),
+  };
+}
+
+function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
+  const raw = env[name]?.trim();
+  if (!raw) {
+    return fallback;
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`${name} must be an integer, got "${raw}"`);
+  }
+  const value = Number(raw);
+  if (value < min || value > max) {
+    throw new ConfigError(`${name} must be between ${min} and ${max}, got ${value}`);
+  }
+  return value;
+}

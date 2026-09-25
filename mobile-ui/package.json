@@ -1,0 +1,14 @@
+{
+  "name": "appx-mobile-ui",
+  "private": true,
+  "description": "Shared HTML/CSS/JS user interface shown by the iOS and Android apps in a WebView.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "serve": "python3 -m http.server 8080 --bind 127.0.0.1 --directory www",
+    "check": "npm test"
+  }
+}

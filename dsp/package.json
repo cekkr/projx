@@ -1,0 +1,25 @@
+{
+  "name": "appx-dsp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AppX signal-processing kernels: AssemblyScript compiled to WebAssembly, with a zero-copy TypeScript wrapper.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./appx-dsp.wasm": "./build/appx-dsp.wasm"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "asc assembly/index.ts --target release",
+    "test": "npm run build && node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.6",
+    "assemblyscript": "^0.28.20",
+    "typescript": "^7.0.2"
+  }
+}

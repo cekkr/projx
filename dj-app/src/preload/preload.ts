@@ -1,0 +1,25 @@
+// Sandboxed preload: exposes the typed DjApi as window.appxDj. No Node APIs reach the renderer.
+
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import { IPC, type DjApi, type PartyStatus } from '../shared/ipc.ts';
+
+const api: DjApi = {
+  app: {
+    info: () => ipcRenderer.invoke(IPC.appInfo),
+  },
+  party: {
+    start: (mode) => ipcRenderer.invoke(IPC.partyStart, mode),
+    stop: () => ipcRenderer.invoke(IPC.partyStop),
+    status: () => ipcRenderer.invoke(IPC.partyStatus),
+    onStatus(listener) {
+      const handler = (_event: IpcRendererEvent, status: PartyStatus) => listener(status);
+      ipcRenderer.on(IPC.partyStatusChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.partyStatusChanged, handler);
+    },
+  },
+  smoke: {
+    report: (report) => ipcRenderer.send(IPC.smokeReport, report),
+  },
+};
+
+contextBridge.exposeInMainWorld('appxDj', api);

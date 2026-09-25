@@ -60,3 +60,37 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Xcode build output
+DerivedData/
+
+# macOS
+.DS_Store
+
+# Android / Gradle
+.gradle/
+.kotlin/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+*.apk
+*.aab
+# Android Studio: keep shared code style only
+.idea/*
+!.idea/codeStyles/
+
+# Node.js (node/, mobile-ui/)
+node_modules/
+npm-debug.log*
+.env
+.env.*
+!.env.example
+
+# Claude Code: per-user settings stay local; .claude/launch.json is shared
+.claude/settings.local.json
+
+# Build output of JS workspaces (dj-app bundle; dsp/build is covered by build/)
+dist/

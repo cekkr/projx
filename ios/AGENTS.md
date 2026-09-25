@@ -1,0 +1,180 @@
+# AppX iOS — Agent Reference
+
+Scope: everything under `ios/`. Read the root [`AGENTS.md`](../AGENTS.md) first. This file adds iOS-specific ownership, commands, and pitfalls, and does not repeat the project principles.
+
+The iOS app is a thin **Swift 6** shell for **iOS 17.0+** (iPhone and iPad):
+
+- A SwiftUI `App` hosts one `WKWebView`.
+- The web view shows the shared UI from [`mobile-ui/www`](../mobile-ui/www), bundled as `www/` and served at `appx://app/`.
+- It answers bridge calls ([`docs/BRIDGE.md`](../docs/BRIDGE.md)) through `BridgeRouter` in the local Swift package **`AppXCore`**, which also holds all timing and acoustics logic.
+
+## Layout and Ownership
+
+- [`AppX.xcodeproj`](AppX.xcodeproj): hand-authored project (object version 77). [`AppX/`](AppX) is a **file-system-synchronized group**, so every file under it is compiled or bundled automatically. `www` is a **folder reference** to `../mobile-ui/www`, copied into the app bundle as a directory.
+- [`AppX/`](AppX): the native shell. It owns the web view, the scheme handler, and, in the future, audio I/O, networking, and permissions. **No feature UI in SwiftUI.**
+- [`Packages/AppXCore/`](Packages/AppXCore): the platform-free core (Foundation only, never SwiftUI, UIKit, WebKit, AVFoundation, or Network). It mirrors [`android/core`](../android/core).
+
+## Local Rules
+
+- New shell source goes under `AppX/`, with no manual `PBXFileReference` for it. New logic goes in `AppXCore`, with a Swift Testing test and a Kotlin twin.
+- Web UI changes happen in [`mobile-ui/`](../mobile-ui), never in the app bundle. Xcode copies the folder at build time.
+- Core API used by the app must be `public`. Core value types are `Sendable` (Swift 6 strict concurrency). `BridgeResponse` holds `[String: Any]` and is deliberately not `Sendable`; use it on the main actor only.
+- Tests use **Swift Testing** (`@Test`, `#expect`, `#require`). `#expect` cannot wrap a call to a `mutating` method: call it first, then assert on the result (see `estimatorRejectsImpossibleSamples`).
+- Info.plist is generated (`GENERATE_INFOPLIST_FILE = YES`). Add keys as `INFOPLIST_KEY_*` build settings in both target configurations of [`project.pbxproj`](AppX.xcodeproj/project.pbxproj).
+- After hand-editing `project.pbxproj`, run `plutil -lint`, then build.
+
+## Linked File Reference
+
+### [`AppX.xcodeproj/project.pbxproj`](AppX.xcodeproj/project.pbxproj)
+
+Project definition: one application target, `AppX`.
+
+- **Key subparts:**
+  - `PBXFileSystemSynchronizedRootGroup` `AppX` (`…05`): synchronized sources.
+  - `PBXFileReference` `www` (`…13`, `lastKnownFileType = folder`, `path = "../mobile-ui/www"`, `sourceTree = SOURCE_ROOT`) and its Resources-phase `PBXBuildFile` (`…14`): copy the web UI into the bundle as `www/`.
+  - `XCLocalSwiftPackageReference` `Packages/AppXCore` (`…10`), `XCSwiftPackageProductDependency` `AppXCore` (`…11`), and the Frameworks-phase `PBXBuildFile` (`…12`): link the core.
+  - Build settings: `IPHONEOS_DEPLOYMENT_TARGET = 17.0`, `SWIFT_VERSION = 6.0`, `PRODUCT_BUNDLE_IDENTIFIER = com.appx.app` (placeholder), `MARKETING_VERSION = 0.1.0` (reported by `app.info`), `CODE_SIGN_STYLE = Automatic` with no team.
+- **Object IDs:** hand-assigned `AA000000000000000000000N`; the target is `…06`. New objects need unique 24-hex-digit IDs.
+- **Common mistakes:**
+  - Turning `www` into a synchronized group or a regular group. Resources would then be flattened, and `js/views/*.js` would lose their paths.
+  - Editing only one of the Debug and Release configurations.
+
+### [`AppX.xcodeproj/xcshareddata/xcschemes/AppX.xcscheme`](AppX.xcodeproj/xcshareddata/xcschemes/AppX.xcscheme)
+
+Shared scheme `AppX`. Build, run, and archive use the app target. The test action runs the package's `AppXCoreTests` (`container:Packages/AppXCore`).
+
+### [`AppX.xcodeproj/project.xcworkspace/contents.xcworkspacedata`](AppX.xcodeproj/project.xcworkspace/contents.xcworkspacedata)
+
+Standard embedded workspace. Do not edit it.
+
+### [`AppX/AppXApp.swift`](AppX/AppXApp.swift)
+
+`@main` `AppXApp`: one `WindowGroup` containing `WebAppView`. App-wide native services, such as a future session or audio service, get created here and passed to the coordinator.
+
+### [`AppX/WebAppView.swift`](AppX/WebAppView.swift)
+
+`UIViewRepresentable` that builds and configures the `WKWebView`.
+
+- **Key symbols:**
+  - `makeUIView`:
+    - Locates `www` in the bundle; it calls `fatalError` if the folder reference is missing.
+    - Installs `BundleSchemeHandler` for `appx`.
+    - Registers `Coordinator` as the reply-capable script handler `appx` in `.page`.
+    - Enables Web Inspector in Debug (`isInspectable`).
+    - Loads `BundleSchemeHandler.startURL`.
+  - `Coordinator`, which implements `WKScriptMessageHandlerWithReply` and `WKNavigationDelegate`:
+    - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `appx://app` security origin, then returns `router.handle(message.body).envelope`.
+    - `webView(_:decidePolicyFor:)` allows only the `appx` scheme.
+    - `router` is a `BridgeRouter(platform: "ios", appVersion: CFBundleShortVersionString)`.
+- **Common mistakes:**
+  - Returning a non-nil error string for bridge failures. Failures are envelopes with `ok: false`; the error string is reserved for origin rejection.
+  - Loading `file://` URLs. ES modules fail there, so use the scheme handler.
+
+### [`AppX/BundleSchemeHandler.swift`](AppX/BundleSchemeHandler.swift)
+
+`WKURLSchemeHandler` serving files under the bundled `www/` for host `app`.
+
+- **Key symbols:**
+  - `scheme`, `host`, and `startURL`.
+  - `webView(_:start:)`: maps `/` to `index.html`, standardizes the path, **rejects paths that escape the root**, and responds 200 with `mimeType(forExtension:)` and `Cache-Control: no-cache`.
+  - `mimeType(forExtension:)`: static table (html, css, js/mjs, json, svg, png, jpg, woff2).
+- **Common mistakes:**
+  - Removing the prefix check, which would allow path traversal into the app bundle.
+  - Serving `.js` with a non-JavaScript MIME type, which blocks module loading.
+
+### [`AppX/Assets.xcassets`](AppX/Assets.xcassets)
+
+`AppIcon` (a single 1024 pt slot with no image yet) and `AccentColor`.
+
+### [`Packages/AppXCore/Package.swift`](Packages/AppXCore/Package.swift)
+
+SwiftPM tools 6.0. Platforms are iOS 17 and macOS 14; macOS is there for `swift test`. It declares product/target `AppXCore` and test target `AppXCoreTests`. There are no external dependencies. Adding one requires user approval.
+
+### [`Packages/AppXCore/Sources/AppXCore/BridgeRouter.swift`](Packages/AppXCore/Sources/AppXCore/BridgeRouter.swift)
+
+Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
+
+- **Key symbols:**
+  - `BridgeResponse` (`.success` / `.failure(code:message:)`, with `envelope`).
+  - `BridgeRouter.handle(_:)`: validates the envelope (`bad_request`), dispatches `app.info` / `acoustics.preview` / `alignment.compute`, and maps `InvalidParams` to `invalid_params`.
+  - Limits: `maxDistanceMeters`, `min/maxTemperatureCelsius`, `maxSpeakers`, and `bridgeVersion`.
+  - `number(_:)`: accepts `NSNumber` but **rejects `CFBoolean`**, because WebKit delivers JS booleans as `NSNumber`.
+- **Tests:** [`BridgeRouterTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/BridgeRouterTests.swift).
+- **Common mistakes:** Using `as? Double` for parameters. It accepts booleans and misses native `Int`.
+
+### [`Packages/AppXCore/Sources/AppXCore/MonotonicClock.swift`](Packages/AppXCore/Sources/AppXCore/MonotonicClock.swift)
+
+- `MonotonicClock` protocol.
+- `HostTimeClock` uses `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, the same base as `AVAudioTime.hostTime`, and pauses during sleep. Do not switch to `mach_continuous_time` or `Date`.
+
+### [`Packages/AppXCore/Sources/AppXCore/DeviceRole.swift`](Packages/AppXCore/Sources/AppXCore/DeviceRole.swift)
+
+`DeviceRole` (`host`, `speaker`). `rawValue` is the wire name.
+
+### [`Packages/AppXCore/Sources/AppXCore/ClockSync.swift`](Packages/AppXCore/Sources/AppXCore/ClockSync.swift)
+
+`ClockSample` (t0–t3, `offsetNanos`, `roundTripNanos`), `ClockEstimate` (`hostToLocal`/`localToHost`), and `ClockSyncEstimator` (value type, window of 32, minimum-RTT selection; `add` returns `false` on rejection).
+
+- **Tests:** [`ClockSyncTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/ClockSyncTests.swift).
+
+### [`Packages/AppXCore/Sources/AppXCore/AcousticModel.swift`](Packages/AppXCore/Sources/AppXCore/AcousticModel.swift)
+
+`speedOfSound(temperatureCelsius:)` and `propagationDelaySeconds(distanceMeters:temperatureCelsius:)`. `precondition` on invalid input, so validate first.
+
+- **Tests:** [`AcousticModelTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/AcousticModelTests.swift).
+
+### [`Packages/AppXCore/Sources/AppXCore/SpeakerAlignment.swift`](Packages/AppXCore/Sources/AppXCore/SpeakerAlignment.swift)
+
+`SpeakerPlacement`, `SpeakerCompensation` (`delayNanos`, `gainDb`, `linearGain`), and `SpeakerAlignment.compensate`, with `minimumDistanceMeters = 0.5` (applied to gain only) and `minimumGainDb = −24`.
+
+- **Tests:** [`SpeakerAlignmentTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/SpeakerAlignmentTests.swift).
+
+### [`Packages/AppXCore/Sources/AppXCore/PlaybackSchedule.swift`](Packages/AppXCore/Sources/AppXCore/PlaybackSchedule.swift)
+
+`localSubmitTimeNanos(hostStartNanos:clock:compensationDelayNanos:outputLatencyNanos:)`.
+
+- **Tests:** [`PlaybackScheduleTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/PlaybackScheduleTests.swift).
+
+## Commands
+
+Run from the repository root.
+
+```sh
+# Core tests on macOS (verified 2026-09-25: 5 suites pass)
+swift test --package-path ios/Packages/AppXCore
+
+# Validate a hand-edited project file
+plutil -lint ios/AppX.xcodeproj/project.pbxproj
+
+# Build the app (fails on this machine until: sudo xcodebuild -runFirstLaunch)
+xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platform=iOS Simulator' build
+```
+
+Typecheck fallback when `xcodebuild` is unavailable (verified 2026-09-25). It checks that the app sources compile but does not build or bundle the app. Build the core module first, then typecheck the app sources against it:
+
+```sh
+xcrun swiftc -emit-module -module-name AppXCore -parse-as-library -swift-version 6 -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator ios/Packages/AppXCore/Sources/AppXCore/*.swift -emit-module-path /tmp/appx-mods/AppXCore.swiftmodule
+```
+
+```sh
+xcrun swiftc -typecheck -parse-as-library -swift-version 6 -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator -I /tmp/appx-mods -D DEBUG ios/AppX/*.swift
+```
+
+Debugging the web UI: in a Debug build, open Safari → Develop → *simulator/device* → AppX.
+
+## iOS-Specific Pitfalls
+
+### Synchronized group vs. folder reference
+
+- **Rule:** Swift files belong in `AppX/`, which is synchronized. Web assets stay in `mobile-ui/www`, which is a folder reference. Never copy web files into `AppX/`: they would be flattened and duplicated.
+- **Status:** Regression risk.
+
+### Audio session and background (Planned work)
+
+- **Rule:** When audio output lands, use `AVAudioSession` category `.playback` and `INFOPLIST_KEY_UIBackgroundModes = audio`. A backgrounded WKWebView is suspended, so playback MUST be native and must not depend on JavaScript running.
+- **Status:** Planned.
+
+### Local network permission (Planned work)
+
+- **Rule:** LAN helper or direct mode requires `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_appx._udp`).
+- **Status:** Planned.

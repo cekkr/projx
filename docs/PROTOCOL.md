@@ -1,0 +1,123 @@
+# AppX Synchronization Model and Wire Protocol
+
+**Status:** Draft v0.
+
+- §2–§4: the timing math is implemented and unit-tested in both native cores.
+- §6: the helper protocol is implemented in [`node/`](../node). The DJ app uses it as host (session create and peer list); the phone apps do not speak it yet.
+- §5: the direct device-to-device transport is **Planned**.
+- §7: automatic calibration (microphone and location) is **Planned**.
+
+This document is the cross-platform contract between the iOS app ([`ios/`](../ios)), the Android app ([`android/`](../android)), the DJ desktop app ([`dj-app/`](../dj-app)), and the Node.js helper ([`node/`](../node)). A DJ device and speaker devices from different platforms must interoperate, so every implementation MUST produce the same results for the same inputs. Change this document first, then every implementation and its tests, in the same change. The separate web-UI↔native contract is [`BRIDGE.md`](BRIDGE.md).
+
+## 1. Vocabulary and time base
+
+- **Host / DJ:** the device that owns the session and the audio source. "DJ" is the user-facing name; code uses `host`.
+- **Speaker:** a peer device that joins a session and plays the audio through its own output (built-in speaker, Bluetooth/wired speaker, etc.).
+- **Helper:** the optional Node.js server in [`node/`](../node). It runs either on the venue network or in the cloud (§5).
+- **Listening reference point:** the location where wavefronts from all speakers must arrive aligned and at equal level (normally the dance floor centre).
+- **Local clock:** each device's monotonic clock, in signed 64-bit **nanoseconds**. Wall-clock time (`Date`, `System.currentTimeMillis`) MUST NOT be used for scheduling.
+  - iOS: `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, the same base as `mach_absolute_time` / `AVAudioTime.hostTime`.
+  - Android: `System.nanoTime()` (`CLOCK_MONOTONIC`), the same base as `AudioTimestamp.nanoTime`.
+  - Helper: `process.hrtime.bigint()` measured from process start (`helperNowNanos`).
+- **Reference clock:** the clock that scheduled instants are expressed in. Direct sessions use the host's local clock. Which clock helper-mediated sessions use is an open decision (§5).
+
+## 2. Clock synchronization
+
+A speaker estimates `offset = referenceClock − localClock` with NTP-style (Network Time Protocol) four-timestamp exchanges:
+
+| Symbol | Meaning | Clock |
+| --- | --- | --- |
+| `t0` / `clientSend` | speaker sends request | local |
+| `t1` / `hostReceive` | reference receives request | reference |
+| `t2` / `hostSend` | reference sends reply | reference |
+| `t3` / `clientReceive` | speaker receives reply | local |
+
+- `offset = ((t1 − t0) + (t2 − t3)) / 2`
+- `roundTrip = (t3 − t0) − (t2 − t1)`
+- Integer division truncates toward zero (Swift `/` and Kotlin `/` on `Int64`/`Long` both do this).
+- A sample is rejected when `t3 < t0`, `t2 < t1`, or `roundTrip < 0`.
+- The estimator keeps the most recent `windowSize` (default 32) accepted samples and uses the one with the **smallest round trip**; the first such sample wins ties. Its uncertainty bound is `roundTrip / 2`.
+- Conversions: `local = reference − offset`, `reference = local + offset`.
+
+## 3. Acoustic compensation
+
+- Speed of sound in dry air: `c(T) = 331.3 · sqrt(1 + T / 273.15)` m/s, `T` in °C, `T > −273.15`. The default temperature is 20 °C (≈ 343.2 m/s).
+- Propagation delay: `distance / c(T)` seconds. Distances are metres from a speaker to the listening reference point, finite and `≥ 0`.
+- **Delay alignment:** for speakers at distances `dᵢ` with farthest distance `D`, speaker `i` adds `(D − dᵢ) / c(T)` of delay so all wavefronts reach the reference point together. The farthest speaker adds 0. Delay is rounded to the nearest nanosecond.
+- **Level alignment (free-field inverse-square law):** speaker `i` applies `gainDb = 20 · log10(max(dᵢ, 0.5) / max(D, 0.5))`, clamped to `≥ −24 dB`. Gains are never positive; the farthest speaker plays at 0 dB. Linear gain is `10^(gainDb / 20)`.
+- Device loudness differences and room reflections are **not** modelled yet.
+- **Where distances come from:** users MUST NOT be asked to type distances or delays. Distances, and ideally the full per-speaker delay, come from automatic calibration (§7). The manual inputs in today's UI previews are diagnostics only.
+
+## 4. Playback scheduling
+
+Given a start instant `S` on the reference clock, a speaker submits its first audio frame at local time:
+
+`submitLocal = (S − offset) + compensationDelay − outputLatency`
+
+where `outputLatency` is the local device's measured output latency (the time from submitting a frame to sound leaving the speaker).
+
+## 5. Connection modes
+
+AppX uses a hybrid model. The DJ runs the **DJ desktop app** ([`dj-app/`](../dj-app)), which is the session host: it captures and transmits the music and creates the party. The phones join as speakers. The same session concepts (host, speakers, clock probes, relayed control, audio frames) run over three transports:
+
+| Mode | Status | Transport | Typical use |
+| --- | --- | --- | --- |
+| **Helper, cloud** | Helper implemented (§6); DJ app host connection implemented; phone client **Planned** | WebSocket over TLS to a public helper | Practical default: works across networks and with no venue setup. |
+| **Helper, LAN** | Implemented in the DJ app, which embeds the helper (bound to `0.0.0.0`); phone client **Planned** | WebSocket to the DJ computer on the venue Wi-Fi | Lowest latency. The helper runs in the DJ's own process. |
+| **Direct** | **Planned** | DNS-SD/Bonjour `_appx._udp` discovery on the local network, UDP for probes and audio; later a Bluetooth peer network | Sessions with no helper at all. |
+
+Rules for every mode:
+
+- Enum values on the wire are lower-case strings: `"host"`, `"speaker"`.
+- Every message carries a protocol version (`"v"`), so mixed app versions can refuse incompatible peers.
+- **Open decision: clock authority in helper-mediated sessions.** Speakers can probe either the host (through the relay) or the helper directly (§6 `clock.probe`). Relayed probes cross two network paths, and their asymmetry inflates error, which cloud round trips can push into audible echo (above about 10 ms). Probing the helper directly makes the helper the reference clock for both host and speakers. In LAN mode the helper runs inside the DJ app, so "helper clock" and "host clock" are the same process. Decide, implement, and document this before playback is wired to a helper.
+
+## 6. Helper protocol v0 — implemented in `node/`
+
+- **Endpoint:** WebSocket at `ws(s)://<helper>/ws`, plus `GET /health` (JSON status) on the same HTTP server.
+- **Framing:** text frames are JSON control messages carrying `"v": 0`. Binary frames are audio payloads, opaque to the helper.
+- **Limits:** the maximum frame size is 64 KiB. Display names are optional, at most 40 characters, and trimmed.
+- **Session codes:** 6 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, with no `0`/`O`/`1`/`I`. Input is case-insensitive.
+
+Client → helper:
+
+| `type` | Fields | Effect |
+| --- | --- | --- |
+| `session.create` | `name?` | Creates a session with the sender as host. Replies `session.created`. |
+| `session.join` | `sessionCode`, `name?` | Joins as a speaker. Replies `session.joined`. |
+| `session.leave` | none | Leaves. Replies `session.left`. If the host leaves, the session closes. |
+| `clock.probe` | `t0` (integer ns, sender's clock) | Replies `clock.reply` with `t1`/`t2` on the helper clock. |
+| `relay` | `to`, `payload` (object) | Forwards `{ type: "relay", from, payload }`. A speaker may address only `"host"` or the host's peer id. The host may address a speaker's peer id or `"all"`. |
+| *(binary frame)* | audio bytes | Host only. Forwarded unchanged to every speaker. A speaker whose send buffer exceeds 1 MiB misses that frame (counted in `/health`). |
+
+Helper → client:
+
+- `welcome` `{ peerId, protocolVersion }`: first message on every connection.
+- `session.created` `{ sessionCode, peerId }`
+- `session.joined` `{ sessionCode, peerId, hostPeerId }`
+- `session.peers` `{ sessionCode, peers: [{ peerId, role, name }] }`: sent to every member after each membership change. The host is listed first.
+- `session.left` `{ sessionCode }`
+- `session.closed` `{ sessionCode, reason: "host_left" }`
+- `clock.reply` `{ t0, t1, t2 }`
+- `relay` `{ from, payload }`
+- `error` `{ code, message }`. Codes: `bad_message`, `unsupported_version`, `already_in_session`, `not_in_session`, `session_not_found`, `session_full`, `server_full`, `forbidden`, `unknown_peer`.
+
+The helper keeps no persistent state. Sessions live in memory and disappear when the host disconnects or the helper restarts. Authentication, rate limiting, and TLS termination are not implemented (see [`node/AGENTS.md`](../node/AGENTS.md)).
+
+## 7. Automatic calibration — Planned
+
+Status: **Planned** (design intent). Nothing below is implemented except the FFT kernel in [`dsp/`](../dsp) that it will build on.
+
+Speaker placement and the per-speaker delay and gain MUST be detected automatically. Manual entry is a fallback for failures and a debugging aid, never the normal flow.
+
+- **Acoustic time of flight (precise, primary):**
+  1. During calibration, the DJ app plays a known broadband probe signal through the main PA (for example an exponential sine sweep or a maximum-length sequence) at a scheduled reference-clock instant.
+  2. Each speaker phone records it with its microphone.
+  3. The phone finds the arrival time by cross-correlation (GCC-PHAT, computed with the `dsp` FFT).
+  4. `arrival − emission` gives the acoustic delay from the PA to that phone. Converted with `c(T)` (§3), it gives the distance.
+  5. The same method with each phone emitting a short probe measures that device's actual output latency (§4). Bluetooth latency varies too much to trust nominal values.
+  - Accuracy target: < 1 ms (≈ 34 cm).
+- **Location (coarse, secondary):** OS location and proximity signals (GPS, Wi-Fi/BLE ranging, UWB where available) group devices, detect when a phone has moved enough to need recalibration, and seed the acoustic search window. GPS alone (≈ 5 m, i.e. ≈ 15 ms) is too coarse to set delays.
+- **Temperature:** from the DJ app's configuration or a weather lookup by location, default 20 °C. It enters only through `c(T)`.
+- **Continuous refinement (later):** re-estimate from the program material itself (cross-correlating the known transmitted audio against the microphone signal) so drift and movement are corrected without new probe sounds.
+- **Privacy:** microphone audio and precise location are processed on the device that captured them. Only derived values leave the device: delay (ns), distance (m), and a coarse zone identifier. Nothing is recorded or persisted. See the root handbook's privacy principle.

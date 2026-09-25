@@ -1,0 +1,157 @@
+// Electron main process: window, app:// protocol, permissions, IPC and the smoke-test harness.
+
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { app, BrowserWindow, ipcMain, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { IPC, type AppInfo, type SmokeReport } from '../shared/ipc.ts';
+import { APP_ORIGIN, APP_SCHEME, mimeType, resolveAppFile, SECURITY_HEADERS, START_URL } from './app-files.ts';
+import { parsePartyMode, PartyService } from './party.ts';
+
+const smokeTest = process.argv.includes('--smoke-test');
+const rendererRoot = join(__dirname, 'renderer');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+]);
+if (smokeTest) {
+  // The smoke test starts audio without a user gesture.
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+}
+
+const party = new PartyService({
+  hostName: 'DJ',
+  // Smoke tests must not open a port on the network.
+  lanBindAddress: smokeTest ? '127.0.0.1' : '0.0.0.0',
+});
+
+function serveAppProtocol(): void {
+  protocol.handle(APP_SCHEME, async (request) => {
+    const file = resolveAppFile(rendererRoot, request.url);
+    if (!file) {
+      return new Response('Not found', { status: 404 });
+    }
+    try {
+      const body = await readFile(file);
+      return new Response(body, { headers: { 'content-type': mimeType(file), ...SECURITY_HEADERS } });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
+  });
+}
+
+function restrictPermissions(): void {
+  const ses = session.defaultSession;
+  // Only the bundled UI may use the microphone/line inputs; video and everything else is denied.
+  ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    const trusted = details.requestingUrl.startsWith(`${APP_ORIGIN}/`);
+    const audioOnly = 'mediaTypes' in details && (details.mediaTypes ?? []).every((type) => type === 'audio');
+    callback(trusted && permission === 'media' && audioOnly);
+  });
+  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => {
+    return permission === 'media' && requestingOrigin === APP_ORIGIN;
+  });
+}
+
+function assertTrustedSender(event: IpcMainInvokeEvent | Electron.IpcMainEvent): void {
+  const url = event.senderFrame?.url ?? '';
+  if (!url.startsWith(`${APP_ORIGIN}/`)) {
+    throw new Error(`IPC from untrusted frame ${url}`);
+  }
+}
+
+function registerIpc(): void {
+  ipcMain.handle(IPC.appInfo, (event): AppInfo => {
+    assertTrustedSender(event);
+    return {
+      version: app.getVersion(),
+      platform: process.platform,
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      smokeTest,
+    };
+  });
+  ipcMain.handle(IPC.partyStart, (event, mode: unknown) => {
+    assertTrustedSender(event);
+    return party.start(parsePartyMode(mode));
+  });
+  ipcMain.handle(IPC.partyStop, (event) => {
+    assertTrustedSender(event);
+    return party.stop();
+  });
+  ipcMain.handle(IPC.partyStatus, (event) => {
+    assertTrustedSender(event);
+    return party.status;
+  });
+  party.onStatus((status) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      window.webContents.send(IPC.partyStatusChanged, status);
+    }
+  });
+}
+
+function registerSmokeHarness(window: BrowserWindow): void {
+  const timeout = setTimeout(() => {
+    console.error('smoke test: no report within 30 s');
+    app.exit(2);
+  }, 30_000);
+  window.webContents.on('console-message', (event) => {
+    console.log(`[renderer:${event.level}] ${event.message}`);
+  });
+  window.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`smoke test: renderer gone (${details.reason})`);
+    app.exit(3);
+  });
+  ipcMain.on(IPC.smokeReport, (event, report: SmokeReport) => {
+    assertTrustedSender(event);
+    clearTimeout(timeout);
+    for (const line of report.details) {
+      console.log(`smoke: ${line}`);
+    }
+    console.log(report.ok ? 'smoke test passed' : 'smoke test FAILED');
+    void party.stop().finally(() => app.exit(report.ok ? 0 : 1));
+  });
+}
+
+function createWindow(): void {
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    backgroundColor: '#0f0e14',
+    title: 'AppX DJ',
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  if (smokeTest) {
+    registerSmokeHarness(window);
+  } else {
+    window.once('ready-to-show', () => window.show());
+  }
+  void window.loadURL(START_URL);
+}
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(`${APP_ORIGIN}/`)) {
+      event.preventDefault();
+    }
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
+
+app.on('window-all-closed', () => {
+  void party.stop().finally(() => app.quit());
+});
+
+void app.whenReady().then(() => {
+  serveAppProtocol();
+  restrictPermissions();
+  registerIpc();
+  createWindow();
+});
