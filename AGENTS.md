@@ -227,7 +227,7 @@ Normative synchronization model:
 
 ### [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)
 
-Exploratory, unimplemented model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. It does not replace `docs/PROTOCOL.md` or define implemented wire messages. The illustrative 3 ms inter-band limit requires validation.
+Exploratory, unimplemented model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. It does not replace `docs/PROTOCOL.md` or define implemented wire messages. The illustrative 3 ms inter-band limit requires validation. §§46–49 give the step-by-step geometry/measurement/graph derivation, adaptive zone timing, continuous rate-based reacquisition, device/server budgets, and numerical examples; these are proposed designs, not implemented scheduling behavior.
 
 ### [`docs/BRIDGE.md`](docs/BRIDGE.md)
 
@@ -520,7 +520,7 @@ Known test gaps:
 5. Phone DJ mode (hosting from a phone), reached from Settings.
 6. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
 7. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
-8. Explore frequency-dependent 3D coverage and coupled band delays in [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md); validate hardware/filter limits before adopting any part as a shared contract.
+8. Explore frequency-dependent 3D coverage and coupled band delays in [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md); validate hardware/filter limits, sparse zone solvers, continuous delay transitions, and server-assisted planning before adopting any part as a shared contract.
 
 ## Task Start and Handoff Checklist
 

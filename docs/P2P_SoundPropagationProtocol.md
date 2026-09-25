@@ -1,5 +1,14 @@
 # Modello matematico e algoritmico per un Sound System P2P distribuito
 
+Per una lettura guidata, partire dalle sezioni finali: ricostruiscono il ragionamento e rimandano alle formule di dettaglio.
+
+| Percorso | Contenuto |
+| --- | --- |
+| [§46 — Dallo spazio alle equazioni](#guida-spazio-temporale) | Quote, microfoni, compensazione, sistema fra vicini e adattamento delle zone. |
+| [§47 — Raccordo senza salti](#raccordo-senza-salti) | Accelerazione/decelerazione, drift, traiettorie e buffer. |
+| [§48 — Dispositivi e server](#calcolo-distribuito) | Budget di calcolo, piani versionati e gestione dei ritardi di rete. |
+| [§49 — Esempi e verifiche](#esempi-e-verifiche) | Calcoli numerici e casi da validare nel simulatore. |
+
 ## 1. Obiettivo
 
 **Stato: proposta di modello, non implementata.** Questo documento esplora un'estensione spaziale e multibanda. Il contratto attuale rimane [PROTOCOL.md](PROTOCOL.md); formule, strutture e pseudo-codice qui sotto non introducono nuovi messaggi wire o capacità già disponibili nelle app.
@@ -204,7 +213,7 @@ T^{\mathrm{desired}}(\mathbf{x})
 T_0+\Psi(\mathbf{x}).
 $$
 
-Il sound system distribuito cerca di approssimare questo campo.
+Il sound system distribuito cerca di approssimare questo campo. La scelta di una sorgente virtuale è un esempio; §46.5 definisce come adattare il campo fra zone usando le misure e i vincoli delle casse.
 
 Per lo speaker $i$:
 
@@ -470,7 +479,7 @@ Z_{ij}
 \right\}.
 $$
 
-Nelle zone $Z_{ij}$ è possibile effettuare un hand-off graduale della responsabilità acustica da uno speaker all'altro.
+Nelle zone $Z_{ij}$ si può progettare un hand-off graduale della responsabilità acustica da uno speaker all'altro, verificando anche fase e bande. §46.6 distingue lo spostamento del confine dalla larghezza fisicamente ottenibile della zona coerente.
 
 ---
 
@@ -1350,7 +1359,7 @@ $$
 
 con sufficiente precisione.
 
-Uno scambio a quattro timestamp può fornire una stima dell'offset.
+Uno scambio a quattro timestamp può fornire una stima dell'offset. Qui A è lo speaker sul clock locale, B il riferimento, quindi $\theta=\text{referenceClock}-\text{localClock}$ come in PROTOCOL.md §2.
 
 Se:
 
@@ -1397,7 +1406,7 @@ $$
 (t_4-t_1)-(t_3-t_2).
 $$
 
-Il clock deve inoltre stimare il drift:
+Il sistema deve inoltre stimare il drift del clock audio. Sia $C_i$ qui il tempo ricavato dal contatore dei frame del DAC diviso per il sample rate nominale, e $\Delta t$ l'intervallo sul riferimento; il drift del clock monotono va stimato separatamente:
 
 $$
 \rho_i
@@ -1405,15 +1414,15 @@ $$
 \frac{\Delta C_i}{\Delta t}-1.
 $$
 
-Lo speaker può correggere lentamente il sample rate mediante resampling asincrono:
+Per sample rate nominali uguali, il rapporto di consumo dei campioni sorgente per campione hardware è:
 
 $$
-r_i
+R_i
 \simeq
 \frac{1}{1+\rho_i}.
 $$
 
-Questo evita che due DAC nominalmente entrambi a 48 kHz si separino progressivamente nel tempo.
+Questa disciplina evita che due DAC nominalmente entrambi a 48 kHz si separino progressivamente nel tempo. La formula riguarda il drift; il cambiamento del delay acustico richiede la traiettoria di §47, che compone i due fattori senza salti del cursore.
 
 ---
 
@@ -1434,12 +1443,15 @@ struct SpeakerState {
     bandGainDb[6]                    // V_c,i,b; canonical level controls
     activeBand[6]
 
-    emissionOffsetNs                // V_d,i; common to all bands
+    emissionOffsetNs                // target V_d,i; common to all bands
+    realizedDelayNs                 // actual common delay at last hardware time
+    contentCursor                   // integer source frame + fractional phase
+    activeTransitionPlan            // version, epoch, trajectory, validity
     bandDelayCorrectionNs[6]         // epsilon_i,b; zero by default
     maxBandDelaySpreadNs             // calibrated limit, at most 3 ms in trial
 
-    clockOffset
-    clockDrift
+    clockOffsetNs
+    audioClockDrift
 
     neighbours[MAX_K]
 
@@ -1564,6 +1576,8 @@ freshness(link) =
 
 ## 32. Solver temporale
 
+Questo è il caso locale con campo e pesi fissati di §24. §46.4–§46.5 estende il calcolo a un sistema accoppiato fra vicini e zone; §47 trasforma il target in una traiettoria eseguibile.
+
 ```pseudo
 function updateEmissionDelay(speaker):
 
@@ -1594,8 +1608,8 @@ function updateEmissionDelay(speaker):
     targetOffsetNs =
         projectToFeasibleSchedule(roundNs(numerator / denominator))
 
-    stageSmoothCommonDelay(targetOffsetNs)
     validateEffectiveBandDelaySpread()
+    proposeTargetForContinuousTransitionPlanner(targetOffsetNs)
 
 ```
 
@@ -1707,9 +1721,9 @@ AUDIO CALLBACK
 
         read future audio from buffer
 
-        discipline local sample clock
+        evaluate one continuous content-to-hardware timeline
 
-        apply common fractional delay
+        resample with combined clock-drift and acoustic-transition ratio
 
         apply prevalidated six-band filters, gains
         and bounded optional band delay corrections
@@ -1865,7 +1879,7 @@ $$
 
 rispetto al numero di speaker.
 
-È questa la proprietà che permette al sistema di scalare.
+Questo è il costo del singolo aggiornamento locale, con numero di osservazioni per vicino limitato. La convergenza può richiedere più iterazioni; griglia, FFT e pianificazione delle transizioni hanno costi ulteriori, esplicitati in §48.1.
 
 ---
 
@@ -1913,7 +1927,7 @@ onLocalControlTick():
     broadcastResidualToNeighbours()
 ```
 
-Il sistema non necessita quindi di una barriera globale.
+Il solver non necessita quindi di una barriera globale per ogni iterazione. Questo non elimina la necessità di piani versionati e coordinamento nelle transizioni acustiche: §48.2 tratta anche vicini rimasti alla vecchia configurazione.
 
 ---
 
@@ -1929,6 +1943,8 @@ struct AcousticStatePacket {
     speakerId
 
     timestampMonotonicNs
+    referenceEpoch
+    measurementConfigVersion
 
     residual[6]
 
@@ -1945,11 +1961,13 @@ struct AcousticStatePacket {
 
 Le FFT complete rimangono locali.
 
-Si scambiano principalmente grandezze già elaborate.
+Si scambiano principalmente grandezze già elaborate. Questa struttura è illustrativa: §48.2 descrive validità, versionamento e approvazione locale necessari per un futuro contratto, non ancora definiti dal protocollo v0.
 
 ---
 
 ## 39. Stabilità prima dell'ottimalità
+
+Il filtro qui sotto regolarizza i target del controllo. Per il delay non basta aggiornare una variabile a ogni tick: il riaggancio del contenuto deve seguire la traiettoria continua di §47.
 
 Una soluzione numericamente ottima ma oscillante è inutilizzabile.
 
@@ -2088,7 +2106,7 @@ while running:
 
     validateJointGainAndBandDelayConstraints()
 
-    smoothlyCommitNewParameters()
+    planAndStageContinuousTransitionFromRealizedState()
 ```
 
 Il realtime audio esegue parallelamente una configurazione già validata; filtri, buffer e linee di ritardo sono preallocati. La latenza comune del DSP è inclusa nella compensazione di output dello scheduler:
@@ -2096,27 +2114,21 @@ Il realtime audio esegue parallelamente una configurazione già validata; filtri
 ```pseudo
 audioCallback():
 
-    frame =
-        getTimestampedAudioFrame()
+    hardwareTimestamp = readAudioHardwareTimestamp()
+    plan = readPrevalidatedPlanWithoutBlocking()
 
-    frame =
-        asynchronousResample(
-            frame,
-            clockDrift
-        )
+    mapping = evaluateContinuousContentTimeline(
+        plan,
+        hardwareTimestamp,
+        audioClockDrift
+    )
 
-    frame =
-        fractionalDelay(
-            frame,
-            emissionOffsetNs
-        )
-
-    frame =
-        applyPrevalidatedBandFilterBank(
-            frame,
-            bandGainDb,
-            bandDelayCorrectionNs
-        )
+    frame = renderInterpolatedAudioIntoPreallocatedBuffer(mapping)
+    applyPrevalidatedBandFilterBankInto(
+        frame,
+        bandGainDb,
+        bandDelayCorrectionNs
+    )
 
     output(frame)
 ```
@@ -2313,7 +2325,7 @@ L'ottimizzatore locale modifica lentamente volume ed equalizzazione.
 
 Il realtime audio thread applica infine una soluzione già calcolata senza effettuare operazioni computazionalmente imprevedibili.
 
-In questo modo il sistema può passare concettualmente da poche casse a un numero molto elevato di speaker senza trasformarsi in un problema globale $O(N^2)$, conservando invece un comportamento locale dell'ordine di:
+Con un grafo e un insieme di osservazioni limitati per cassa, il costo del singolo aggiornamento locale può restare dell'ordine di:
 
 $$
 \boxed{
@@ -2327,4 +2339,422 @@ $$
 B=6.
 $$
 
-Il risultato non è semplicemente un sistema di speaker sincronizzati, ma un **campo acustico P2P distribuito e auto-calibrante**, nel quale rete, geometria e DSP cooperano per approssimare un fronte sonoro spazio-temporale desiderato.
+Il modello mira a un **campo acustico P2P distribuito e auto-calibrante**, nel quale rete, geometria e DSP cooperano per approssimare un fronte sonoro spazio-temporale desiderato. Questa stima non include tutte le iterazioni del solver o la costruzione delle mappe: la procedura completa e i suoi limiti sono descritti in §46–§49.
+
+---
+
+<a id="guida-spazio-temporale"></a>
+
+## 46. Guida passo a passo: dalla collina al sistema di equazioni
+
+Questa sezione collega le formule precedenti in un procedimento di progetto. Le scelte di ottimizzazione e controllo qui proposte sono **da implementare e validare**. Nelle derivazioni i tempi sono in secondi e le distanze in metri; gli istanti operativi restano interi in nanosecondi su clock monotono. Si lavora su differenze rispetto a un'epoca vicina per preservare la precisione.
+
+### 46.1 Passo 1 — Descrivere lo spazio e scegliere quale evento musicale seguire
+
+Un terreno rappresentabile come superficie ha quota $z=g(x,y)$. Un punto di ascolto può essere $\mathbf{x}_k=(x_k,y_k,g(x_k,y_k)+h_k)$, con $h_k$ altezza locale del microfono o delle orecchie. Per balconi, sottopassi o più livelli sovrapposti serve invece una mesh o un volume 3D, non una sola funzione $g$.
+
+Con sorgente $\mathbf{s}_i$, il percorso diretto libero ha lunghezza:
+
+$$
+d_{ik}=\sqrt{(x_k-x_i)^2+(y_k-y_i)^2+(z_k-z_i)^2},
+\qquad \tau_{ik}=d_{ik}/c.
+$$
+
+L'altitudine conta attraverso questa geometria e le condizioni del mezzo. Il suono in aria non deve seguire la pendenza del terreno come un pedone: se il segmento diretto è libero si usa quel segmento; altrimenti entrano diffrazione, riflessioni e misure (§5). Se la velocità varia lungo un percorso $\gamma$, l'approssimazione per raggi usa $\tau_\gamma=\int_\gamma ds/c(\mathbf{x})$, senza pretendere che questo sostituisca un modello d'onda completo.
+
+Per tenere insieme spazio e tempo, seguiamo **lo stesso evento musicale**, identificato dal tempo di contenuto $u$ rispetto all'inizio del programma. In una configurazione temporaneamente fissa:
+
+$$
+\underbrace{A_{ikb}(u)}_{\text{arrivo dell'evento}}
+=\underbrace{T_0+u}_{\text{epoca del contenuto}}
++\underbrace{\delta_i+\epsilon_{i,b}}_{\text{ritardo controllato}}
++\underbrace{\tau_{ikb}}_{\text{percorso acustico}}.
+$$
+
+$T_0$ è un'epoca sul clock di riferimento; la latenza di output comune è già compensata dallo scheduler (§4 di PROTOCOL.md). $\tau_{ikb}$ include il residuo fisico calibrato della banda, secondo §24. L'arrivo desiderato è $T_0+u+\psi_k$, con $\psi_k=\Psi(\mathbf{x}_k)$.
+
+Nel caso ideale, un evento emesso all'istante $E_i$ genera nello spazio-tempo la superficie $\|\mathbf{x}-\mathbf{s}_i\|=c(t-E_i)$, con $t\ge E_i$: a tempo fissato è una sfera, lungo la coordinata temporale è un cono degli arrivi. Aggiungere delay sposta il vertice nel tempo; ostacoli e mezzo ne modificano la propagazione. Questo rende visibile il ruolo del tempo senza confonderlo con l'altitudine.
+
+L'immagine «teatrale» è utile: a ogni evento si assegna un appuntamento in ciascuna zona. La descrizione corretta è una **geometria spazio-temporale classica**, non trigonometria relativistica: non si introducono dilatazione del tempo o trasformazioni di Lorentz. Si modificano le emissioni di sorgenti distribuite; la velocità fisica del suono resta quella del mezzo.
+
+### 46.2 Passo 2 — Trasformare ciò che sente il microfono in un vincolo temporale
+
+Il microfono $k$ rileva il primo arrivo affidabile del pilot di $i$. Dopo la conversione al clock di riferimento e la compensazione della latenza di acquisizione:
+
+$$
+\widehat{\tau}_{ikb}=\widehat{A}_{ikb}-\widehat{E}_{ib},
+$$
+
+con $\widehat{E}_{ib}$ istante stimato di effettiva emissione acustica, non di invio del pacchetto. Sottrarre la latenza hardware una seconda volta sarebbe un errore. Una differenza tra timestamp non calibrati confonde propagazione, clock e hardware.
+
+Se lo stesso microfono confronta due pilot:
+
+$$
+\widehat{\tau}_{ikb}-\widehat{\tau}_{jkb}
+=(\widehat{A}_{ikb}-\widehat{A}_{jkb})
+-(\widehat{E}_{ib}-\widehat{E}_{jb}).
+$$
+
+Questo permette anche slot distinti, purché si sottragga la differenza delle emissioni. L'offset costante del ricevitore si cancella nella differenza, ma rimangono drift durante la misura e incertezza degli emettitori. Correlare la musica può aiutare; periodicità, echi e autoascolto possono però selezionare il picco sbagliato. Si applicano gate, confidenza e scadenza delle misure (§12–§14), senza trattare una correlazione come misura infallibile.
+
+Un possibile peso è:
+
+$$
+w_{ikb}=\frac{p_{ikb}}{\sigma_{ikb}^2+\sigma_0^2}
+\exp(-\mathrm{age}_{ikb}/T_{\mathrm{valid}}),
+$$
+
+con $p$ rilevanza acustica e priorità di ascolto, $\sigma$ incertezza temporale e $\sigma_0$ pavimento positivo che evita pesi infiniti. Si normalizzano i pesi prima del solver. Nessuna misura valida significa peso zero, non ritardo zero. Un microfono descrive il proprio punto: non dimostra automaticamente l'allineamento di un'intera zona.
+
+### 46.3 Passo 3 — Risolvere prima il caso di un solo punto
+
+Con correzioni di banda nulle e un unico arrivo desiderato $\psi_k$:
+
+$$
+\delta_i+\tau_{ik}=\psi_k
+\quad\Longrightarrow\quad
+\delta_i=\psi_k-\tau_{ik}.
+$$
+
+Scegliendo $\psi_k=\max_i\tau_{ik}$ si ottiene proprio la compensazione del contratto corrente:
+
+$$
+\delta_i=\frac{D-d_{ik}}c,\qquad D=\max_i d_{ik}.
+$$
+
+La cassa più lontana parte prima; le più vicine aspettano. Per più punti, ogni punto chiede in generale un valore diverso di $\delta_i$. La media pesata di §24 è il minimo dei quadrati degli errori rispetto a un campo $\psi$ fissato, non una soluzione esatta in ogni punto.
+
+Se due casse devono coincidere nel punto $k$, sottraiamo i loro tempi di arrivo:
+
+$$
+\boxed{\delta_i-\delta_j=b_{ij,k,b}},
+\qquad
+b_{ij,k,b}=\tau_{jkb}+\epsilon_{j,b}-\tau_{ikb}-\epsilon_{i,b}.
+$$
+
+Il segno conta: se $i$ impiega 20 ms e $j$ 60 ms per raggiungere lo stesso punto, $i$ deve avere **40 ms di ritardo in più**. Lo stesso vincolo si può ricavare da un errore di arrivo misurato $m_{ij,k,b}$, normalizzato allo stesso evento di contenuto:
+
+$$
+b_{ij,k,b}=\delta_i^{\mathrm{current}}-\delta_j^{\mathrm{current}}-m_{ij,k,b}.
+$$
+
+Per questo il feedback deve riportare a quale configurazione e a quali istanti si riferisce. Usare una misura vecchia come se descrivesse il piano appena applicato fa inseguire al controller un errore già corretto.
+
+### 46.4 Passo 4 — Collegare le zone con un grafo e risolvere i conflitti
+
+Durante una finestra di stima si assume una configurazione quasi stazionaria; per pilot emessi in transizione si sottrae la traiettoria effettivamente eseguita ai rispettivi istanti. Per ogni sovrapposizione affidabile manteniamo una riga $\delta_i-\delta_j\simeq b_{ij,k,b}$. La matrice sparsa $\mathsf{B}$ ha $+1$ nella colonna $i$, $-1$ nella colonna $j$ e zero altrove. Accumulando punti e bande:
+
+$$
+\mathsf{B}\boldsymbol{\delta}\simeq\mathbf{b}.
+$$
+
+Una proposta di costo è:
+
+$$
+J_{\mathrm{graph}}=\frac12\|\mathsf{W}^{1/2}
+(\mathsf{B}\boldsymbol{\delta}-\mathbf{b})\|^2
++\frac12\sum_i\gamma_i(\delta_i-\bar\delta_i)^2.
+$$
+
+$\mathsf{W}$ contiene i pesi delle misure; $\bar\delta_i$ è un riferimento dal campo desiderato o dall'ultima configurazione valida. $\gamma_i$ esprime quanto conservarlo. Ponendo il gradiente a zero si ottiene:
+
+$$
+\boxed{(\mathsf{B}^{\top}\mathsf{W}\mathsf{B}+\Gamma)
+\boldsymbol{\delta}
+=\mathsf{B}^{\top}\mathsf{W}\mathbf{b}+\Gamma\bar{\boldsymbol{\delta}}},
+\qquad \Gamma=\operatorname{diag}(\gamma_i).
+$$
+
+$\mathsf{L}=\mathsf{B}^{\top}\mathsf{W}\mathsf{B}$ è una Laplaciana pesata: ogni riga confronta una cassa con i vicini. Le sole differenze non fissano un'epoca assoluta, perché aggiungere la stessa costante a tutti i delay le lascia invariate. Occorre un ancoraggio temporale per ogni componente connessa, oppure un prior assoluto di peso positivo nella componente. Unire componenti prima scollegate richiede un raccordo, non l'applicazione istantanea dei rispettivi riferimenti.
+
+I cicli possono essere incompatibili. Se le misure chiedono $\delta_A-\delta_B=40$ ms, $\delta_B-\delta_C=20$ ms e $\delta_A-\delta_C=50$ ms, le prime due richiederebbero 60 ms nella terza. Il minimo quadratico distribuisce il residuo secondo i pesi; non elimina magicamente l'incoerenza. Si controllano outlier e percorsi sbagliati prima di adattare la riproduzione. Una loss robusta, ad esempio Huber, può ridurre il peso dei grandi residui attraverso iterazioni di minimi quadrati ripesati.
+
+Metodi di calcolo:
+
+| Caso | Metodo proposto | Condizioni |
+| --- | --- | --- |
+| Poche casse, vincoli inattivi | QR del sistema pesato o Cholesky del sistema ancorato | Evitare l'inversa esplicita; verificare rango e condizionamento. |
+| Grafo grande e sparso | Gradiente coniugato precondizionato | Matrice simmetrica definita positiva dopo ancoraggio; arresto con budget e residuo. |
+| Limiti su delay, buffer o bande | Minimi quadrati vincolati / programmazione quadratica | I vincoli entrano nel solver; troncare dopo una soluzione libera non equivale in generale a risolvere il problema vincolato. |
+| Soluzione locale distribuita | Aggiornamenti di gradiente proiettato con passi controllati | Stime versionate, ritardi di messaggio limitati e monitoraggio della convergenza. |
+
+Queste sono applicazioni proposte dei metodi di [Boyd e Vandenberghe, *Convex Optimization*](https://web.stanford.edu/~boyd/cvxbook/), non una garanzia che l'intero problema acustico sia convesso. A grafo e pesi fissati, un aggiornamento è $\boldsymbol\delta^{n+1}=\Pi_{\mathcal F}(\boldsymbol\delta^n-\eta\nabla J)$, dove $\mathcal F$ contiene i vincoli. Per il quadratico sincrono è sufficiente $0<\eta<2/\lambda_{\max}(\mathsf{L}+\Gamma)$; la stessa condizione da sola non garantisce stabilità con messaggi arbitrariamente obsoleti o topologia variabile. Un'iterazione numerica non è un comando immediato al DAC.
+
+### 46.5 Passo 5 — Appianare o dilatare il campo desiderato fra zone
+
+Finora $\psi_k$ era fissato. Per adattarlo introduciamo $\psi_k=\psi_k^0+v_k$, dove $\psi^0$ è il campo di riferimento (§4) e $v_k$ la deformazione cercata. Su una griglia di ascolto con archi $\mathcal E_X$ proponiamo:
+
+$$
+\begin{aligned}
+J(\boldsymbol\delta,\boldsymbol\psi)={}&
+\frac12\sum_{i,k,b}w_{ikb}
+(\delta_i+\epsilon_{i,b}+\tau_{ikb}-\psi_k)^2\\
+&+\frac\mu2\sum_{(k,l)\in\mathcal E_X}a_{kl}
+[(\psi_l-\psi_k)-(\psi_l^0-\psi_k^0)]^2\\
+&+\frac\nu2\sum_k a_k(\psi_k-\psi_k^0)^2
++\frac\lambda2\sum_i(\delta_i-\delta_i^{\mathrm{old}})^2.
+\end{aligned}
+$$
+
+Ogni termine ha uno scopo distinto:
+
+1. Il primo avvicina gli arrivi reali agli appuntamenti assegnati alle zone.
+2. Il secondo evita deformazioni molto diverse fra celle vicine; riducendone il peso dove le misure lo giustificano si permette più adattamento locale.
+3. Il terzo conserva il campo di riferimento e, con ancoraggi adeguati, impedisce che tutto il sistema trasli liberamente nel tempo.
+4. Il quarto limita la variazione rispetto alla soluzione precedente; la traiettoria udibile resta comunque regolata da §47.
+
+I pesi $a_{kl}$ tengono conto della discretizzazione e della distanza fra celle; i coefficienti vanno normalizzati coerentemente prima di confrontarli. Con pesi, correzioni di banda e assegnazioni fissati, i residui sono affini nelle incognite: si risolve un quadratico sparso. Si possono aggiungere limiti lineari su $v_k$, sui delay realizzabili e sulle differenze fra celle, ad esempio $|\psi_l-\psi_k|\le g_{\max}\|\mathbf{x}_l-\mathbf{x}_k\|$, con $g_{\max}$ budget progettuale in s/m. Non è una nuova legge sulla velocità del suono.
+
+Si può risolvere il sistema congiunto oppure alternare un passo su $\delta$ e uno su $\psi$, a pesi congelati, controllando costo e fattibilità. Copertura, gain e pesi vengono rivisti in un ciclo esterno più lento, con isteresi e confronti sulla stessa finestra di misura. Cambiarli tutti in ogni iterazione può produrre oscillazioni e non gode automaticamente delle proprietà del singolo quadratico.
+
+«Appianare» significa ridurre la variazione degli appuntamenti fra zone; «dilatare» significa distribuire quella variazione su più spazio. Entrambe sono richieste al campo sintetizzato da più casse. Non cambiano i tempi di viaggio dei singoli percorsi né consentono arrivi anteriori a quanto buffer, hardware ed emissioni rendono possibile. Un target resta un compromesso verificato mediante il campo complesso di §18.
+
+### 46.6 Passo 6 — Distinguere spostamento del confine e larghezza della zona coerente
+
+Per due casse ferme, con correzioni di banda fisse:
+
+$$
+\Delta t_{ij,b}(\mathbf{x})=\delta_i-\delta_j
++\epsilon_{i,b}-\epsilon_{j,b}
++\tau_{i,b}(\mathbf{x})-\tau_{j,b}(\mathbf{x}).
+$$
+
+Cambiare i delay aggiunge una costante e **sposta** la superficie $\Delta t=0$. Non modifica direttamente il suo gradiente spaziale. Lungo una coordinata locale $s$ normale al confine sulla superficie di ascolto, con gradiente non nullo, la semilarghezza della regione $|\Delta t|<\varepsilon_t$ è approssimativamente:
+
+$$
+w_{\mathrm{half}}\simeq
+\frac{\varepsilon_t}{|\partial\Delta t/\partial s|}.
+$$
+
+Sul segmento 1D di §7, $\partial\Delta t/\partial x=2/c$: la larghezza totale è $c\varepsilon_t$, indipendente dai delay finché la regione non è tagliata dagli estremi del segmento. Con $c=343.2$ m/s e tolleranza 1 ms, è appena 34.32 cm. Spostando $\delta_j-\delta_i$ di 10 ms si sposta il centro di 1.716 m, senza allargare quella regione.
+
+Per ottenere un raccordo utile più ampio si possono coinvolgere altre casse, cambiare responsabilità per banda, attenuare contributi incompatibili o scegliere una zona con geometria più favorevole. Una tolleranza temporale maggiore amplia matematicamente la zona ma peggiora il requisito; non è un miglioramento gratuito. La zona in cui prevale una cassa può essere molto più ampia della zona in cui due casse sono realmente coerenti. Ai punti di gradiente nullo l'approssimazione lineare non vale e si valuta direttamente la mappa.
+
+### 46.7 Passo 7 — Verificare il piano prima di trasformarlo in suono
+
+Per ogni candidato si verificano: arrivi per banda e relativa incertezza, fase nei crossover, attenuazione, latenza disponibile e copertura dei punti ascoltati. Una condizione conservativa è $|\widehat{\Delta t}|+\kappa\sigma_{\Delta t}\le\varepsilon_t$, dichiarando come si stima l'incertezza e senza sommare come indipendenti errori di clock correlati. Un errore sotto soglia solo nella stima centrale non basta.
+
+La causalità va verificata per ogni evento: se $T_i^{\mathrm{ready}}(u)$ è l'istante sul riferimento in cui il contenuto è pronto e $L_i^{\mathrm{out}}$ la latenza dalla consegna al DAC all'emissione, allora $T_0+u+\delta_i\ge T_i^{\mathrm{ready}}(u)+L_i^{\mathrm{out}}+M_i$, con margine $M_i$. Il buffer impone anche un limite superiore. Un offset negativo rispetto a $T_0$ è ammissibile solo se il contenuto è già disponibile in anticipo; non è un'emissione prima di averlo ricevuto. L'ancoraggio del grafo deve rispettare questi intervalli e l'epoca della sessione.
+
+Il risultato del solver è un **target** $(\boldsymbol\delta^*,\boldsymbol\epsilon^*,\mathbf V_c^*)$. Il passo successivo calcola una traiettoria raggiungibile dal piano effettivamente in riproduzione. Target non fattibili, misura insufficiente o solver scaduto mantengono l'ultimo piano valido oppure riducono il contributo della cassa coinvolta.
+
+---
+
+<a id="raccordo-senza-salti"></a>
+
+## 47. Dal nuovo delay alla riproduzione continua, senza skip
+
+### 47.1 Tre correzioni diverse, un solo cursore del contenuto
+
+Occorre distinguere:
+
+| Grandezza | Cosa corregge | Come entra nel sistema |
+| --- | --- | --- |
+| Offset del clock | Conversione fra orologi | Scheduling; aggiornare la stima non deve saltare il cursore del contenuto. |
+| Drift del clock audio | DAC che consuma campioni troppo velocemente o lentamente | Rapporto nominale di resampling continuamente stimato. |
+| Nuovo delay acustico | Cambiamento del campo e delle zone | Piccola variazione temporanea della velocità del contenuto fino al nuovo ritardo. |
+
+Il sample rate hardware può rimanere fisso. Cambia il punto del contenuto letto a ogni campione di output, tramite interpolazione/resampling. La lettura frazionaria evita di spostarsi bruscamente fra indici interi; qualità e costo del filtro vanno misurati ([Julius O. Smith — Delay-Line and Signal Interpolation](https://www.dsprelated.com/freebooks/pasp/Delay_Line_Signal_Interpolation.html)).
+
+### 47.2 Derivazione del verso corretto: quando accelerare e quando rallentare
+
+Sia $t$ il tempo di emissione riferito a $T_0$, e $u_i(t)$ il tempo del contenuto effettivamente emesso. Definiamo il ritardo comune realizzato $d_i^{\mathrm{play}}(t)$:
+
+$$
+u_i(t)=t-d_i^{\mathrm{play}}(t).
+$$
+
+Qui $d_i^{\mathrm{play}}$ è un tempo, distinto dalla distanza $d_i(\mathbf{x})$ di §2. A regime vale $d_i^{\mathrm{play}}=\delta_i$. Durante una transizione il delay dell'evento $u$ è quello valutato al suo istante di emissione, non un nuovo offset applicato istantaneamente a tutto il buffer.
+
+Derivando rispetto al tempo:
+
+$$
+\boxed{r_i(t)=\frac{du_i}{dt}=1-\dot d_i^{\mathrm{play}}(t)}.
+$$
+
+- Se bisogna **ridurre** il delay, $\dot d^{\mathrm{play}}<0$ e $r>1$: si accelera leggermente.
+- Se bisogna **aumentare** il delay, $\dot d^{\mathrm{play}}>0$ e $r<1$: si rallenta leggermente.
+- Raggiunto il target, $\dot d^{\mathrm{play}}=0$ e $r=1$: resta soltanto la compensazione del drift hardware.
+
+Con $r>0$ e cursore continuo non si eseguono seek, duplicazioni di blocchi o salti improvvisi di contenuto. Si cambia gradualmente la durata della porzione riprodotta. Un delay variabile produce però una variazione di frequenza: per una sinusoide $f_{\mathrm{out}}=f_{\mathrm{in}}r$ ([Julius O. Smith — Doppler Simulation](https://www.dsprelated.com/freebooks/pasp/Doppler_Simulation.html)). «Senza click» non significa automaticamente «impercettibile» o «in fase con i vicini».
+
+### 47.3 Pianificare una traiettoria con limiti di velocità e accelerazione
+
+Per un cambiamento da $d_0$ a $d_1$ che inizia e termina a velocità nominale, una possibile rampa è:
+
+$$
+d^{\mathrm{play}}(t)=d_0+(d_1-d_0)P(v),
+\quad v=(t-t_s)/H,\quad 0\le v\le1,
+$$
+
+$$
+P(v)=10v^3-15v^4+6v^5,
+\quad P'(v)=30v^2(1-v)^2.
+$$
+
+Fuori dall'intervallo la traiettoria resta rispettivamente a $d_0$ o $d_1$. Posizione, velocità e accelerazione del delay si raccordano agli estremi. Il massimo di $P'$ è $15/8$ e quello di $|P''|$ è $10\sqrt3/3$. Quindi, imponendo $|r-1|\le r_{\max}<1$ e $|\dot r|\le a_{\max}$:
+
+$$
+\boxed{H\ge\frac{15|d_1-d_0|}{8r_{\max}}},
+\qquad
+\boxed{H\ge\sqrt{\frac{10\sqrt3\,|d_1-d_0|}{3a_{\max}}}}.
+$$
+
+$r_{\max}$ è adimensionale, $a_{\max}$ è in s$^{-1}$, $H$ è in secondi. Come esempio di calcolo, non soglia percettiva universale: correggere 12 ms con deviazione massima dello 0.1% richiede almeno **22.5 s con questa rampa**, eventualmente di più per accelerazione, buffer o coerenza. La semplice stima $|\Delta d|/r_{\max}=12$ s presupporrebbe di restare sempre al limite e non include i raccordi.
+
+Il nuovo piano parte dallo stato **realizzato**, non dal target precedente. Se arriva a transizione iniziata, la quintica sopra non può essere riavviata come se la velocità fosse zero: si conserva il piano in corso fino a un raccordo valido oppure si calcola un polinomio con posizione e derivate iniziali correnti, verificandone nuovamente tutti i limiti. È vietato sostituire il delay con $d_1$ direttamente nel callback.
+
+Per seguire un target in movimento serve anche che la sua variazione sostenuta sia compatibile con il limite: $|\dot\delta_i^*|\le r_{\max}$ è una condizione necessaria per il tracking con questo meccanismo. Un percorso che varia di 1 m/s richiede circa $1/343.2\simeq0.00291$ s/s di compensazione: supera il limite illustrativo dello 0.1%. Più capacità di calcolo non elimina questo limite acustico; si rivedono velocità consentita, copertura o partecipazione della cassa.
+
+Le sei bande seguono la stessa variazione comune. Le eventuali $\epsilon_{i,b}$ restano ferme durante il riaggancio ordinario; se devono cambiare si pianifica un aggiornamento congiunto, controllando il limite fra bande per tutta la traiettoria.
+
+### 47.4 Comporre drift e variazione acustica senza contare due volte il delay
+
+Definiamo il drift del DAC come $\rho_i=f_{\mathrm{out},i}^{\mathrm{actual}}/f_{\mathrm{out}}^{\mathrm{nominal}}-1$. Se $f_{\mathrm{src}}$ è il sample rate del programma, il numero di campioni sorgente consumati per campione di output è:
+
+$$
+\boxed{R_i(t)=
+\frac{f_{\mathrm{src}}}{f_{\mathrm{out}}^{\mathrm{nominal}}}
+\frac{1-\dot d_i^{\mathrm{play}}(t)}{1+\rho_i}}.
+$$
+
+Con sample rate nominali uguali e delay fisso si ritrova $R_i=1/(1+\rho_i)$ di §28. Un DAC veloce richiede meno contenuto per campione hardware; il fattore acustico si moltiplica, non sostituisce la disciplina del clock. Il drift del clock monotono e quello del DAC vanno stimati tramite la relazione fra timestamp hardware e contatore dei frame: non sono necessariamente lo stesso oscillatore.
+
+Una sola mappatura contenuto→output governa il cursore frazionario e la sua fase. Non si applica lo stesso $\delta_i$ sia come seek nel buffer sia come ulteriore linea di ritardo. La latenza algoritmica comune del filtro entra una volta sola nella compensazione di output dello scheduler.
+
+### 47.5 Vincoli di buffer, vicini e qualità del suono
+
+Siano $u_{\min}$ e $u_{\max}$ gli estremi del contenuto già decodificato e ancora trattenuto, e $m_-,m_+$ i margini del filtro. Per tutta la transizione:
+
+$$
+u_{\min}+m_-\le u_i(t)\le u_{\max}-m_+.
+$$
+
+Accelerare consuma la riserva futura; rallentare richiede di trattenere più passato. La previsione usa throughput conservativo e jitter: il look-ahead aiuta ma non rende infinita la memoria. Un campione mancante non viene recuperato aumentando ulteriormente la velocità. Se il piano non è sostenibile si riduce il contributo, si ricostituisce il buffer e si rientra con un piano valido; in un guasto prolungato la continuità assoluta non è garantibile.
+
+Le casse vicine non devono riagganciarsi ignorandosi. Per percorsi fissi, il microfono $k$ all'istante di ricezione $t$ sente contenuto approssimativamente indicizzato da:
+
+$$
+u_{ikb}^{\mathrm{heard}}(t)=
+u_i(t-\tau_{ikb}-\epsilon_{i,b}).
+$$
+
+Si confrontano queste traiettorie ai rispettivi **tempi di emissione**, non i delay di due casse allo stesso istante di controllo. Il planner controlla lo scarto di contenuto e, dove necessario, la differenza di velocità nelle sovrapposizioni. Derive diverse durante la correzione possono produrre battimenti o comb filtering. Se il raccordo non mantiene la tolleranza si allunga la transizione, si coordina un gruppo oppure si attenua temporaneamente una delle sorgenti. Per percorsi in movimento si aggiorna anche la mappa di propagazione.
+
+Il semplice resampling cambia leggermente intonazione; la variazione in cent è $1200\log_2 r$. WSOLA o phase vocoder possono cambiare durata cercando di preservare l'intonazione, ma hanno costi, latenze e artefatti propri ([Driedger e Müller — TSM toolbox e pubblicazione DAFx](https://www.audiolabs-erlangen.de/resources/MIR/TSMtoolbox/)). Preservare l'intonazione non garantisce identica forma d'onda o fase tra dispositivi: algoritmi indipendenti richiedono una validazione specifica prima di usarli su sorgenti acusticamente sovrapposte.
+
+---
+
+<a id="calcolo-distribuito"></a>
+
+## 48. Calcolo in tempo reale e aiuto del server
+
+### 48.1 Distribuire il lavoro secondo la sua scadenza
+
+| Livello | Esegue | Output |
+| --- | --- | --- |
+| Callback audio locale | Lettura interpolata, filtri preallocati, traiettoria già approvata | Campioni con deadline hardware. Nessuna attesa di rete, lock bloccante o allocazione per blocco. |
+| Controllo locale | Stima clock/DAC, verifica buffer e scadenze, applicazione dei piani | Stato realizzato e disponibilità a una transizione. |
+| Analisi acustica locale | Pilot, correlazione, FFT, primi arrivi e confidenza | Misure derivate; il microfono grezzo resta sul dispositivo. |
+| Solver locale o su DJ/server | Grafo, minimi quadrati vincolati, zone, pianificazione di transizioni | Proposta versionata con istanti di validità e attivazione futuri. |
+
+Con blocchi da $N_f$ campioni a $f_s$, il budget del callback è $N_f/f_s$: per 128 campioni a 48 kHz è circa 2.67 ms. È una deadline, non il tempo da spendere interamente nei calcoli. FFT e solver hanno budget separati, misurati anche su dispositivi lenti e sotto carico; frequenza di aggiornamento, dimensione della griglia e numero di iterazioni si adattano alle capacità dichiarate in $\mathcal K_i$.
+
+Un'iterazione del grafo sparso costa circa $O(|E|+N)$; con $I$ iterazioni il costo del solve è $O(I(|E|+N))$, non semplicemente $O(N)$. Il modello multibanda e la griglia aggiungono il numero di osservazioni attive; mantenere $K$ e $B$ limitati riduce il costo per iterazione, non garantiscono un numero costante di iterazioni. Si riusa la soluzione precedente, si arresta per residuo o budget e si pubblica solo una soluzione fattibile. Il calcolo della mappa e le FFT non sono inclusi in questa stima.
+
+### 48.2 Il server propone, il dispositivo verifica ed esegue
+
+Un server può aggregare residui temporali, intervalli di fattibilità, stime di clock, relazioni fra peer e identificatori di zona grossolani. Può risolvere un grafo o coordinare gruppi senza ricevere coordinate precise, mappa 3D dettagliata o audio dei microfoni. Relazioni acustiche e loro granularità devono essere valutate per la privacy prima di definire un nuovo contratto; un helper cloud non ottiene automaticamente accesso a tutti i dati locali.
+
+Il supporto al calcolo non rende il server un'autorità temporale: quella scelta resta separata, come in PROTOCOL.md §5. Ogni dispositivo esegue contro il proprio clock audio disciplinato; una risposta cloud tardiva non decide quando far partire un campione. Il funzionamento locale conserva un piano valido quando il server è assente.
+
+Una proposta futura dovrebbe indicare almeno: versione della configurazione di partenza, epoca del riferimento, timestamp delle misure, target e vincoli, traiettoria o parametri per calcolarla, intervallo di validità e attivazione su clock di riferimento. Il dispositivo conferma solo dopo aver verificato buffer, hardware, confidenza e continuità rispetto allo stato realizzato. Rifiuta piani scaduti, riferimenti non riconosciuti e target non raggiungibili. Sono requisiti di progetto, non nuovi campi già disponibili nel protocollo v0.
+
+Per un handoff di gruppo si raccolgono le disponibilità e si programma l'attivazione con margine. Conferme e versioni riducono i conflitti, ma una rete soggetta a partizioni non garantisce che tutti applichino sempre lo stesso piano. Si valuta anche il caso di un vicino rimasto al vecchio piano e si conserva una sorgente di riferimento oppure si attenuano i contributi non confermati. La perdita di un messaggio non deve causare un salto del cursore.
+
+### 48.3 Ciclo completo con budget finito
+
+```pseudo
+onAcousticControlTick():
+    snapshot = captureVersionedRealizedState()
+    observations = acceptFreshCalibratedMeasurements(snapshot)
+    graph = buildSparseOverlapConstraints(observations)
+
+    candidate = solveWithBudget(graph, previousFeasiblePlan)
+    if not candidate.isFeasible:
+        return keepPreviousPlanOrReduceContribution()
+
+    trajectory = planFromRealizedState(candidate, snapshot)
+    if not validateBuffersBandsAndOverlap(trajectory):
+        return retainOrScheduleReducedContribution()
+
+    stageVersionedPlanForFutureHardwareTime(trajectory)
+
+onAudioCallback(outputFrames, hardwareTimestamp):
+    plan = readPrevalidatedPlanWithoutBlocking()
+    mapping = evaluateContinuousContentTimeline(plan, hardwareTimestamp)
+    renderInterpolatedAudioIntoPreallocatedBuffer(mapping, outputFrames)
+    applyPrevalidatedBandControls(outputFrames)
+    writeOutput(outputFrames)
+```
+
+Il controllo osserva il residuo **dopo** una finestra di assestamento compatibile con propagazione, filtro e misura. Deadband commisurata all'incertezza, limiti alle variazioni e isteresi evitano di inseguire il rumore. Anche il numero di cambi di piano al secondo va limitato: una successione di target sempre nuovi può impedire qualunque riaggancio.
+
+---
+
+<a id="esempi-e-verifiche"></a>
+
+## 49. Esempi numerici e verifiche da portare nel simulatore
+
+### 49.1 Due casse a quote diverse
+
+Usiamo $c=343.2$ m/s costante, correzioni di banda nulle e percorso diretto libero. Le coordinate sono un esempio sintetico locale:
+
+| Elemento | Posizione in m | Distanza dal microfono | Tempo di propagazione |
+| --- | --- | --- | --- |
+| Cassa A | $(0,0,0)$ | $\sqrt{404}\simeq20.100$ m | 58.566 ms |
+| Cassa B | $(30,0,4)$ | $\sqrt{104}\simeq10.198$ m | 29.715 ms |
+| Microfono | $(20,0,2)$ | — | — |
+
+Scegliamo $\delta_A=0$ e $\delta_B\simeq28.851$ ms. Lo stesso evento arriva da entrambe a circa 58.566 ms dall'epoca di emissione di A. Se una nuova misura, dopo controllo di clock e hardware, mostra B in ritardo di 3 ms rispetto ad A, il target di B diminuisce di 3 ms. B deve quindi **accelerare temporaneamente**, non rallentare. Il planner controlla prima che il nuovo equilibrio e il percorso di transizione siano accettabili anche negli altri punti della zona.
+
+### 49.2 Tre casse con misure incompatibili
+
+Riprendiamo i vincoli 40, 20 e 50 ms di §46.4, con pesi uguali, nessun prior e $\delta_C=0$. Espresse le incognite in ms, il costo è proporzionale a $(\delta_A-\delta_B-40)^2+(\delta_B-20)^2+(\delta_A-50)^2$. Annullando le due derivate si ottiene:
+
+$$
+2\delta_A-\delta_B=90,\qquad -\delta_A+2\delta_B=-20.
+$$
+
+Il minimo quadratico dà:
+
+$$
+\delta_A=53.333\ldots\,\mathrm{ms},\qquad
+\delta_B=16.666\ldots\,\mathrm{ms},\qquad
+\delta_C=0.
+$$
+
+I residui di A−B, B−C e A−C sono rispettivamente −3.333, −3.333 e +3.333 ms. Se la tolleranza è 1 ms, il solver ha trovato il minimo ma **non un allineamento accettabile**. Il sistema deve individuare misure errate, modificare le sovrapposizioni o dichiarare il target non raggiungibile.
+
+### 49.3 Recuperare 12 ms senza salto
+
+Per diminuire il delay di 12 ms con la rampa quintica, $r_{\max}=0.001$ e $H=22.5$ s, la velocità parte da 1, raggiunge 1.001 a metà e torna a 1. La variazione massima d'intonazione del resampling semplice è circa +1.73 cent; non è una garanzia di impercettibilità. L'integrale della velocità in eccesso restituisce esattamente 12 ms di contenuto recuperato. Per aumentare il delay di 12 ms il verso è opposto e la velocità minima è 0.999. Entrambi i casi devono soddisfare anche accelerazione, buffer e vincoli con i vicini.
+
+### 49.4 Casi di verifica richiesti prima dell'implementazione nelle app
+
+| Caso | Risultato da verificare |
+| --- | --- |
+| Distanze uguali, clock corretti | Nessuna compensazione differenziale; nessuna deriva del cursore. |
+| Un punto in campo libero | Recupero esatto della formula $(D-d_i)/c$ e dei segni dei ritardi. |
+| Collina, sorgente verticale, ostacolo | Uso delle quote e delle mappe per banda; nessuna assunzione di distanza lungo il terreno. |
+| Grafo con ciclo incoerente | Residuo esplicito; il minimo numerico non viene dichiarato coerente se supera la tolleranza. |
+| Grafo disconnesso che si ricongiunge | Ancoraggi distinti e raccordo graduale, senza cambio istantaneo di epoca. |
+| Misure vecchie o rumorose | Riduzione dei pesi, verifica della versione e nessuna rincorsa al rumore. |
+| Delay ±12 ms, con e senza drift DAC | Verso corretto della velocità, integrale della correzione e ritorno al rapporto nominale disciplinato. |
+| Nuovo target a metà rampa | Continuità del cursore e delle derivate previste; rispetto dei limiti sull'intero nuovo piano. |
+| Correzioni delle bande ai limiti | Vincolo fra qualunque coppia, inclusi crossover e tutta la transizione. |
+| Riaggancio di casse sovrapposte | Scarto del contenuto ai tempi ritardati di ricezione, battimenti e fase valutati lungo il raccordo. |
+| Buffer quasi vuoto/pieno, messaggio perso, server assente | Nessun seek improvviso; piano valido conservato o contributo attenuato e reinserito. |
+| Dispositivo lento o solver interrotto | Deadline audio rispettata; ultimo piano fattibile, memoria limitata, zero attese nel callback. |
+
+Questa tabella è un piano di verifica futuro. Gli esempi aritmetici possono essere controllati separatamente; non dimostrano stabilità percettiva, convergenza distribuita o funzionamento su hardware reale.
