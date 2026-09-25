@@ -2,84 +2,43 @@
 
 ## 1. Obiettivo
 
-Si considera un insieme distribuito di $N$ speaker:
+**Stato: proposta di modello, non implementata.** Questo documento esplora un'estensione spaziale e multibanda. Il contratto attuale rimane [PROTOCOL.md](PROTOCOL.md); formule, strutture e pseudo-codice qui sotto non introducono nuovi messaggi wire o capacità già disponibili nelle app.
+
+Si considera un insieme distribuito di $N$ speaker $S=\{S_1,\ldots,S_N\}$ connessi attraverso una rete P2P. Ogni speaker è descritto da:
 
 $$
-S=\{S_1,S_2,\ldots,S_N\}
+S_i=\left(
+\mathbf{s}_i,R_i,D_i,\mathcal{K}_i,H_i,
+\mathbf{V}_{c,i},V_{d,i},\boldsymbol{\epsilon}_i,C_i
+\right).
 $$
 
-connessi attraverso una rete P2P.
+| Simbolo | Significato |
+| --- | --- |
+| $\mathbf{s}_i=(x_i,y_i,z_i)$ | Posizione tridimensionale nel modello locale. |
+| $R_i\in SO(3)$ | Rotazione dal riferimento della cassa a quello dell'ambiente, rappresentabile con un quaternione unitario. Include inclinazione verso l'alto o il basso e rotazione sul proprio asse. |
+| $D_i(\mathbf{u},f)$ | Diagramma di radiazione complesso su tutta la sfera: ampiezza e fase nella direzione locale unitaria $\mathbf{u}$, per frequenza. Non presuppone un cono o un unico asse di emissione. |
+| $\mathcal{K}_i$ | Capacità: bande riproducibili, risposta calibrata, limiti di livello, latenza hardware, filtri disponibili e possibilità di correzioni temporali per banda. |
+| $H_i(\mathbf{x},f)$ | Mappa del trasferimento acustico dalla cassa al punto 3D $\mathbf{x}$, comprensiva dell'ambiente, a controlli di compensazione neutri. |
+| $\mathbf{V}_{c,i}=[V_{c,i,0},\ldots,V_{c,i,5}]$ | Sei guadagni di ampiezza in dB, regolabili separatamente per banda di equalizzazione. |
+| $V_{d,i}=\delta_i$ | Un unico ritardo programmato comune allo speaker; il simbolo $V_d$ indica un tempo, non un volume. |
+| $\boldsymbol{\epsilon}_i=[\epsilon_{i,0},\ldots,\epsilon_{i,5}]$ | Piccole correzioni temporali opzionali delle bande, vincolate come in §14. |
+| $C_i$ | Clock locale, offset, drift e incertezza temporale. |
 
-Ogni speaker può avere:
+Il volume globale $V_i$ e i sei valori $\mathrm{EQ}_{i,b}$ sono una possibile parametrizzazione degli stessi guadagni: $V_{c,i,b}=V_i+\mathrm{EQ}_{i,b}$ (§23). Qui «canale» indica una banda di frequenza, non un canale stereo o una sorgente spaziale indipendente.
 
-$$
-S_i=
-\left(
-\mathbf{s}_i,
-\mathbf{o}_i,
-V_i,
-\mathbf{EQ}_i,
-\delta_i,
-C_i
-\right)
-$$
+Una cassa può irradiare prevalentemente verso l'alto, in più lobi oppure in tutte le direzioni. Può essere quasi omnidirezionale nei bassi e direzionale negli alti. Anche una sorgente idealmente omnidirezionale produce una copertura non uniforme in presenza di terreno, edifici e ostacoli: la copertura è descritta da $H_i$, non dal solo orientamento.
 
-dove:
+I guadagni delle bande sono variabili distinte, soggette ai limiti della stessa cassa. I ritardi restano invece legati a $V_{d,i}$: non si trattano le sei bande come sei speaker con tempi di emissione arbitrari.
 
-$$
-\mathbf{s}_i=(x_i,y_i,z_i)
-$$
-
-è la posizione tridimensionale;
+L'obiettivo è approssimare un campo acustico spazio-temporale desiderato:
 
 $$
-\mathbf{o}_i
+\boxed{\text{audio digitale}\rightarrow\text{emissione locale}
+\rightarrow\text{propagazione fisica}\rightarrow\text{percezione spaziale coerente}}
 $$
 
-è l'orientamento dello speaker; !! Da correggere: uno speaker sì può avere un orientamento, ma può anche puntare verso l'alto o puntare in tutte le direzioni: quindi uno speaker ha bisogno di una mappatura del suono che può cambiare per ogni frequenza in conformità col terreno, edifici etc. Queste funzioni degli speaker, possono essere separate per canale di frequenza per il volume ma non oltre un limite di pochi ms per il delay, di fatto rendendo il volume V_c_i (il volume per canale di equalizzazione) indipendenti per lo stesso speaker, ma il V_d_i (il delay di produzione del suono) piuttosto legato.
-
-$$
-V_i
-$$
-
-è il volume complessivo;
-
-$$
-\mathbf{EQ}_i=
-[\mathrm{EQ}_{i,0},\ldots,\mathrm{EQ}_{i,5}]
-$$
-
-rappresenta i sei canali di equalizzazione;
-
-$$
-\delta_i
-$$
-
-è il ritardo programmato di emissione;
-
-$$
-C_i
-$$
-
-descrive clock locale, offset e drift temporale.
-
-L'obiettivo non è soltanto sincronizzare la riproduzione digitale dello stesso file audio.
-
-Si vuole produrre nello spazio un campo acustico coerente:
-
-$$
-\boxed{
-\text{audio digitale}
-\rightarrow
-\text{emissione locale}
-\rightarrow
-\text{propagazione fisica}
-\rightarrow
-\text{percezione spaziale coerente}
-}
-$$
-
-Il sistema deve quindi considerare contemporaneamente rete, geometria, propagazione, fase, intensità, risposta in frequenza, riflessioni e posizione relativa degli speaker.
+Posizioni e mappe dettagliate restano locali; la calibrazione è automatica e non richiede distanze, orientamenti o ritardi digitati dall'utente. Audio microfonico e coordinate precise non vengono persistiti o trasmessi. Qualunque futuro scambio di stime derivate richiederà un contratto compatibile con i principi di privacy di AppX.
 
 ---
 
@@ -151,10 +110,10 @@ $$
 c\simeq343\,\mathrm{m/s}.
 $$
 
-Una correzione semplice rispetto alla temperatura è:
+In conformità a [PROTOCOL.md §3](PROTOCOL.md#3-acoustic-compensation), per aria secca:
 
 $$
-c(T)\simeq331.3+0.606T
+c(T)=331.3\sqrt{1+T/273.15}
 $$
 
 con $T$ espresso in °C.
@@ -277,56 +236,59 @@ $$
 
 ---
 
-## 5. Geometria e trigonometria
+## 5. Geometria, radiazione e mappa acustica 3D
 
-Per ogni punto:
+### 5.1 Direzione nel riferimento della cassa
 
-$$
-\mathbf{x}=(x,y,z)
-$$
-
-e speaker:
+Per un punto $\mathbf{x}\ne\mathbf{s}_i$:
 
 $$
-\mathbf{s}_i=(x_i,y_i,z_i)
+d_i(\mathbf{x})=\|\mathbf{x}-\mathbf{s}_i\|,
+\qquad
+\mathbf{u}_i(\mathbf{x})=R_i^\top
+\frac{\mathbf{x}-\mathbf{s}_i}{d_i(\mathbf{x})}.
 $$
 
-la distanza è:
+Azimut ed elevazione si ricavano da $\mathbf{u}_i=(u_x,u_y,u_z)$:
 
 $$
-d_i=
-\sqrt{
-(x-x_i)^2+
-(y-y_i)^2+
-(z-z_i)^2
-}.
+\theta_i=\operatorname{atan2}(u_y,u_x),
+\qquad
+\phi_i=\operatorname{atan2}(u_z,\sqrt{u_x^2+u_y^2}).
 $$
 
-L'azimut rispetto allo speaker può essere espresso da:
+Si valuta quindi $D_i(\mathbf{u}_i,f)$, equivalentemente $D_i(\theta_i,\phi_i,f)$. Il diagramma copre tutta la sfera, comprese le direzioni verticali; ai poli si usa direttamente il vettore, senza richiedere un azimut definito. Una normalizzazione possibile è $\max_{\mathbf{u}}|D_i(\mathbf{u},f)|=1$, separando la sensibilità assoluta della cassa. Per una sorgente idealmente omnidirezionale $D_i=1$ e $R_i$ non modifica la radiazione.
+
+La dipendenza della direttività da angolo e frequenza è illustrata anche nel modello [COMSOL — Loudspeaker Driver](https://doc.comsol.com/6.4/doc/com.comsol.help.models.aco.loudspeaker_driver/loudspeaker_driver.html). Un diagramma sferico non presuppone simmetria di rotazione.
+
+### 5.2 Dalla radiazione alla propagazione nell'ambiente
+
+$D_i$ descrive la sorgente; $H_i(\mathbf{x},f)$ descrive ciò che raggiunge il punto. Una possibile approssimazione per percorsi è:
 
 $$
-\theta_i=
-\operatorname{atan2}(y-y_i,x-x_i)
+H_i(\mathbf{x},f)=F_i(f)
+\sum_{p\in\mathcal{P}_i(\mathbf{x})}
+D_i(\mathbf{u}_{i,p},f)\,
+G_{i,p}(\mathbf{x},f)\,
+e^{-j2\pi f\tau_{i,p}(\mathbf{x})}.
 $$
 
-e l'elevazione:
+$F_i$ è la risposta elettroacustica di riferimento, esclusa la latenza hardware comune già compensata dallo scheduler. Ogni percorso $p$ ha una direzione di partenza locale $\mathbf{u}_{i,p}$, un tempo di viaggio $\tau_{i,p}$ e un fattore complesso $G_{i,p}$ per divergenza geometrica, assorbimento, riflessioni e diffrazione. La fase dovuta al tempo di viaggio è già nell'esponenziale e non va contata di nuovo in $G_{i,p}$.
+
+Terreno, edifici e ostacoli modificano i percorsi e i loro coefficienti in modo dipendente dalla frequenza. Una riflessione può raggiungere il pubblico anche se la cassa punta verso l'alto; un ostacolo può creare coperture molto diverse tra bassi e alti. Una singola distanza o un cono di apertura non rappresentano questi casi.
+
+La somma di percorsi è un'approssimazione, non un solver d'onda completo: vicino alla cassa o in campi complessi si preferiscono trasferimenti misurati. Si memorizzano campioni locali di $H_i$, confidenza e istante della misura su una griglia adattiva (§35). Le misure tra peer vincolano solo i punti osservati; interpolazione e modello non rendono automaticamente nota tutta la mappa 3D. Movimento, rotazione o variazioni ambientali richiedono una nuova stima.
+
+Per banda si ricava una mappa energetica:
 
 $$
-\phi_i=
-\operatorname{atan2}
-\left(
-z-z_i,
-\sqrt{(x-x_i)^2+(y-y_i)^2}
-\right).
+c_{i,b}(\mathbf{x})=
+\frac{\sum_{f\in B_b}w_f|H_i(\mathbf{x},f)|^2}
+{\sum_{f\in B_b}w_f},
+\qquad c_{ki,b}=c_{i,b}(\mathbf{x}_k).
 $$
 
-Questi angoli permettono di introdurre la direttività dello speaker:
-
-$$
-D_i(\theta,\phi,f).
-$$
-
-Uno speaker infatti non irradia necessariamente la stessa energia in ogni direzione.
+Si conservano separatamente primo arrivo affidabile, fase e dispersione temporale: la sola energia non basta per sincronizzare. Le formule geometriche di §2–§9 sono il caso di percorso diretto in campo libero, con correzioni di banda nulle; ostacoli e percorsi multipli richiedono $H_i$ e tempi misurati. In quel caso le superfici di uguale arrivo non sono necessariamente iperboloidi.
 
 ---
 
@@ -614,7 +576,7 @@ $$
 C'=\frac{1+C}{2}.
 $$
 
-Questa quantità può essere usata per decidere se due speaker possano collaborare nella stessa zona o debbano invece essere separati temporalmente.
+Questa quantità può contribuire a decidere se due speaker possano collaborare nella stessa zona. $\Delta\phi_{ij,b}$ deve includere fase dei trasferimenti, filtri e correzioni $\epsilon$ non già conteggiate in $\Delta t_{ij}$. Le bande prive di energia o confidenza non partecipano alla media. Uno score basso suggerisce di rivedere guadagni e copertura sotto il vincolo sui delay di §14, senza autorizzare separazioni temporali arbitrarie.
 
 ---
 
@@ -847,6 +809,33 @@ $$
 
 Questa misura permette di ottenere una distanza acustica anche senza conoscere esattamente la posizione geometrica dei peer.
 
+Se il percorso diretto è ostruito, questa è una lunghezza di percorso equivalente, non necessariamente la distanza euclidea. La misura deve inoltre separare offset di clock e latenze di acquisizione/emissione dal tempo di propagazione.
+
+### 14.1 Un ritardo comune, correzioni di banda limitate
+
+Per ogni banda attiva $b$ definiamo il ritardo comandato:
+
+$$
+\boxed{\delta_{i,b}=V_{d,i}+\epsilon_{i,b}},
+\qquad V_{d,i}=\delta_i.
+$$
+
+Fissiamo la convenzione $\min_b\epsilon_{i,b}=0$ e imponiamo:
+
+$$
+\boxed{0\le\epsilon_{i,b}\le\Delta_i^{\mathrm{band}}},
+\qquad
+\boxed{\max_b\delta_{i,b}-\min_b\delta_{i,b}\le\Delta_i^{\mathrm{band}}}.
+$$
+
+Il limite è sullo scarto **fra qualunque coppia di bande**, non soltanto fra bande adiacenti. Come parametro iniziale di progetto si può sperimentare $\Delta_i^{\mathrm{band}}\le3\,\mathrm{ms}$; non è una soglia universale di inudibilità né una garanzia di coerenza di fase. Il valore definitivo va validato per hardware, filtri e contenuto. Per esempio, correzioni di 0, 1 e 3 ms rispettano un limite di 3 ms; correzioni di 0, 2 e 4 ms lo violano anche se ogni scarto adiacente è soltanto 2 ms. In assenza di supporto o calibrazione affidabile, $\Delta_i^{\mathrm{band}}=0$ e tutte le bande condividono esattamente lo stesso ritardo.
+
+Il vincolo riguarda l'emissione della cassa, non le differenze di arrivo prodotte dall'ambiente: un'eco può essere molto più tarda e non autorizza un delay indipendente della relativa banda. Inoltre un equalizzatore a sei bande non implica sei linee di ritardo: le correzioni richiedono una realizzazione DSP compatibile, dichiarata in $\mathcal{K}_i$.
+
+La fase dei filtri e la risposta della cassa introducono a loro volta group delay ([Julius O. Smith — Phase and Group Delay](https://www.dsprelated.com/freebooks/filters/Phase_Group_Delay.html)). Perciò il solo limite sui parametri $\epsilon$ non basta: la calibrazione deve verificare anche la dispersione effettiva della catena di emissione, inclusi EQ e crossover, sulle bande utili e nelle zone di sovrapposizione. Se $\ell_{i,b}$ è il ritardo residuo calibrato della catena nella banda, rispetto alla latenza comune, si richiede anche $\max_b(\ell_{i,b}+\epsilon_{i,b})-\min_b(\ell_{i,b}+\epsilon_{i,b})\le\Delta_i^{\mathrm{band}}$. Le stime devono avere confidenza sufficiente e la verifica della risposta completa deve coprire la dispersione interna alle bande, che una sola media non descrive. Non si deve contare due volte la latenza comune né invertire automaticamente il group delay ambientale per ricavare $\epsilon$.
+
+Il solver temporale mantiene $V_{d,i}$ come variabile principale e usa eventuali $\epsilon_{i,b}$ soltanto per piccole correzioni calibrate. Se la coerenza richiede correzioni oltre il limite, si rivedono copertura e guadagni o si esclude la banda dalla collaborazione. Ogni soluzione deve essere causale e rientrare nel look-ahead disponibile. Nell'implementazione futura ritardi e istanti saranno interi in nanosecondi su clock monotono, applicati contro il clock audio hardware.
+
 ---
 
 ## 15. Frequenze non udibili
@@ -1012,81 +1001,42 @@ $$
 
 ## 18. Modello fisico completo
 
-Nel dominio delle frequenze la pressione risultante nel punto $k$ può essere descritta da:
+Sia $X(f)$ lo spettro del programma musicale e $W_{i,b}(f)$ la risposta complessa del filtro di banda, inclusa la sua fase. Il controllo della cassa è:
 
 $$
-\boxed{
-P_k(f)
-=
-\sum_i
-H_{ki}(f)
-A_i(f)
-e^{-j2\pi f\delta_i}
-}
+U_i(f)=\sum_{b=0}^{5}W_{i,b}(f)\,
+10^{V_{c,i,b}/20}\,e^{-j2\pi f\epsilon_{i,b}}.
 $$
 
-dove:
+I filtri sono progettati per ricostruire il segnale a guadagni unitari e correzioni nulle, con latenza comune nota. Nella formula $W_{i,b}$ è riferito al tempo di emissione: la latenza comune del banco, compensata dallo scheduler, è rimossa dalla sua fase; restano le differenze di fase fra bande. Questa è una possibile realizzazione a banco di filtri; altre architetture EQ devono fornire la propria risposta complessa equivalente.
+
+La pressione nel punto $\mathbf{x}_k$ è:
 
 $$
-H_{ki}(f)
+\boxed{P_k(f)=X(f)\sum_i H_i(\mathbf{x}_k,f)\,
+U_i(f)\,e^{-j2\pi fV_{d,i}}}.
 $$
 
-contiene:
+Qui $H_{ki}(f)=H_i(\mathbf{x}_k,f)$ è il trasferimento di §5. Non contiene i guadagni e i ritardi di controllo già espressi in $U_i$ e $V_{d,i}$. Le misure con controlli attivi devono tenerne conto e riferirsi alla stessa configurazione di riferimento, senza dividere per bande mute o non eccitate.
 
-propagazione, attenuazione, direttività, riflessioni, fase, assorbimento dell'ambiente e caratteristiche dello speaker.
-
-L'intensità è proporzionale a:
-
-$$
-|P_k(f)|^2.
-$$
-
-Questo è il modello più accurato, ma non necessariamente quello più conveniente per un'ottimizzazione continua su migliaia di peer.
+Il livello quadratico di pressione è proporzionale a $|P_k(f)|^2$ e include le interferenze. Solo in condizioni di propagazione appropriate lo si può convertire direttamente in intensità mediante l'impedenza acustica. È il modello da usare per verificare fase e transizioni fra bande; il modello energetico seguente è un'approssimazione per il controllo lento.
 
 ---
 
 ## 19. Modello semplificato per il controllo real-time
 
-Per il controllo lento di volume ed equalizzazione si può utilizzare un modello energetico.
-
-Definiamo:
+Definiamo $q_{i,b}=10^{V_{c,i,b}/10}$ come fattore di potenza **relativo** al livello di riferimento consentito dall'utente, non come potenza acustica assoluta. Per bande sufficientemente separate e contributi la cui interferenza è trascurabile o mediata:
 
 $$
-q_{i,b}
+\boxed{E_{k,b}\simeq E_b^{\mathrm{ref}}
+\sum_{i\in N(k)}c_{ki,b}q_{i,b}}.
 $$
 
-come potenza emessa dallo speaker $i$ nella banda $b$.
+$E_b^{\mathrm{ref}}$ è l'energia del programma nella banda; nelle formule di ottimizzazione successive $E_{k,b}$ e il target $T_{k,b}$ sono normalizzati per questa energia, così che $E_{k,b}\simeq\sum_i c_{ki,b}q_{i,b}$. Le bande senza energia utile non forniscono un errore affidabile. L'errore è $e_{k,b}=E_{k,b}-T_{k,b}$.
 
-La relazione misurata tra speaker $i$ e punto $k$ è:
+Con lo stesso programma emesso da più casse, i termini incrociati possono essere importanti: questo modello non prevede cancellazioni, rinforzi di fase o l'effetto dei delay. Il risultato va verificato con §18 nelle regioni di sovrapposizione.
 
-$$
-c_{ki,b}.
-$$
-
-La potenza percepita diventa approssimativamente:
-
-$$
-\boxed{
-E_{k,b}
-=
-\sum_{i\in N(k)}
-c_{ki,b}q_{i,b}
-}
-$$
-
-Il target è:
-
-$$
-T_{k,b}.
-$$
-
-L'errore:
-
-$$
-e_{k,b}
-=
-E_{k,b}-T_{k,b}.
-$$
+Le bande hanno guadagni distinti, ma condividono potenza disponibile, headroom e limiti hardware. Per quelle attive si impone $-24\le V_{c,i,b}\le0$ dB, quindi $10^{-24/10}\le q_{i,b}\le1$; una banda non supportata è esclusa e muta. I limiti hardware possono restringere ulteriormente l'insieme ammissibile. Il guadagno ricostruito, anche ai crossover e durante le transizioni, non deve amplificare rispetto al livello scelto dall'utente. Ogni aggiornamento di §21–§22 va proiettato su questi vincoli, inclusi quelli condivisi; un target irraggiungibile non autorizza boost.
 
 ---
 
@@ -1216,135 +1166,81 @@ $$
 
 ## 23. Conversione in volume + sei bande EQ
 
-Una volta ottenute le potenze:
+Per ogni banda attiva:
 
 $$
-q_{i,b}
+V_{c,i,b}=g_{i,b}=10\log_{10}(q_{i,b}).
 $$
 
-si convertono in dB:
+Con tutte e sei le bande attive, una parametrizzazione equivalente è:
 
 $$
-g_{i,b}
-=
-10\log_{10}(q_{i,b}).
+\boxed{V_i=\frac16\sum_{b=0}^{5}V_{c,i,b}},
+\qquad
+\boxed{\mathrm{EQ}_{i,b}=V_{c,i,b}-V_i}.
 $$
 
-Il volume globale può essere:
+Ne segue $\sum_b\mathrm{EQ}_{i,b}=0$. Con meno bande attive la media usa soltanto quelle; per le bande mute $q=0$ si conserva un flag di esclusione e non si calcola $\log(0)$.
 
-$$
-\boxed{
-V_i=
-\frac16\sum_{b=0}^{5}g_{i,b}
-}
-$$
+Un valore EQ relativo positivo non autorizza amplificazione: il controllo effettivo resta $V_i+\mathrm{EQ}_{i,b}=V_{c,i,b}\le0$ dB, con verifica della risposta ricostruita di §19. Sono sei controlli di livello distinti, non sette gradi di libertà. La regolarizzazione spettrale di §20 ne favorisce la continuità senza imporre che siano uguali.
 
-e quindi:
-
-$$
-\boxed{
-\mathrm{EQ}_{i,b}=g_{i,b}-V_i
-}
-$$
-
-ottenendo automaticamente:
-
-$$
-\sum_b \mathrm{EQ}_{i,b}\simeq0.
-$$
-
-L'EQ modifica quindi la forma dello spettro, mentre $V_i$ rappresenta il livello medio.
+Questa libertà sui livelli non si estende ai ritardi: $\delta_{i,b}=V_{d,i}+\epsilon_{i,b}$ conserva il vincolo comune di §14.
 
 ---
 
-## 24. Ottimizzazione temporale per zone
+## 24. Ottimizzazione temporale per zone e bande
 
-Discretizziamo l'ambiente in punti:
+Discretizziamo l'ambiente in punti $X=\{\mathbf{x}_1,\ldots,\mathbf{x}_M\}$. La zona $\Omega_{i,b}$ identifica i punti nei quali la banda $b$ della cassa $i$ contribuisce utilmente. Sia $\tau_{i,k,b}$ il primo arrivo affidabile stimato per quella banda, dopo la compensazione della latenza hardware comune; in campo libero ideale vale $d_i(\mathbf{x}_k)/c$.
 
-$$
-X=
-\{\mathbf{x}_1,\ldots,\mathbf{x}_M\}.
-$$
-
-Per ogni speaker definiamo una zona di responsabilità:
+Definiamo:
 
 $$
-\Omega_i.
+r_{i,k,b}=V_{d,i}+\epsilon_{i,b}+\tau_{i,k,b}-\Psi(\mathbf{x}_k),
 $$
 
-Cerchiamo il delay che minimizza:
-
 $$
-J_i^{\mathrm{time}}
-=
-\sum_{\mathbf{x}_k\in\Omega_i}
-w_{ik}
-\left[
-\delta_i+
-\frac{d_i(\mathbf{x}_k)}c
--
-\Psi(\mathbf{x}_k)
-\right]^2.
+J_i^{\mathrm{time}}=
+\sum_b\sum_{\mathbf{x}_k\in\Omega_{i,b}}
+w_{ikb}\,r_{i,k,b}^2.
 $$
 
-Se la zona è già assegnata, la soluzione possiede una forma particolarmente semplice:
+I pesi non negativi riflettono rilevanza acustica, confidenza e priorità di ascolto. Bande mute, misure inaffidabili e zone non coperte hanno peso nullo. A zone, pesi e correzioni $\epsilon$ fissati, il ritardo **comune** ottimale non vincolato è:
 
 $$
-\boxed{
-\delta_i^*
-=
-\frac{
-\sum_k
-w_{ik}
-\left[
-\Psi(\mathbf{x}_k)
--
-\frac{d_i(\mathbf{x}_k)}c
-\right]
-}{
-\sum_k w_{ik}
-}
-}
+\boxed{V_{d,i}^*=
+\frac{\sum_{k,b}w_{ikb}
+[\Psi(\mathbf{x}_k)-\tau_{i,k,b}-\epsilon_{i,b}]}
+{\sum_{k,b}w_{ikb}}}.
 $$
 
-Quindi non è necessario eseguire un solver pesante per ogni speaker.
+Si proietta poi il risultato sull'intervallo realizzabile dal buffer e dallo scheduler. Se il denominatore è nullo, si mantiene l'ultima configurazione valida o si sospende il contributo, senza inventare un ritardo. Con $\epsilon=0$ e tempi uguali fra bande si recupera la media pesata geometrica.
 
-Il delay ottimale è sostanzialmente la media pesata del delay necessario nella sua zona.
+Le eventuali correzioni per banda vengono ottimizzate congiuntamente sotto il limite di §14; non si risolvono sei problemi temporali indipendenti. Un primo arrivo rilevato in una sola banda non dimostra automaticamente coerenza broadband: fase, crossover ed echi restano da verificare con §18 e §27.
 
 ---
 
-## 25. Zone di copertura
+## 25. Zone di copertura per frequenza
 
-L'ambiente può essere diviso attraverso una variante acustica dei diagrammi di Voronoi.
+La copertura è un volume 3D dipendente dalla banda, anche se una visualizzazione può mostrarne una sezione sul piano degli ascoltatori. Non è necessariamente un cono o una regione connessa.
 
-Non utilizziamo soltanto la distanza.
-
-Definiamo uno score:
+Per ogni banda definiamo uno score di progetto:
 
 $$
-S_i(\mathbf{x})
-=
-F
-\left(
-d_i,
-D_i,
-P_i,
-H_i,
-r_i
-\right).
+S_{i,b}(\mathbf{x})=F_b\left(
+c_{i,b}(\mathbf{x}),q_{i,b},r_{i,b}(\mathbf{x}),
+\mathrm{confidence}_{i,b}(\mathbf{x}),\mathcal{K}_i
+\right),
 $$
 
-Il punto viene assegnato allo speaker con score maggiore:
+che considera contributo previsto, errore temporale, affidabilità e capacità effettive. Fra le casse ammissibili:
 
 $$
-\operatorname{owner}(\mathbf{x})
-=
-\arg\max_i S_i(\mathbf{x}).
+\operatorname{owner}_b(\mathbf{x})=\arg\max_i S_{i,b}(\mathbf{x}).
 $$
 
-È possibile permettere due o tre owner nelle zone di transizione.
+Se nessuna cassa è idonea, il punto resta non coperto in quella banda. Sono possibili più owner nelle transizioni, dopo verifica della coerenza. Un punto può ricevere i bassi soprattutto da una cassa e gli alti da un'altra, ma tutte le assegnazioni devono rispettare i ritardi comuni dei rispettivi speaker.
 
-Queste regioni sono precisamente quelle dove diventano importanti le superfici di reset.
+Queste mappe sono obiettivi e pesi del solver: un solo $V_{c,i,b}$ agisce su tutta la mappa della cassa in quella banda. Non permette di impostare volumi diversi punto per punto o di orientare elettronicamente un diffusore privo di tale capacità. Analogamente, i pesi spaziali del handoff in §26 descrivono una transizione da approssimare tramite le sorgenti disponibili, non un controllo indipendente del volume in ogni punto.
 
 ---
 
@@ -1529,12 +1425,18 @@ struct SpeakerState {
     id
 
     position[3]
-    orientation[3]
+    orientationQuaternion[4]
+    directivityModel                 // D_i(direction, frequency)
+    capabilities                    // supported bands, limits, DSP support
+    localTransferMap                // H_i(position, frequency), confidence
+    coverageZonesByBand[6]
 
-    globalVolumeDb
-    eqDb[6]
+    bandGainDb[6]                    // V_c,i,b; canonical level controls
+    activeBand[6]
 
-    emissionOffset
+    emissionOffsetNs                // V_d,i; common to all bands
+    bandDelayCorrectionNs[6]         // epsilon_i,b; zero by default
+    maxBandDelaySpreadNs             // calibrated limit, at most 3 ms in trial
 
     clockOffset
     clockDrift
@@ -1553,11 +1455,11 @@ struct AcousticLink {
     peerId
 
     magnitude[6]
-    directDelay
-    groupDelay[6]
+    firstArrivalNs[6]
+    groupDelayNs[6]
 
-    confidence
-    lastMeasurement
+    confidence[6]
+    lastMeasurementMonotonicNs
 
     pilotResource
 }
@@ -1583,10 +1485,10 @@ function processMicrophoneBlock(samples):
 
         h = IFFT(H)
 
-        directDelay =
-            detectFirstReliableArrival(h)
-
         for band in 0..5:
+
+            firstArrivalNs[band] =
+                detectFirstReliableArrivalInBand(h, BAND[band])
 
             magnitude[band] =
                 rmsMagnitude(
@@ -1594,14 +1496,14 @@ function processMicrophoneBlock(samples):
                     BAND[band]
                 )
 
-            groupDelay[band] =
-                estimateGroupDelay(
+            groupDelayNs[band] =
+                estimateGroupDelayNs(
                     H,
                     BAND[band]
                 )
 
         confidence =
-            estimateSNRAndCoherence(
+            estimateBandSNRAndCoherence(
                 H,
                 peer
             )
@@ -1609,8 +1511,8 @@ function processMicrophoneBlock(samples):
         updateLinkEMA(
             peer,
             magnitude,
-            directDelay,
-            groupDelay,
+            firstArrivalNs,
+            groupDelayNs,
             confidence
         )
 ```
@@ -1634,8 +1536,7 @@ function rebuildAcousticNeighbours():
     for link in measuredLinks:
 
         influence =
-            link.confidence
-            * max(link.magnitude)
+            max(link.confidence * link.magnitude)
             * freshness(link)
 
         link.score = influence
@@ -1654,8 +1555,8 @@ Con:
 ```pseudo
 freshness(link) =
     exp(
-        -(now - link.lastMeasurement)
-        / STALE_TIME_CONSTANT
+        -(nowMonotonicNs - link.lastMeasurementMonotonicNs)
+        / STALE_TIME_CONSTANT_NS
     )
 ```
 
@@ -1666,45 +1567,39 @@ freshness(link) =
 ```pseudo
 function updateEmissionDelay(speaker):
 
-    numerator   = 0
+    numerator = 0
     denominator = 0
 
-    for point in speaker.coverageZone:
+    for band in indicesWhere(speaker.activeBand):
+        for point in speaker.coverageZonesByBand[band]:
 
-        desiredArrival =
-            desiredTimeField(point)
+            propagationNs =
+                reliableFirstArrivalNs(speaker, point, band)
 
-        propagation =
-            distance(
-                speaker.position,
-                point.position
-            ) / speedOfSound
+            weight = acousticWeightAndConfidence(speaker, point, band)
+            if propagationNs is unknown or weight <= 0:
+                continue
 
-        requiredOffset =
-            desiredArrival
-            - propagation
+            requiredOffsetNs =
+                desiredTimeFieldNs(point)
+                - propagationNs
+                - speaker.bandDelayCorrectionNs[band]
 
-        weight =
-            point.weight
+            numerator += weight * requiredOffsetNs
+            denominator += weight
 
-        numerator +=
-            weight * requiredOffset
+    if denominator == 0:
+        return keepLastValidConfigurationOrSuspend()
 
-        denominator +=
-            weight
+    targetOffsetNs =
+        projectToFeasibleSchedule(roundNs(numerator / denominator))
 
-    targetOffset =
-        numerator / denominator
+    stageSmoothCommonDelay(targetOffsetNs)
+    validateEffectiveBandDelaySpread()
 
-    speaker.emissionOffset =
-        smooth(
-            speaker.emissionOffset,
-            targetOffset,
-            DELAY_ADAPT_RATE
-        )
 ```
 
-Le variazioni devono essere molto lente oppure applicate soltanto sui confini dei blocchi audio.
+Le variazioni devono essere graduali e rispettare i vincoli anche durante la transizione; applicare un salto sul confine di un blocco non basta a evitare artefatti. Le medie pesate dello pseudo-codice richiedono aritmetica che preservi la precisione dei nanosecondi, senza convertire timestamp assoluti in floating point.
 
 Il realtime audio non deve ricevere discontinuità temporali.
 
@@ -1721,21 +1616,19 @@ function optimizeSpeakerEQ():
     for peer in neighbours:
 
         age =
-            now - peer.lastMeasurement
+            nowMonotonicNs - peer.lastMeasurementMonotonicNs
 
         ageWeight =
-            exp(-age / MEASUREMENT_TAU)
-
-        confidence =
-            peer.confidence * ageWeight
+            exp(-age / MEASUREMENT_TAU_NS)
 
         residual =
             peer.latestAcousticResidual
 
-        for band in 0..5:
+        for band in activeBands:
 
+            confidence = peer.confidence[band] * ageWeight
             coupling =
-                peer.magnitude[band]
+                peer.magnitude[band] ** 2
 
             gradient[band] +=
                 confidence
@@ -1797,7 +1690,9 @@ function optimizeSpeakerEQ():
                 CONTROL_SMOOTHING
             )
 
-    convertPowerToVolumeAndEQ()
+    power[inactiveBands] = 0
+    power = projectToJointHardwareAndReconstructionLimits(power)
+    convertPowerToBandGainsAndOptionalVolumeEQ()
 ```
 
 ---
@@ -1814,11 +1709,10 @@ AUDIO CALLBACK
 
         discipline local sample clock
 
-        apply fractional delay
+        apply common fractional delay
 
-        apply global volume
-
-        apply 6-band EQ
+        apply prevalidated six-band filters, gains
+        and bounded optional band delay corrections
 
         output to DAC
 ```
@@ -2034,13 +1928,14 @@ struct AcousticStatePacket {
 
     speakerId
 
-    timestamp
+    timestampMonotonicNs
 
     residual[6]
 
-    outputPower[6]
+    relativeBandPower[6]
 
-    emissionOffset
+    emissionOffsetNs
+    bandDelayCorrectionNs[6]
 
     clockQuality
 
@@ -2110,7 +2005,7 @@ $$
 
 ## 40. Cambio di configurazione significativo
 
-Se uno speaker viene spostato, spento oppure aggiunto, il sistema non deve immediatamente modificare tutto.
+Se uno speaker viene spostato, ruotato, spento oppure aggiunto, o cambia un ostacolo significativo, il sistema non deve immediatamente modificare tutto.
 
 Si calcola un indicatore:
 
@@ -2169,6 +2064,8 @@ while running:
 
     estimateAcousticLinks()
 
+    updateLocalFrequencyDependentTransferMap()
+
     pruneAcousticGraph()
 
     if topologyChangedSignificantly():
@@ -2189,10 +2086,12 @@ while running:
 
     optimizeVolumeAndSixBandEQ()
 
+    validateJointGainAndBandDelayConstraints()
+
     smoothlyCommitNewParameters()
 ```
 
-Il realtime audio esegue parallelamente:
+Il realtime audio esegue parallelamente una configurazione già validata; filtri, buffer e linee di ritardo sono preallocati. La latenza comune del DSP è inclusa nella compensazione di output dello scheduler:
 
 ```pseudo
 audioCallback():
@@ -2209,18 +2108,14 @@ audioCallback():
     frame =
         fractionalDelay(
             frame,
-            emissionOffset
+            emissionOffsetNs
         )
 
     frame =
-        applySixBandEQ(
+        applyPrevalidatedBandFilterBank(
             frame,
-            eqDb
-        )
-
-    frame *=
-        dbToLinear(
-            globalVolumeDb
+            bandGainDb,
+            bandDelayCorrectionNs
         )
 
     output(frame)
@@ -2284,7 +2179,7 @@ $$
 \Delta t_{ij}(\mathbf{x})\simeq0.
 $$
 
-Un reset di fase per la banda $b$:
+Nel caso geometrico ideale, con fase residua nulla, un reset di fase per la banda $b$:
 
 $$
 \operatorname{wrap}
@@ -2324,7 +2219,7 @@ C_{ij}>C_{\mathrm{min}}.
 }
 $$
 
-Queste regioni sono i punti ideali per trasferire progressivamente la responsabilità del fronte sonoro da uno speaker all'altro.
+Nel modello generale si verifica la differenza di fase completa di §18 e si usano gli arrivi per banda di §24. Queste regioni sono candidate al trasferimento progressivo della responsabilità del fronte sonoro da uno speaker all'altro, entro i limiti dei controlli disponibili.
 
 ---
 
@@ -2393,7 +2288,7 @@ clock + drift + scheduling
 
 SPATIOTEMPORAL LAYER
         ↓
-posizioni + delay + reset surfaces
+posizioni + radiazione 3D + delay comune + reset surfaces
         ↓
 campo di propagazione desiderato
 
@@ -2403,7 +2298,7 @@ microfoni + FFT + pilot
         ↓
 H(f)
         ↓
-6-band EQ + volume + coverage zones
+guadagni per banda + correzioni temporali limitate + copertura 3D per banda
 ```
 
 La parte P2P garantisce che l'informazione sia già disponibile.

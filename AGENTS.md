@@ -225,6 +225,10 @@ Normative synchronization model:
 - §7 automatic calibration (**Planned**).
 - §8 nearby discovery and reach: phones are players by default and auto-join the nearest party in reach (**Planned**).
 
+### [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)
+
+Exploratory, unimplemented model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. It does not replace `docs/PROTOCOL.md` or define implemented wire messages. The illustrative 3 ms inter-band limit requires validation.
+
 ### [`docs/BRIDGE.md`](docs/BRIDGE.md)
 
 Phone web UI ↔ native bridge v1: origins, envelopes, error codes, and methods. The v1 methods are `app.info` plus **diagnostics only**. §4 lists the **Planned** discovery methods (`party.nearby`, `party.join`, `party.leave`) that the player screen already calls.
@@ -516,6 +520,7 @@ Known test gaps:
 5. Phone DJ mode (hosting from a phone), reached from Settings.
 6. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
 7. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
+8. Explore frequency-dependent 3D coverage and coupled band delays in [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md); validate hardware/filter limits before adopting any part as a shared contract.
 
 ## Task Start and Handoff Checklist
 
