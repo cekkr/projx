@@ -394,6 +394,29 @@ export function playbackStats(run: DeliveryRun, network: NetworkSpec, device: De
   };
 }
 
+/**
+ * When a phone playing at `delayS` is frozen during the played part of a run: runs of frames that
+ * missed its deadline for longer than concealment hides (as `playbackStats` counts them), as
+ * [start, end) seconds from the start of play. Ideal delivery never freezes.
+ */
+export function freezeIntervals(run: DeliveryRun, network: NetworkSpec, device: Device, delayS: number, paLatencyS: number): Array<[number, number]> {
+  const series = run.availability.get(device.id);
+  if (!series || run.playFrames === 0 || run.mode === 'ideal') return [];
+  const deadline = delayS + paLatencyS - device.outputLatencyS - (device.external?.latencyS ?? 0) - network.decodeS;
+  const intervals: Array<[number, number]> = [];
+  let gapStart = -1;
+  const end = run.measureFrames + run.playFrames;
+  for (let n = run.measureFrames; n <= end; n++) {
+    const missed = n < end && series[n]! > deadline;
+    if (missed && gapStart < 0) gapStart = n;
+    if (!missed && gapStart >= 0) {
+      if (n - gapStart > CONCEALED_FRAMES) intervals.push([round((gapStart - run.measureFrames) * run.frameS, 3), round((n - run.measureFrames) * run.frameS, 3)]);
+      gapStart = -1;
+    }
+  }
+  return intervals;
+}
+
 function phoneLink(scene: Scene, network: NetworkSpec, device: Device): PhoneLink {
   const normal = gaussian(mulberry32(hashSeed(`signal:${device.id}`, scene.seed)));
   let cell: CellSite | null = null;

@@ -30,6 +30,8 @@ import { digitalToSpl, localTime, pathLengthRate, renderMix, signalPaths } from 
 const WINDOW_S = 1.5;
 const PRE_ROLL_S = 0.05;
 const SLOT_S = WINDOW_S + 0.2;
+/** A device's own announce and its output check time its route within this, or the check wins. */
+const SELF_LATENCY_AGREEMENT_S = 0.02;
 /**
  * How far a device's announce carries, from its level: about 60 m for a phone's 72 dB, plus 2.5 m per
  * extra dB (air takes about 0.4 dB/m near 19 kHz). Two devices closer than the sum of their ranges
@@ -383,10 +385,14 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   const checks = new Map((options.soundings?.devices ?? []).map((check) => [check.deviceId, check]));
   const latencyEstimate = devices.map((device, e) => {
     const heard = arrival[e]![e];
-    if (heard !== null && heard !== undefined) return selfLatency(heard, commandLocal[e]!, assumedSelf(device), cAssumed);
-    // A route that cannot carry the announce (a Bluetooth codec's cut): the output check heard it.
-    const checked = checks.get(device.id)?.latency.estimatedMs;
-    return checked === null || checked === undefined ? null : checked / 1000;
+    const checkedMs = checks.get(device.id)?.latency.estimatedMs;
+    const checked = checkedMs === null || checkedMs === undefined ? null : checkedMs / 1000;
+    const announced = heard === null || heard === undefined ? null : selfLatency(heard, commandLocal[e]!, assumedSelf(device), cAssumed);
+    // A route that cannot carry the announce (a Bluetooth codec's cut, a subwoofer) is timed by its output
+    // check. Its own code may still seem to be heard: a louder neighbour's cross-talk, hundreds of
+    // milliseconds off. The check timed the route itself, so it wins when the two disagree.
+    if (announced === null || (checked !== null && Math.abs(announced - checked) > SELF_LATENCY_AGREEMENT_S)) return checked;
+    return announced;
   });
   // A receiver converts its local arrival time to the reference clock with its §2 clock estimate,
   // which is off by its residual sync error.

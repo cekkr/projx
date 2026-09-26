@@ -18,7 +18,7 @@
 import type { Dsp } from 'appx-dsp';
 import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../world/atmosphere.ts';
-import { axisOf, devicePosition, directivityDb, directivityOf, micPosition, micResponseDb, sourceOf, speakerResponseDb } from '../world/propagation.ts';
+import { axisOf, BLUETOOTH_DIRECTIVITY, devicePosition, directivityDb, directivityOf, micPosition, micResponseDb, sourceOf, speakerResponseDb } from '../world/propagation.ts';
 import { hashSeed, mulberry32 } from '../world/random.ts';
 import type { Device, Scene } from '../world/scene.ts';
 import type { Vec3 } from '../world/terrain.ts';
@@ -82,7 +82,8 @@ export interface NeighbourBands {
 
 export interface SoundingResult {
   deviceId: string;
-  route: 'own' | 'bluetooth';
+  /** The loudspeaker it played through: its own, or an external one over Bluetooth or a cable. */
+  route: 'own' | 'bluetooth' | 'wired';
   latency: { estimatedMs: number | null; trueMs: number };
   /** What its own microphone heard per band, dB SPL (null: not heard). */
   own: Array<{ band: number; receivedDb: number | null }>;
@@ -220,7 +221,7 @@ export function runSoundings(scene: Scene, dsp: Dsp, options: SoundingOptions = 
 
     return {
       deviceId: device.id,
-      route: source.external ? 'bluetooth' : 'own',
+      route: device.external?.kind ?? 'own',
       latency: {
         estimatedMs: latency === null ? null : round(latency * 1000, 2),
         trueMs: round(source.outputLatencyS * 1000, 2),
@@ -258,8 +259,8 @@ const PATTERN_BANDS = [4, 5] as const;
 
 /**
  * The axis that best explains how bands 4 and 5 fall against band 3 at each neighbour, from the
- * device's own pattern model (factory data for its own loudspeaker; a generic one for a Bluetooth
- * speaker) and the directions to the neighbours' coarse positions. For its own loudspeaker the route's
+ * device's own pattern model (factory data for its own loudspeaker; a generic portable speaker's for
+ * an external route) and the directions to the neighbours' coarse positions. For its own loudspeaker the route's
  * response is known, so a treble deficit shared by every neighbour means an axis pointing away from
  * all of them (up or down); for a Bluetooth speaker the response is unknown, so only differences
  * between neighbours count, and up cannot be told from a dull speaker.
@@ -274,9 +275,10 @@ function estimateAxis(
   const usable = neighbours.filter((neighbour) => [3, ...PATTERN_BANDS].every((band) => neighbour.bands[band]!.levelDb !== null));
   if (usable.length < 3) return null;
   const at = coarse.get(device.id)!;
-  // For its own loudspeaker the device knows the response; a Bluetooth speaker's is unknown.
+  // For its own loudspeaker the device knows the response and the pattern; an external speaker's are
+  // unknown (the OS names a route, not a model), so it fits a generic portable speaker's pattern.
   const known = !source.external;
-  const radiator = { kind: source.kind, facingDeg: 0, tiltDeg: 0, directivity: directivityOf(source) };
+  const radiator = { kind: source.kind, facingDeg: 0, tiltDeg: 0, directivity: known ? directivityOf(source) : BLUETOOTH_DIRECTIVITY };
   const origin: Vec3 = { x: at.x, y: at.y, z: at.z };
   let best: { axis: (typeof AXES)[number]; cost: number } | null = null;
   for (const axis of AXES) {

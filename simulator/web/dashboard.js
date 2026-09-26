@@ -2,6 +2,8 @@
 // devices and change the air and probe, and shows the calibration report. Display only: every
 // number comes from the simulator's API.
 
+import { createListenPanel } from '/web/listen.js';
+
 const $ = (id) => document.getElementById(id);
 
 /** Element builder; text children become text nodes (no HTML parsing of API data). */
@@ -39,6 +41,8 @@ let selected = '';
 let shownPhone = '';
 let drag = null;
 let settingsBuilt = false;
+const listening = createListenPanel({ root: $('listen'), h, api, getState: () => state, onChange: () => draw() });
+listening.bindSelected(() => state?.scene.devices.find((device) => device.id === selected));
 
 // ---- geometry ------------------------------------------------------------------------------
 
@@ -332,7 +336,7 @@ function draw() {
       drawAxis(cx, cy, device, device.kind === 'pa' ? '#a78bfa' : '#e2e8f0', device.kind === 'pa' ? 22 : 13, ratio);
     }
     if (device.external) {
-      // The Bluetooth speaker the phone plays through, and its own axis.
+      // The external speaker the phone plays through (Bluetooth or a cable), its coverage, and its axis.
       const [bx, by] = toCanvas(device.x + device.external.dx, device.y + device.external.dy);
       context.strokeStyle = '#38bdf8';
       context.lineWidth = 1 * ratio;
@@ -342,6 +346,7 @@ function draw() {
       context.lineTo(bx, by);
       context.stroke();
       context.setLineDash([]);
+      drawCoverage(bx, by, device.external, ratio);
       context.fillStyle = '#38bdf8';
       context.fillRect(bx - 4 * ratio, by - 4 * ratio, 8 * ratio, 8 * ratio);
       drawAxis(bx, by, device.external, '#38bdf8', 13, ratio);
@@ -368,6 +373,7 @@ function draw() {
     const crowded = state.scene.devices.length > 30 && device.kind === 'phone' && device.id !== selected;
     if (!crowded) context.fillText(role ? `${device.name} · ${role}` : device.name, cx + 11 * ratio, cy - 8 * ratio);
   }
+  listening.drawMarker(context, toCanvas, ratio);
 }
 
 /**
@@ -394,6 +400,23 @@ function drawAxis(cx, cy, speaker, color, length, ratio) {
     context.stroke();
     context.setLineDash([]);
   }
+}
+
+/**
+ * A catalogue speaker's nominal horizontal coverage as a faint wedge around its axis (none when it
+ * covers all around or faces up or down, where the wedge would mislead).
+ */
+function drawCoverage(cx, cy, speaker, ratio) {
+  const coverage = speaker.directivity?.coverage;
+  if (!coverage || coverage.horizontalDeg >= 360 || Math.abs(speaker.tiltDeg ?? 0) >= 60) return;
+  const axis = ((speaker.facingDeg - 90) * Math.PI) / 180;
+  const half = ((coverage.horizontalDeg / 2) * Math.PI) / 180;
+  context.fillStyle = 'rgba(56, 189, 248, 0.16)';
+  context.beginPath();
+  context.moveTo(cx, cy);
+  context.arc(cx, cy, 34 * ratio, axis - half, axis + half);
+  context.closePath();
+  context.fill();
 }
 
 /** Where a loudspeaker points, in words. */
@@ -616,7 +639,10 @@ function renderDevicePanel() {
   items.push(['Loudspeaker', `${device.speaker.lowCutHz} Hz – ${(device.speaker.highCutHz / 1000).toFixed(1)} kHz, drive ${device.speaker.drive}, ${orientation(device)}`]);
   if (device.external) {
     const route = device.external;
-    items.push(['Plays through', `${route.name}: ${route.speaker.lowCutHz} Hz – ${(route.speaker.highCutHz / 1000).toFixed(1)} kHz, codec cut ${(route.codecCutHz / 1000).toFixed(1)} kHz, +${(route.latencyS * 1000).toFixed(0)} ms, ${orientation(route)}`]);
+    const coverage = route.directivity?.coverage;
+    items.push(['Plays through', `${route.name} (${route.kind}): ${route.programLevelDb} dB at 1 m, ${route.speaker.lowCutHz} Hz – ${(route.speaker.highCutHz / 1000).toFixed(1)} kHz, `
+      + `${route.codecCutHz ? `codec cut ${(route.codecCutHz / 1000).toFixed(1)} kHz` : 'no codec'}, +${(route.latencyS * 1000).toFixed(0)} ms, `
+      + `${coverage ? `covers ${coverage.horizontalDeg}° × ${coverage.verticalDeg}°, ` : ''}${orientation(route)}`]);
   }
   const check = state.soundings?.devices.find((entry) => entry.deviceId === device.id);
   if (check) {
@@ -735,6 +761,7 @@ async function refresh() {
       fieldImage = buildFieldImage();
     }
     if (!drag) render();
+    listening.update();
   } catch (error) {
     $('status').textContent = `Simulator unreachable: ${error.message}`;
   }
@@ -763,8 +790,13 @@ function deviceAt(event) {
 
 canvas.addEventListener('pointerdown', (event) => {
   if (!state) return;
-  const { device } = deviceAt(event);
-  if (!device) return;
+  const { device, cx, cy } = deviceAt(event);
+  if (!device) {
+    // Empty ground: the listening panel's listener stands here.
+    const [x, y] = view().toWorld(cx, cy);
+    listening.place(x, y);
+    return;
+  }
   select(device.id);
   drag = { device, moved: false };
   canvas.dataset.drag = 'true';

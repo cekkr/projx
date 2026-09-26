@@ -31,5 +31,9 @@ export function describeError(error) {
   if (error?.code === 'bridge_unavailable') {
     return 'Browser preview: values appear only inside the AppX app.';
   }
+  // Helper errors reach the screen through party.join (BRIDGE §4); their messages are for developers.
+  if (error?.code === 'session_not_found') {
+    return 'No party has that code. Check it with the DJ and try again.';
+  }
   return error?.message ? String(error.message) : 'Something went wrong.';
 }

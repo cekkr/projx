@@ -12,6 +12,7 @@ For a guided reading, start with the final sections: they develop the reasoning 
 | [§51 — Speaker weights](#speaker-weights) | Leaders, followers that follow the flow, islands, and groups; why low weight can leave the equations. |
 | [§52 — Orientation and output routes](#orientation-and-routes) | Loudspeakers pointing anywhere (up included), Bluetooth speakers, and the per-band output check. |
 | [§53 — Shared pilots and rate-matched detection](#shared-pilots) | Inaudible pilots described over the network, FFT limits, and reading recordings faster or slower to match them. |
+| [§55 — Guests' loudspeakers](#guests-loudspeakers) | Speakers by power, aperture, and aim against the PA: where they echo, the echo-safe level, stacks, and far components. |
 
 ## 1. Objective
 
@@ -3049,3 +3050,15 @@ The adopted, normative form of this section is [`PROTOCOL.md` §10](PROTOCOL.md#
 - **Bluetooth near the booth.** The DJ laptop's seed, forwarded for three hops, gets the program to booth phones sooner than a crowded cell does (a median bound under 60 % of the cell's). Over TCP, the farthest `late` phone falls from 436 m to 216 m.
 - **Bluetooth in a saturated cell.** At a crowd rush (the stage mast above 99 % load for 20 s), TCP to every phone froze 15.0 s per phone-minute. Bluetooth repair alone barely helped (11.0 s): every phone on the cell misses the same frames. Offload to elected feeders put 78 of 130 phones on the cells and cut it to 4.5 s, because each relay takes every frame from the first of two or more feeders. With datagrams instead of TCP, 0.74 s.
 - **Crowds of friends.** Two phones a metre apart are never coherent at both microphones, so the planner thins every group to one speaker. Its exclusion limit must therefore apply per component: with the old per-solve limit of 8, the first eight thinnings left every other group unplanned and silent.
+
+<a id="guests-loudspeakers"></a>
+
+## 55. Guests' loudspeakers: power, aperture, and aim
+
+Guests do not only bring phones. The simulator's catalogue (`simulator/src/world/speakers.ts`) adds a mini and a 360° Bluetooth speaker, a party boombox, an active PA top with a horn, a column array, and a subwoofer, each with a power (music at 1 m on axis), a passband, and an aperture: the nominal −6 dB coverage, horizontal × vertical. The §5.1 pattern takes one order per plane, $n = \ln 10^{-0.6} / (2 \ln \tfrac{1+\cos(\theta/2)}{2})$ for a coverage $\theta$ (180° gives 1, 90° about 4.4, 360° gives 0), and the two planes multiply. The garden scene puts one of each on a lawn; a sweep moves one at a time 40–240 m out on the PA's axis, on the PA's wavefront at its own position. The figures are generated in [`simulator/RESULTS.md`](../simulator/RESULTS.md#speakers-against-the-pa):
+
+- **The echo is upstream.** On the wavefront a speaker is in step downstream and late upstream by up to twice the listener's distance over $c$. Its power sets how far that reaches, its aim how much of it goes upstream, and its aperture how much leaks there when it is aimed back.
+- **An echo-safe level.** The loudest gain that keeps strong echoes (a copy over 50 ms off, within 10 dB) on at most 1 % of the listeners puts the speaker's on-axis level at 1 m a fixed margin over the PA's level where it stands: about 22–24 dB aimed with the flow, 15 dB aimed back, 12–15 dB for an omnidirectional speaker, at 40, 80, and 160 m alike. This is a candidate first rule for the level optimizer (§19–§22), looser than §51's follower cap. A speaker that needs more than the −24 dB band-gain floor (a PA top or column 160 m out, a subwoofer 80 m out) cannot be made safe by a plan.
+- **Aim matters for what a speaker adds.** At its echo-safe level, a speaker aimed back at the PA reinforces almost nothing, while one aimed with the flow reinforces up to 13.5 % of the listeners around it. The output check (§52) fits an unknown speaker's axis only roughly (0° to 145° off with a generic pattern); fitting its aperture too is open.
+- **Routes the announce cannot use.** A subwoofer reproduces no announce band, and its own code seemed heard through a neighbour's cross-talk, 330 ms off; its output check timed it right. A route's latency should come from the output check whenever the two disagree.
+- **Stacks and far components.** A top and a subwoofer on two phones metres apart are incoherent like two friends' phones, and the planner excluded both. A component beyond the PA's announce, with no PA observation, was anchored at 0 ms: 0.39 s ahead of the PA's sound, which is audible there. Both are open planner decisions (see the root `AGENTS.md`, Known Gaps).

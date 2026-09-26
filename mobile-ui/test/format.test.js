@@ -24,3 +24,7 @@ test('describeError explains the browser preview case', () => {
   assert.equal(describeError(new Error('bad input')), 'bad input');
   assert.equal(describeError(undefined), 'Something went wrong.');
 });
+
+test('describeError explains an unknown party code instead of the helper message', () => {
+  assert.equal(describeError({ code: 'session_not_found', message: 'no session ZZZZZZ' }), 'No party has that code. Check it with the DJ and try again.');
+});

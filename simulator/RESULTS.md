@@ -116,3 +116,137 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 | Stage mast | 59 | 88 % | 99 % | 406 ms |
 | Camping mast | 19 | 65 % | 78 % | 15 ms |
 
+## Garden
+
+`--scene garden`: a PA and 10 phones on a flat lawn, each guest playing through a different loudspeaker from the catalogue (`world/speakers.ts`): kinds, powers (music at 1 m on axis at full volume), apertures (−6 dB coverage, horizontal × vertical), and aims against the flow of the PA's sound past them (0° is away from the PA, 180° back at it). Coded announces with output checks, delivery `ideal`, the PA's look-ahead 0 (the DJ app as it is). The same round is planned again without the subwoofer, as if the stack's two speakers were one.
+
+"Latency error": the round's estimate of the route's output latency minus the truth; an external route's is biased by its distance from the phone over c, which cancels in playback. "Bands": the §9 bands the output check measured / truly reproduced (40 Hz → 16 kHz). "Axis error": the axis fitted from the bands' balance at the neighbours, from a generic portable speaker's pattern for an external route. "Heard at": other microphones with an observation of it. "PA heard": whether its own microphone timed the PA. "PA arrival": when the PA's sound reaches its loudspeaker (its wavefront).
+
+| Phone | Plays through | Power | Aperture | Aim | Latency error | Bands | Axis error | Heard at | PA heard | Planned | Planned without the sub | PA arrival |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Dance floor phone | its own loudspeaker | 88 dB | 180° × 180° | 177° | 0.1 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 5 | yes | aligned 89.0 ms | aligned 89.0 ms | 89.2 ms |
+| Table mini | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | 135° | 3.3 ms | ▯▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 117.8 ms | aligned 117.8 ms | 121.4 ms |
+| Picnic 360° | 360° Bluetooth speaker (bluetooth) | 98 dB | 360° × 60° | 33° | 5.1 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 212.6 ms | aligned 212.6 ms | 215.0 ms |
+| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° | 9 | yes | aligned 240.3 ms | aligned 240.3 ms | 240.6 ms |
+| Boombox facing the stage | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 180° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 45° | 8 | yes | aligned 263.5 ms | aligned 263.5 ms | 259.6 ms |
+| Back lawn PA top | Active PA top (12" + horn) (wired) | 124 dB | 90° × 50° | 0° | 9.4 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 145° | 10 | no | excluded — | aligned 0.0 ms | 394.7 ms |
+| Back lawn sub | Subwoofer (18") (wired) | 124 dB | 360° × 360° | 2° | 8.9 ms | ▮▯▯▯▯▯ / ▮▮▯▯▯▯ | — | 4 | no | excluded — | — — | 394.9 ms |
+| Terrace column | Column array (1.2 m) (wired) | 118 dB | 120° × 20° | 108° | 2.7 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 49° | 7 | no | excluded — | late — | 375.6 ms |
+| Mini face up on the grass | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | up | 4.5 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 0 | yes | wavefront 254.7 ms | wavefront 254.7 ms | 253.8 ms |
+| Lone phone by the hedge | its own loudspeaker | 88 dB | 180° × 180° | 57° | -0.0 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 4 | no | unmeasured — | aligned 168.1 ms | 392.3 ms |
+
+## Speakers against the PA
+
+One speaker at a time on a flat lawn, 80 m out on the axis of the garden's PA (118 dB), playing on the PA's wavefront at its own position (what §9 and §10 plan for it). Listeners on a 3 m grid within 60 m of it, direct sound only, at 1 kHz (a subwoofer at 63 Hz). "Reinforced": it adds at least 1 dB within 5 ms of the PA. "Smeared": it adds at least 1 dB 5–50 ms off. "Echo" / "strong echo": a copy more than 50 ms off the louder one, within 20 dB (as the dashboard's echo map) / within 10 dB of it. "Most added": the largest level it adds anywhere. See [`world/coverage.ts`](src/world/coverage.ts).
+
+### Kind and aim, at full volume
+
+| Speaker | Power | Aim | Reinforced | Smeared | Echo | Strong echo | Louder than the PA | Most added |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Phone (its own loudspeaker) | 88 dB | with the flow (away from the PA) | 0.2 % | 0.2 % | 4.1 % | 0.0 % | 0.0 % | +2.6 dB |
+| Phone (its own loudspeaker) | 88 dB | across the flow | 0.2 % | 0.3 % | 4.7 % | 0.0 % | 0.0 % | +2.5 dB |
+| Phone (its own loudspeaker) | 88 dB | back at the PA | 0.2 % | 0.4 % | 4.9 % | 0.0 % | 0.0 % | +2.3 dB |
+| Phone (its own loudspeaker) | 88 dB | up | 0.2 % | 0.4 % | 4.1 % | 0.0 % | 0.0 % | +2.2 dB |
+| Mini Bluetooth speaker | 92 dB | with the flow (away from the PA) | 0.6 % | 0.8 % | 21.3 % | 0.1 % | 0.3 % | +4.9 dB |
+| Mini Bluetooth speaker | 92 dB | across the flow | 0.5 % | 1.0 % | 23.6 % | 0.3 % | 0.3 % | +4.7 dB |
+| Mini Bluetooth speaker | 92 dB | back at the PA | 0.5 % | 1.1 % | 21.5 % | 0.4 % | 0.3 % | +4.4 dB |
+| Mini Bluetooth speaker | 92 dB | up | 0.5 % | 1.0 % | 21.3 % | 0.2 % | 0.3 % | +4.1 dB |
+| 360° Bluetooth speaker | 98 dB | with the flow (away from the PA) | 2.1 % | 4.9 % | 52.3 % | 6.5 % | 1.8 % | +9.6 dB |
+| 360° Bluetooth speaker | 98 dB | across the flow | 2.1 % | 4.9 % | 52.3 % | 6.5 % | 1.8 % | +9.6 dB |
+| 360° Bluetooth speaker | 98 dB | back at the PA | 2.1 % | 4.9 % | 52.3 % | 6.5 % | 1.8 % | +9.6 dB |
+| 360° Bluetooth speaker | 98 dB | up | 1.3 % | 3.5 % | 46.3 % | 4.4 % | 1.0 % | +9.4 dB |
+| Party speaker (boombox) | 112 dB | with the flow (away from the PA) | 12.1 % | 27.7 % | 58.1 % | 36.1 % | 31.8 % | +23.2 dB |
+| Party speaker (boombox) | 112 dB | across the flow | 10.0 % | 21.4 % | 58.9 % | 42.5 % | 25.2 % | +22.8 dB |
+| Party speaker (boombox) | 112 dB | back at the PA | 7.0 % | 15.0 % | 60.2 % | 57.1 % | 11.4 % | +22.5 dB |
+| Party speaker (boombox) | 112 dB | up | 2.1 % | 6.8 % | 47.6 % | 27.6 % | 3.5 % | +15.0 dB |
+| Active PA top (12" + horn) | 124 dB | with the flow (away from the PA) | 12.1 % | 27.7 % | 60.2 % | 57.7 % | 77.8 % | +35.1 dB |
+| Active PA top (12" + horn) | 124 dB | across the flow | 12.1 % | 27.7 % | 60.2 % | 43.9 % | 82.6 % | +34.7 dB |
+| Active PA top (12" + horn) | 124 dB | back at the PA | 12.1 % | 28.2 % | 59.7 % | 53.5 % | 98.8 % | +34.4 dB |
+| Active PA top (12" + horn) | 124 dB | up | 7.5 % | 18.5 % | 58.4 % | 40.2 % | 28.4 % | +24.4 dB |
+| Column array (1.2 m) | 118 dB | with the flow (away from the PA) | 12.1 % | 27.7 % | 60.2 % | 57.6 % | 77.5 % | +28.3 dB |
+| Column array (1.2 m) | 118 dB | across the flow | 12.1 % | 27.7 % | 60.2 % | 56.0 % | 81.1 % | +28.0 dB |
+| Column array (1.2 m) | 118 dB | back at the PA | 12.1 % | 27.7 % | 60.2 % | 57.5 % | 90.4 % | +27.6 dB |
+| Column array (1.2 m) | 118 dB | up | 2.1 % | 5.6 % | 52.3 % | 18.8 % | 9.8 % | +24.3 dB |
+| Subwoofer (18") | 124 dB | with the flow (away from the PA) | 11.6 % | 29.1 % | 59.2 % | 33.0 % | 95.6 % | +35.8 dB |
+| Subwoofer (18") | 124 dB | across the flow | 11.6 % | 29.1 % | 59.2 % | 33.0 % | 95.6 % | +35.8 dB |
+| Subwoofer (18") | 124 dB | back at the PA | 11.6 % | 29.1 % | 59.2 % | 33.0 % | 95.6 % | +35.8 dB |
+| Subwoofer (18") | 124 dB | up | 11.6 % | 29.1 % | 59.2 % | 33.0 % | 95.6 % | +35.8 dB |
+
+### Power: the owner's volume
+
+| Speaker | Aim | Volume | Reinforced | Smeared | Echo | Strong echo | Louder than the PA | Most added |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Party speaker (boombox) | with the flow (away from the PA) | 0 dB | 12.1 % | 27.7 % | 58.1 % | 36.1 % | 31.8 % | +23.2 dB |
+| Party speaker (boombox) | with the flow (away from the PA) | -6 dB | 12.1 % | 18.0 % | 49.4 % | 8.4 % | 6.0 % | +17.2 dB |
+| Party speaker (boombox) | with the flow (away from the PA) | -12 dB | 3.3 % | 2.5 % | 26.0 % | 0.2 % | 1.0 % | +11.5 dB |
+| Party speaker (boombox) | with the flow (away from the PA) | -18 dB | 0.7 % | 0.2 % | 2.1 % | 0.0 % | 0.1 % | +6.3 dB |
+| Party speaker (boombox) | with the flow (away from the PA) | -24 dB | 0.1 % | 0.0 % | 0.0 % | 0.0 % | 0.0 % | +2.6 dB |
+| Party speaker (boombox) | back at the PA | 0 dB | 7.0 % | 15.0 % | 60.2 % | 57.1 % | 11.4 % | +22.5 dB |
+| Party speaker (boombox) | back at the PA | -6 dB | 1.7 % | 3.8 % | 60.0 % | 16.2 % | 3.3 % | +16.5 dB |
+| Party speaker (boombox) | back at the PA | -12 dB | 0.5 % | 1.6 % | 53.5 % | 3.7 % | 0.8 % | +10.8 dB |
+| Party speaker (boombox) | back at the PA | -18 dB | 0.1 % | 0.6 % | 9.9 % | 0.6 % | 0.1 % | +5.8 dB |
+| Party speaker (boombox) | back at the PA | -24 dB | 0.0 % | 0.1 % | 2.4 % | 0.0 % | 0.0 % | +2.3 dB |
+| Active PA top (12" + horn) | with the flow (away from the PA) | 0 dB | 12.1 % | 27.7 % | 60.2 % | 57.7 % | 77.8 % | +35.1 dB |
+| Active PA top (12" + horn) | with the flow (away from the PA) | -6 dB | 12.1 % | 27.7 % | 60.1 % | 50.5 % | 44.9 % | +29.1 dB |
+| Active PA top (12" + horn) | with the flow (away from the PA) | -12 dB | 12.1 % | 27.4 % | 56.8 % | 27.2 % | 24.1 % | +23.1 dB |
+| Active PA top (12" + horn) | with the flow (away from the PA) | -18 dB | 12.1 % | 11.6 % | 45.8 % | 2.1 % | 4.6 % | +17.1 dB |
+| Active PA top (12" + horn) | with the flow (away from the PA) | -24 dB | 3.1 % | 1.5 % | 14.4 % | 0.0 % | 1.0 % | +11.4 dB |
+| Active PA top (12" + horn) | back at the PA | 0 dB | 12.1 % | 28.2 % | 59.7 % | 53.5 % | 98.8 % | +34.4 dB |
+| Active PA top (12" + horn) | back at the PA | -6 dB | 12.1 % | 27.7 % | 60.2 % | 58.4 % | 31.4 % | +28.4 dB |
+| Active PA top (12" + horn) | back at the PA | -12 dB | 4.9 % | 10.2 % | 60.2 % | 53.6 % | 8.3 % | +22.4 dB |
+| Active PA top (12" + horn) | back at the PA | -18 dB | 1.3 % | 2.9 % | 60.0 % | 10.0 % | 2.5 % | +16.5 dB |
+| Active PA top (12" + horn) | back at the PA | -24 dB | 0.3 % | 1.1 % | 27.7 % | 2.6 % | 0.8 % | +10.8 dB |
+
+### Aperture: a party speaker's horizontal coverage, 12 dB down
+
+| Coverage | Aim | Reinforced | Smeared | Echo | Strong echo | Louder than the PA | Most added |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 60° × 60° | with the flow (away from the PA) | 2.8 % | 1.1 % | 21.2 % | 0.2 % | 0.9 % | +11.4 dB |
+| 60° × 60° | back at the PA | 0.5 % | 1.1 % | 28.5 % | 1.8 % | 0.5 % | +10.8 dB |
+| 90° × 60° | with the flow (away from the PA) | 3.1 % | 1.8 % | 22.9 % | 0.2 % | 1.0 % | +11.4 dB |
+| 90° × 60° | back at the PA | 0.5 % | 1.3 % | 38.5 % | 2.6 % | 0.8 % | +10.8 dB |
+| 120° × 60° | with the flow (away from the PA) | 3.3 % | 2.5 % | 26.0 % | 0.2 % | 1.0 % | +11.4 dB |
+| 120° × 60° | back at the PA | 0.5 % | 1.6 % | 53.5 % | 3.7 % | 0.8 % | +10.8 dB |
+| 180° × 60° | with the flow (away from the PA) | 3.4 % | 4.1 % | 33.8 % | 0.2 % | 1.7 % | +11.4 dB |
+| 180° × 60° | back at the PA | 0.5 % | 2.2 % | 55.1 % | 5.7 % | 1.1 % | +10.8 dB |
+| 360° × 60° | with the flow (away from the PA) | 3.4 % | 7.6 % | 55.3 % | 15.0 % | 3.1 % | +11.4 dB |
+| 360° × 60° | back at the PA | 3.4 % | 7.6 % | 55.3 % | 15.0 % | 3.1 % | +11.4 dB |
+
+### Distance from the PA: a party speaker aimed with the flow
+
+| Distance | Volume | Reinforced | Smeared | Echo | Strong echo | Louder than the PA | Most added |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 40 m | 0 dB | 13.5 % | 27.7 % | 52.1 % | 31.1 % | 10.0 % | +17.3 dB |
+| 40 m | -12 dB | 1.0 % | 0.4 % | 8.1 % | 0.0 % | 0.1 % | +6.4 dB |
+| 80 m | 0 dB | 12.1 % | 27.7 % | 58.1 % | 36.1 % | 31.8 % | +23.2 dB |
+| 80 m | -12 dB | 3.3 % | 2.5 % | 26.0 % | 0.2 % | 1.0 % | +11.5 dB |
+| 160 m | 0 dB | 11.0 % | 26.3 % | 62.7 % | 61.7 % | 53.8 % | +29.4 dB |
+| 160 m | -12 dB | 10.8 % | 14.2 % | 56.8 % | 8.0 % | 5.1 % | +17.4 dB |
+| 240 m | 0 dB | 10.8 % | 25.2 % | 64.0 % | 62.7 % | 75.6 % | +33.7 dB |
+| 240 m | -12 dB | 10.8 % | 25.2 % | 64.0 % | 29.0 % | 15.4 % | +21.7 dB |
+
+### The echo-safe gain
+
+The loudest gain at which strong echoes stay on at most 1 % of the listeners, at each distance from the PA; in brackets, the speaker's on-axis level at 1 m over the PA's level at the speaker, dB, and the share it still reinforces. ✗: below §9's −24 dB band-gain floor, so no plan can make it safe.
+
+| Speaker | Aim | 40 m | 80 m | 160 m |
+| --- | --- | --- | --- | --- |
+| Mini Bluetooth speaker | with the flow (away from the PA) | 0 dB (+6; reinforces 0.1 %) | 0 dB (+12; reinforces 0.6 %) | -4 dB (+15; reinforces 0.7 %) |
+| Mini Bluetooth speaker | back at the PA | 0 dB (+6; reinforces 0.1 %) | 0 dB (+12; reinforces 0.5 %) | -6 dB (+13; reinforces 0.5 %) |
+| Mini Bluetooth speaker | up | 0 dB (+6; reinforces 0.1 %) | 0 dB (+12; reinforces 0.5 %) | -5 dB (+14; reinforces 0.5 %) |
+| 360° Bluetooth speaker | with the flow (away from the PA) | 0 dB (+12; reinforces 0.7 %) | -5 dB (+13; reinforces 0.7 %) | -12 dB (+13; reinforces 0.6 %) |
+| 360° Bluetooth speaker | back at the PA | 0 dB (+12; reinforces 0.7 %) | -5 dB (+13; reinforces 0.7 %) | -12 dB (+13; reinforces 0.6 %) |
+| 360° Bluetooth speaker | up | 0 dB (+12; reinforces 0.5 %) | -3 dB (+15; reinforces 0.7 %) | -10 dB (+15; reinforces 0.5 %) |
+| Party speaker (boombox) | with the flow (away from the PA) | -4 dB (+22; reinforces 13.5 %) | -10 dB (+22; reinforces 5.4 %) | -17 dB (+22; reinforces 3.3 %) |
+| Party speaker (boombox) | back at the PA | -11 dB (+15; reinforces 0.1 %) | -17 dB (+15; reinforces 0.1 %) | -24 dB (+15; reinforces 0.1 %) |
+| Party speaker (boombox) | up | -3 dB (+23; reinforces 0.5 %) | -8 dB (+24; reinforces 0.5 %) | -15 dB (+24; reinforces 0.4 %) |
+| Active PA top (12" + horn) | with the flow (away from the PA) | -14 dB (+24; reinforces 13.5 %) | -20 dB (+24; reinforces 9.7 %) | -27 dB (+24; reinforces 4.9 %) ✗ |
+| Active PA top (12" + horn) | back at the PA | -23 dB (+15; reinforces 0.1 %) | -29 dB (+15; reinforces 0.1 %) ✗ | -36 dB (+15; reinforces 0.1 %) ✗ |
+| Active PA top (12" + horn) | up | -12 dB (+26; reinforces 0.4 %) | -17 dB (+27; reinforces 0.6 %) | -23 dB (+28; reinforces 0.6 %) |
+| Column array (1.2 m) | with the flow (away from the PA) | -14 dB (+18; reinforces 3.2 %) | -20 dB (+18; reinforces 2.1 %) | -27 dB (+18; reinforces 1.4 %) ✗ |
+| Column array (1.2 m) | back at the PA | -18 dB (+14; reinforces 0.3 %) | -23 dB (+15; reinforces 0.5 %) | -31 dB (+14; reinforces 0.2 %) ✗ |
+| Column array (1.2 m) | up | -12 dB (+20; reinforces 0.0 %) | -15 dB (+23; reinforces 0.1 %) | -20 dB (+25; reinforces 0.1 %) |
+| Subwoofer (18") | with the flow (away from the PA) | -22 dB (+20; reinforces 1.4 %) | -30 dB (+19; reinforces 0.7 %) ✗ | -38 dB (+17; reinforces 0.6 %) ✗ |
+| Subwoofer (18") | back at the PA | -22 dB (+20; reinforces 1.4 %) | -30 dB (+19; reinforces 0.7 %) ✗ | -38 dB (+17; reinforces 0.6 %) ✗ |
+| Subwoofer (18") | up | -22 dB (+20; reinforces 1.4 %) | -30 dB (+19; reinforces 0.7 %) ✗ | -38 dB (+17; reinforces 0.6 %) ✗ |
+

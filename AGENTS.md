@@ -40,6 +40,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - A first slice of spatial alignment ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): band controls, plan acceptance, and jump-free delay transitions in the native cores; the delay-graph solver and session planner in the helper (the default planner) and the DJ app (the fallback).
   - The planner's side of the delay budget ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)): `late` speakers in the live zone around the PA, far speakers on the PA's `wavefront`, and exclusions per component, so 130 phones plan together.
   - The simulator's festival: 130 phones through the real helper, with a prototype of hybrid internet + Bluetooth delivery.
+  - The simulator's guests' loudspeakers: a catalogue of kinds (mini, 360°, boombox, PA top, column, subwoofer) by power, aperture, and aim, a garden party with one of each, and a sweep of one speaker at a time against the PA.
   - A debug-only link that lets the real iOS and Android apps drive a simulated phone ([`BRIDGE.md` §5](docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)).
 - **Not implemented:** audio transmission (and so the Bluetooth mesh and the datagram transport of §10), phone playback, clock sync over the network, automatic calibration in the apps (only the simulator's prototype), phones sending alignment reports, and ML.
 - Nothing has been released.
@@ -207,7 +208,7 @@ Simulator (development tool):
 - **DJ app:** in **Remote helper** mode it connects to the embedded helper. Its session takes the booth PA, and simulated phones auto-join it through the §8 reach rule.
 - **Phone UI:** `/phone/?device=<id>` serves `mobile-ui/www` with `phone-bridge.js`, which defines `AppXNative`. The planned `party.*` bridge calls go to `POST /api/bridge`, which `Simulation.bridge` answers.
 - **Calibration:** `runSoundings` (the per-band output check) and then `runCalibration` render each microphone recording, detect the signals with the `appx-dsp` `xcorr` kernel (after resampling, for moving devices), estimate, and score against the ground truth. The dashboard draws the report and the field maps.
-- **Scenes:** the hill (default) and the festival (`--scene festival`: 130 phones, oracle calibration).
+- **Scenes:** the hill (default), the festival (`--scene festival`: 130 phones, oracle calibration), and the garden (`--scene garden`: guests' loudspeakers of every kind, rendered calibration).
 - **Delivery (§10):** `simulateDelivery` measures each booth phone's delivery bound (cells, TCP or datagrams, Bluetooth mesh), which becomes its window minimum; `compareDelivery` plans every mode in process.
 - **Alignment:** every booth device reports to the helper's planner. With `weighting: 'follow'`, `classifySpeakers` and `followFlow` ([`weights.ts`](simulator/src/party/weights.ts)) keep followers out of the reports and play them in step with the leaders' flow.
 
@@ -251,7 +252,7 @@ Normative synchronization model:
 
 ### [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)
 
-Exploratory model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. §§46–49 give the step-by-step geometry/measurement/graph derivation, adaptive zone timing, continuous rate-based reacquisition, device/server budgets, and numerical examples. §§50–54 revise it with the simulator's findings (§54: the delay budget and hybrid delivery at festival scale): speaker weights (leaders, followers that follow the flow without clock sync, islands, groups), loudspeakers pointing anywhere and Bluetooth output routes with a per-band output check, and pilots described over the network with rate-matched (Doppler) detection. A first slice (bands and band controls, the delay graph, quintic transitions, verify-then-execute plans) is adopted, normatively, in [`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice); the rest remains proposed design, and the illustrative 3 ms inter-band limit still requires validation.
+Exploratory model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. §§46–49 give the step-by-step geometry/measurement/graph derivation, adaptive zone timing, continuous rate-based reacquisition, device/server budgets, and numerical examples. §§50–55 revise it with the simulator's findings (§54: the delay budget and hybrid delivery at festival scale; §55: guests' loudspeakers by power, aperture, and aim): speaker weights (leaders, followers that follow the flow without clock sync, islands, groups), loudspeakers pointing anywhere and Bluetooth output routes with a per-band output check, and pilots described over the network with rate-matched (Doppler) detection. A first slice (bands and band controls, the delay graph, quintic transitions, verify-then-execute plans) is adopted, normatively, in [`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice); the rest remains proposed design, and the illustrative 3 ms inter-band limit still requires validation.
 
 ### [`docs/BRIDGE.md`](docs/BRIDGE.md)
 
@@ -290,7 +291,7 @@ Android shell and `:core` handbook. Scope: [`android/`](android).
 Claude Code preview-pane servers:
 
 - `mobile-ui` serves `mobile-ui/www` on `127.0.0.1:8080`, where the page runs in browser-preview mode without a bridge.
-- `simulator` runs `npm start -w appx-simulator` (dashboard on `127.0.0.1:8790`), and `simulator-festival` the 130-phone festival. `npm` must be on the launcher's PATH (it is not on this machine; start the simulator from a shell and open the URL).
+- `simulator` runs `npm start -w appx-simulator` (dashboard on `127.0.0.1:8790`), `simulator-festival` the 130-phone festival, and `simulator-garden` the guests' loudspeakers. `npm` must be on the launcher's PATH (it is not on this machine; start the simulator from a shell and open the URL).
 
 ### [`README.md`](README.md)
 
@@ -337,11 +338,13 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 
 - **Owners:** [`simulator/`](simulator/AGENTS.md).
 - **Behavior:**
-  - A hill venue with PA, phones, buildings and walls, echoes, noise, and air: delay, absorption, terrain and barrier diffraction, transmission through walls, ground impedance, loudspeaker response and distortion, directivity along an axis that can point anywhere (up included), Bluetooth speakers (latency, codec cut), Doppler from moving devices, and direction.
+  - A hill venue with PA, phones, buildings and walls, echoes, noise, and air: delay, absorption, terrain and barrier diffraction, transmission through walls, ground impedance, loudspeaker response and distortion, directivity along an axis that can point anywhere (up included) with one aperture or separate horizontal and vertical ones, Bluetooth and wired external speakers (latency, codec cut), Doppler from moving devices, and direction.
+  - Guests' loudspeakers: a catalogue by kind, power, and aperture, aimed by a direction vector; the garden party; and a sweep of one speaker at a time against the PA by power, aim, aperture, and distance, with the gain at which it stops echoing.
   - A calibration prototype (§7) with one probe per slot or coded announces in shared slots (codes, colouring, cross-talk rejection, own-signal cancellation, rate-matched detection of moving devices), scored against the truth, including which speaker each detection named.
   - A per-band output check when a device joins (P2P §52): route latency, the bands it plays, per-band relevance, and the loudspeaker's axis.
   - The §9 loop end to end: reports from every booth device, the helper's plans, verification, acknowledgement, ramps, and the result at every measuring microphone. Optionally only leaders are planned and quiet speakers follow the leaders' flow (P2P §51).
   - Sync-spread, echo, level, tone, and direction maps.
+  - Listening: a track (a local file of any length named with `--music`, a random Apple Music preview, or a file picked in the browser) played in the dashboard as a listener at any point hears it: every speaker's paths with its planned delay, per-band level, direction, and §10 dropouts. Switch between the plans, the PA alone, and no alignment, and mute speakers, to hear where AppX helps and where it echoes.
   - The real mobile UI on a simulated bridge.
   - The DJ app connected through an embedded helper, with simulated phones joining its party.
 - **Tests:** [`simulator/test/`](simulator/test).
@@ -355,7 +358,8 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - Orientation costs coverage: face-up phones leave the hill with 14 % of detections and no two-way pair (18 % and 4 facing the floor). A Bluetooth codec can remove the announce band; the per-band output check times such a route.
   - Movement makes detections wrong, not missing (0.1 m/s already); reading recordings at the matching rate fixes it, and the rate gives the radial speed.
   - Only the PA leads on the hill: quiet speakers can follow its flow in time and level with no clock sync (0.04–0.16 ms at ±1.4 ms sync), keeping echoes near the PA's own; far ones are islands, and dense crowds remain an open problem.
-- **Gaps:** first-order acoustics only; only the booth party is simulated acoustically; the announce design is not a contract yet; no dashboard UI tests.
+  - Guests' loudspeakers: power decides first, aim second, aperture third. At full volume a boombox, PA top, column, or subwoofer 80 m out puts strong echoes on 33–58 % of the listeners around it; one turned back at the PA reinforces almost nothing at any safe level. The echo-safe level is a fixed margin over the PA's level at the speaker (about +22–24 dB on axis at 1 m aimed with the flow, +15 dB aimed back), so far or powerful speakers need more than §9's −24 dB floor. In the garden the planner excluded the PA top and subwoofer stack, and a far component with no PA observation was planned at 0 ms, 0.39 s ahead of the PA's sound.
+- **Gaps:** first-order acoustics only; only the booth party is simulated acoustically; the announce design is not a contract yet; no dashboard UI tests; the speaker sweep is one speaker at a time, direct sound only.
 
 ### Spatial alignment plans — Implemented (first slice; no device reports yet)
 
@@ -440,6 +444,20 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Rule:** exclusions are limited per component; phones that cannot play early enough are `late`, not excluded. Test at scale (the simulator's festival), not only on the hill.
 - **Status:** Fixed; regression risk.
 
+### Pitfall: a guest's loudspeaker at full volume
+
+- **Symptom:** one boombox, PA top, or subwoofer brought by a guest makes echoes over half the area around it, though its delay is planned right.
+- **Cause:** a speaker on the PA's wavefront is in step only downstream; upstream listeners hear it up to twice their distance from it over c late. Power, then aim, decides how much goes upstream. The planner sends neutral gains today.
+- **Rule:** plan a level with every delay. Keep a speaker's level towards the PA's side within about 15 dB (at 1 m) of the PA's level where it stands; a speaker that needs more than −24 dB is excluded or muted, never played louder (hearing safety). Test with the simulator's sweep (`simulator/RESULTS.md`, "Speakers against the PA").
+- **Status:** open (the level optimizer is Planned).
+
+### Pitfall: trusting a route's own announce
+
+- **Symptom:** a subwoofer (or any route without the 17.6–20 kHz band) gets an output latency hundreds of milliseconds off.
+- **Cause:** it cannot play its announce, so its microphone "hears" a louder neighbour's cross-talk as its own code.
+- **Rule:** when the output check and the announce disagree on a route's latency by more than 20 ms, the output check wins (it timed the route in bands it plays).
+- **Status:** fixed in the simulator's prototype; carry it into the §7 port.
+
 ### Pitfall: TCP for the program
 
 - **Symptom:** speakers freeze for seconds when a cell gets busy, although most frames arrive.
@@ -467,7 +485,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - `window.appxDj`: [`preload.ts`](dj-app/src/preload/preload.ts).
   - AudioWorklet processor `appx-analyzer`: [`analyzer-worklet.ts`](dj-app/src/renderer/audio/analyzer-worklet.ts).
 - **DSP WebAssembly exports:** [`dsp/assembly/index.ts`](dsp/assembly/index.ts), wrapped by [`dsp/src/index.ts`](dsp/src/index.ts).
-- **Simulator:** entry [`simulator/src/main.ts`](simulator/src/main.ts) (`SIM_PORT`, `SIM_HELPER_PORT`, `SIM_SCENE` or `--scene`); HTTP routes and API in [`simulator/src/server/app.ts`](simulator/src/server/app.ts), including `GET /api/delivery/compare`.
+- **Simulator:** entry [`simulator/src/main.ts`](simulator/src/main.ts) (`SIM_PORT`, `SIM_HELPER_PORT`, `SIM_SCENE` or `--scene`, `SIM_MUSIC` or `--music`); HTTP routes and API in [`simulator/src/server/app.ts`](simulator/src/server/app.ts), including `GET /api/delivery/compare`, `GET /api/listen`, and `POST /api/music/random`, `GET /api/music/local`, and `GET /api/music/audio` (ranges for the local track).
 - **Phone apps' simulator link (debug builds):** iOS launch arguments `-AppXSimulatorURL`/`-AppXSimulatorDevice`; Android intent extras `appx.simulator.url`/`appx.simulator.device` ([`BRIDGE.md` §5](docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)).
 - **Helper embedding:** `HelperServer.sessions()` (an in-process snapshot, never served) in [`node/src/app.ts`](node/src/app.ts).
 - **Helper:** HTTP `GET /health` in [`node/src/app.ts`](node/src/app.ts); WebSocket messages in [`node/src/signaling.ts`](node/src/signaling.ts) and [`protocol.ts`](node/src/protocol.ts), including `acoustic.report` / `acoustic.ack` / `acoustic.plan` / `acoustic.status`. Package exports `./app`, `./config`, `./protocol`, and `./spatial` (the planner, solver, and message parsers, used by the DJ app). Env var `APPX_PLANNER` (`on`/`off`).
@@ -496,6 +514,8 @@ npm start -w appx-dj-app            # run the DJ app
 npm start -w appx-node-helper       # standalone helper on 127.0.0.1:8787
 npm start -w appx-simulator         # venue simulator: dashboard 127.0.0.1:8790, helper ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator  # the 130-phone festival
+npm run start:garden -w appx-simulator    # guests' loudspeakers of every kind
+npm run start:garden -w appx-simulator -- --music ~/Music/set.mp3   # and a local track for the Listen panel
 npm run results -w appx-simulator   # regenerate simulator/RESULTS.md (checked by the simulator's tests)
 
 # iOS
@@ -507,6 +527,10 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ```
 
 Verification record (2026-09-26):
+
+- **Hearing the simulator:** `npm run check -w appx-simulator` passes (81 tests, with `auralize.test.ts`, the listening and music routes, and local-track ranges). In a browser preview of the garden, the Listen panel streamed a 97-minute local MP3 (`--music`: preselected, jumped to a random point, playing in real time) and loaded random Apple Music previews through the simulator, played them, and moved the listener on a map click; an offline render of the same graph gave −12 dBFS RMS at the dance floor. Listening by ear was not possible in the preview pane; try it in a desktop browser.
+
+- **Guests' loudspeakers and both phone apps in use:** `npm run check -w appx-simulator` passes (72 tests, with `speakers.test.ts`), `RESULTS.md` regenerated (garden and sweep sections; the hill and festival figures unchanged), `npm run check -w appx-mobile-ui` passes. The garden dashboard was checked in a browser preview (coverage wedges, route details, no console errors). Both apps were rebuilt and used by hand against the simulator: iOS (xcodebuild Debug, iPhone 17, iOS 27 Simulator) and Android (`assembleDebug`, Pixel 10 Pro emulator, Android 17), on hill and garden phones: auto-join, in sync, leave, pick and connect, settings and back, the party-code error, and the late/excluded states. Fixed from that use: Android's page under the status bar (a WebView ignores its own padding; a container takes the insets) and under the keyboard (IME insets), iOS's white safe areas and bounce (the page's background painted behind the web view), the raw helper error for an unknown party code, and a 39 px back link. `./gradlew :app:lintDebug` ran for the first time: 11 warnings, none an error (see [`android/AGENTS.md`](android/AGENTS.md)).
 
 - **Graph UI integration:** mobile graph/discovery tests and DJ typechecks/tests pass; Electron smoke covers the AppX DJ Set title, complete 200-peer rendering, selection, focus, peer removal, anonymous mobile previews and private joined details cleared on leave. Browser review at 375 px (mobile) and 900 px (DJ) has no horizontal overflow. iOS/Android bridge fixtures show the unavailable discovery state without demo data. Native shells were not run for this UI change.
 
@@ -523,7 +547,7 @@ Verification record (2026-09-26):
 
 Graph UI: `@guinetik/graph-js` 0.0.5 is bundled locally in `mobile-ui/www/js/vendor` with its licenses and shared with the DJ app via `appx-mobile-ui/network-graph`. The mobile `check` command verifies reproducibility. No CDN or new permissions are needed; upstream persistent logging is disabled. The optional joined peer-map prototype is documented in BRIDGE §4 without changing native bridge v1.
 
-Network use: dependency installation (npm registry, Gradle and Maven repositories), and the Electron binary download from GitHub releases. There is no signing, packaging, or release pipeline yet.
+Network use: dependency installation (npm registry, Gradle and Maven repositories), the Electron binary download from GitHub releases, and the simulator's listening panel, which fetches a random Apple Music preview (the public iTunes Search API and `*.apple.com`) only when asked, keeping it in memory. There is no signing, packaging, or release pipeline yet.
 
 ## Test Ownership Map
 
@@ -534,7 +558,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Phone bridge client, player discovery logic, graph model, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
-| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, the generated [`RESULTS.md`](simulator/RESULTS.md) being current | [`simulator/test/`](simulator/test) |
+| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, guests' loudspeakers (apertures, placements, the sweep against the PA, the garden's routes), the generated [`RESULTS.md`](simulator/RESULTS.md) being current | [`simulator/test/`](simulator/test) |
 | Debug simulator link validation | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt` |
 | DJ party service (both planner modes), app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
@@ -549,6 +573,7 @@ Known test gaps:
 ## Data, Security, Privacy, and Compatibility Boundaries
 
 - **Persistence:** none anywhere.
+- **The simulator's outbound request:** its listening panel fetches Apple Music previews on request (Apple hosts only, no redirects, no user data); nothing is stored on disk. Product code makes no such request.
 - **Secrets:** none exist. Signing material and `.env` files MUST NOT be committed.
 - **Sensors:** see the privacy principle. Calibration microphone audio and precise location never leave the device. Only derived values do.
 - **Untrusted input:** bridge calls, IPC arguments, helper frames, and everything received from peers are validated before use.
@@ -601,9 +626,11 @@ Known test gaps:
   6. Alignment beyond one listening point: the simulator shows echoes across most of the hill when every speaker is aligned for the dance floor.
   7. Dense crowds of phones (P2P §51.5): planning them finds them incoherent, and following smears a few milliseconds for a few dB; a group decision (common offset, level trim, or thinning) is still to be chosen. The planner thins today (one speaker per group of friends).
   8. The §10 transport: datagrams over which protocol (QUIC/WebTransport or WebRTC data channels), the frame format, and the Bluetooth link layer (BLE L2CAP or classic).
+  9. Guests' loudspeakers louder than §9 can tame: a PA top or column 160 m from the PA, or a subwoofer 80 m out, needs more than −24 dB to stop echoing. Exclude it, mute its bands, or tell its owner to turn it down (a manual step the automatic-calibration principle discourages)?
+  10. A far component with no PA observation: the planner anchors its latest speaker at 0 ms, right only where the PA cannot be heard. Wait for a PA observation (keep it `unmeasured`), or time the PA from its program first (§7)? See [`simulator/AGENTS.md`](simulator/AGENTS.md#next-steps).
 - **Decided:** phones keep a DJ mode for later, hidden in Settings. Players are the default, and the DJ desktop app is the host today.
 - The DJ app has no packaging, signing, or update pipeline, and has not been tested on Windows or Linux. Multichannel capture per device may be limited by Chromium.
-- The phone apps have run only on the iOS Simulator and the Android emulator (driving simulated phones), never on a device. A late phone's screen reads like one still calibrating. On Android 17 the status bar overlaps the page top.
+- The phone apps have run only on the iOS Simulator and the Android emulator (driving simulated phones), never on a device. An excluded phone's screen reads "Tuning in to the room…" forever, and a speaker aimed back at the PA reads "In sync".
 - AGP is pinned at 9.0.0 (9.4.1 exists).
 - The helper has no authentication, rate limiting, TLS, or mDNS.
 - No app icons, placeholder bundle and application IDs, no CI, no license or roadmap.
@@ -625,7 +652,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 9. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
    - Wire the phones: a helper client that sends `acoustic.report` built from calibration, and executes accepted plans through `DelayTrajectory` in the native audio engines.
    - Adopt the coded announces (PROTOCOL §7 notes) as a contract once validated on real phones: code and colour assignment through the planner, the waveform and phase hash in the cores and `dsp`, and deeper self-cancellation so devices can listen while they sound.
-   - The level and EQ optimizer (P2P §19–§22), then per-band corrections once a device's filters are calibrated; validate the 3 ms trial cap.
+   - The level and EQ optimizer (P2P §19–§22), then per-band corrections once a device's filters are calibrated; validate the 3 ms trial cap. Start from the simulator's echo-safe margin for guests' loudspeakers, and plan a stack (a subwoofer beside a top) as one speaker.
    - Group activation at a shared instant, after the clock-authority decision; zone field deformation (P2P §46.5); pilot assignment (P2P §16).
    - Speaker roles (P2P §51): the planner classifies leaders, followers, islands, and groups, and sends followers a "follow" entry with a level cap; followers lock to the leaders' flow from their microphones (a contract change, after validation on real phones).
    - The per-band output check at join (P2P §52.3), with its per-band relevance in §9 reports and measured bands for Bluetooth routes; pilot descriptors shared through the helper or BLE (P2P §53.1); rate-matched detection with the `dsp` resampler, seeded by shared GNSS velocities, and a Doppler-robust code family or frequency pilot (P2P §53.3–§53.4).

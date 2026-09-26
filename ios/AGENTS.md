@@ -49,7 +49,7 @@ Standard embedded workspace. Do not edit it.
 
 ### [`AppX/AppXApp.swift`](AppX/AppXApp.swift)
 
-`@main` `AppXApp`: one `WindowGroup` containing `WebAppView`. App-wide native services, such as a future session or audio service, get created here and passed to the coordinator.
+`@main` `AppXApp`: one `WindowGroup` containing `WebAppView`, with `WebAppView.pageBackground` behind it under the safe areas. App-wide native services, such as a future session or audio service, get created here and passed to the coordinator.
 
 ### [`AppX/WebAppView.swift`](AppX/WebAppView.swift)
 
@@ -61,6 +61,7 @@ Standard embedded workspace. Do not edit it.
     - Installs `BundleSchemeHandler` for `appx`.
     - Registers `Coordinator` as the reply-capable script handler `appx` in `.page`.
     - Enables Web Inspector in Debug (`isInspectable`).
+    - Paints `pageBackground` (the web UI's `--bg`, light and dark) behind the page, its scroll view, and under it, so the safe areas and a bounce show the page's colour, not white.
     - Loads `BundleSchemeHandler.startURL`.
   - `Coordinator`, which implements `WKScriptMessageHandlerWithReply` and `WKNavigationDelegate`:
     - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `appx://app` security origin, then returns `router.handle(message.body).envelope`. With a simulator link (debug builds only), `party.*` is forwarded instead (`forward`, `URLSession`, 5 s).
@@ -194,6 +195,10 @@ Driving a simulated phone of the venue simulator from a Debug build on the iOS S
 xcrun simctl launch booted com.appx.app -AppXSimulatorURL http://127.0.0.1:8790 -AppXSimulatorDevice f40
 ```
 
+Scene phones are `p1`–`p10` on the hill, `f1`–`f130` in the festival, and `g1`–`g10` in the garden (for example `g6`, the PA top the planner excludes, and `g5`, a boombox facing the stage). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, pick and connect, settings and back, and the party-code form.
+
+Driving the app by hand: a bridge call through the link takes about a second, so check the screen a second after a tap (`xcrun simctl io booted screenshot` reads it reliably); screenshots taken at once can show the state before the tap, which looks like a missed tap.
+
 ## iOS-Specific Pitfalls
 
 ### Synchronized group vs. folder reference
@@ -220,6 +225,6 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 3. **Playback and the delivery bound.** Receive frames, decode Opus, hold up to the 3 s budget, and schedule with `PlaybackSchedule` on the audio clock. Measure availability per frame (the 99.5 % bound over 30 s) and report it as the window minimum (§10.2); fade out on a missing frame, never play late. In the festival, a window that reflects real delivery is what keeps phones near the stage from freezing.
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On iOS: CoreBluetooth L2CAP channels, `NSBluetoothAlwaysUsageDescription`, and a background mode check (a backgrounded relay may be suspended).
-6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`.
-7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests).
+6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`. Guests plug in every kind of loudspeaker (the simulator's garden): read the route's kind from `AVAudioSession.currentRoute` (Bluetooth A2DP/LE, line out, USB, headphones) for the output check, never a model, and when the check and the phone's own announce disagree on a route's latency by more than 20 ms, trust the check (a subwoofer cannot play the announce).
+7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the edges fixed by hand (no white safe areas, light and dark).
 8. **iOS specifics.** `NSLocalNetworkUsageDescription` and Bonjour for LAN mode; the `audio` background mode for playback; App Transport Security needed no exception for the loopback simulator link, but a LAN or cloud helper needs TLS.

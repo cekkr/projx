@@ -51,7 +51,8 @@ The single page. It holds the CSP meta tag, `color-scheme`, the stylesheet, the 
 All styles.
 
 - **Tokens:** `--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--accent-text`, `--border`, `--danger`, `--live` (in sync, playing), `--warn` (connecting, calibrating), `--radius`, `--gap`, with a dark-mode override.
-- **Components:** `.card`, `.row`/`.value`, `.back`, `.muted`/`.error`, buttons (`.secondary`, 44 px minimum height), `.badge`.
+- **Components:** `.card`, `.row`/`.value`, `.back` (a 44 px touch target), `.muted`/`.error`, buttons (`.secondary`, 44 px minimum height), `.badge`.
+- **Shells:** `--bg` is also painted by both native shells behind the web view (iOS safe areas and bounce, Android system bars); change it there too.
 - **Player:** `.top` header with the `.icon-link` settings button, `.hero` (styled by `data-phase`) with the `.party-map` graph and connect/leave actions, `.sync` (`data-sync`), the `.sets` list of `.set` rows (`data-reachable`), and the `.code` fallback form.
 - **Settings:** `.switch-row`.
 
@@ -91,7 +92,7 @@ Display helpers only:
 - `formatNumber(value, digits, locale)`: cached `Intl.NumberFormat` with fixed fraction digits.
 - `formatDistance(meters, locale)`: whole metres below 1 km, then kilometres with one decimal.
 - `nanosToMillis`.
-- `describeError`: user-facing text, including the browser-preview message.
+- `describeError`: user-facing text, including the browser-preview message and an unknown party code (`session_not_found`, whose helper message "no session ABC123" is for developers).
 - **Tests:** [`test/format.test.js`](test/format.test.js).
 
 ### [`www/js/party.js`](www/js/party.js)
@@ -192,11 +193,21 @@ To see the UI with real native data, build and run either app. For debugging:
 - **Rule:** Placement and timing come from location, the helper, and acoustic calibration. The phone UI shows results only. The diagnostic bridge methods have no screen.
 - **Status:** Regression risk.
 
+## Found using the apps (2026-09-26)
+
+The iOS and Android apps were driven by hand against the simulator's hill and garden (debug simulator link). Fixed then: the raw helper error for an unknown code, the back link's touch target, and both shells' edges (see their handbooks). Still open, in the order users meet them:
+
+- **Returning to the player flashes the wrong state.** `route()` rebuilds the view, and until the first poll answers (up to a bridge round trip) a joined phone shows "Looking for parties nearby…" with an enabled "Connect to party". Keep the last snapshot in `createPartySource` and draw from it at once.
+- **The privacy note says the sound checks are inaudible.** The output check (P2P §52) is audible: one soft chirp per band, 15 dB under the music. Say "short sound checks" and "mostly inaudible" once the output check ships.
+- **Silent phones cannot tell why.** An excluded phone (thinned, or a speaker the planner silenced) reads "Tuning in to the room…" forever; see Next steps 1.
+- **Graph labels collide.** "9 farther" sits on its edge line; the host's name is cut ("Hill booth (simu…"); two named peers a few metres apart overlap. Place labels away from edges and give the host's name a second line.
+- **The party-code field opens below the fold** and is not scrolled into view; on Android the keyboard now resizes the page, so the field stays visible once focused.
+
 ## Next steps
 
 Ordered by what the simulator's festival ([`simulator/RESULTS.md`](../simulator/RESULTS.md)) showed users would meet first. Each needs its contract (BRIDGE §4, PROTOCOL §10) changed first, and the native and simulator sides in the same change.
 
-1. **Say why a phone is silent, for every reason.** `covered` exists now, but in the festival 25 of 130 phones are thinned (one speaker per group of friends) and 4 are undelivered; both still read "Tuning in to the room…" forever. Add sync states for them ("A friend's phone plays for your group", "Weak connection: turn on Bluetooth to join the mesh"), and "Beyond the party's reach" for phones over the 3 s budget.
+1. **Say why a phone is silent, for every reason, and what its speaker does.** `covered` exists now, but in the festival 25 of 130 phones are thinned (one speaker per group of friends) and 4 are undelivered; both still read "Tuning in to the room…" forever. Add sync states for them ("A friend's phone plays for your group", "Weak connection: turn on Bluetooth to join the mesh"), and "Beyond the party's reach" for phones over the 3 s budget. The garden adds guests' loudspeakers: a phone whose external speaker the planner excluded, or whose speaker points back at the PA (the output check's axis, once it is reliable for unknown speakers), should say so ("Your speaker faces the stage: it echoes here"). A hint about aim is display of a measured fact; asking the owner to turn a speaker down is a manual step and an open decision (root Known Gaps 9).
 2. **Show how late a phone plays, as a fact, not a setting.** Far phones play up to 2.9 s after the stage. A formatted field from native (for example "Plays 1.4 s after the stage") explains the lag between screens and sound. It is display only, never an input.
 3. **Delivery health, privacy-safe.** Once §10 transmission exists: whether the phone takes the program from the cell or from nearby phones, and a short freeze indicator. Counts only; no neighbour identities.
 4. **Permission moments.** Bluetooth (the mesh), the microphone (calibration), and location (discovery), each asked when its feature starts, with a screen that states the purpose before the system prompt (root privacy principle).

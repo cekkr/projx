@@ -17,8 +17,9 @@ import { coarseLocation, runCalibration, type CalibrationReport } from '../calib
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
 import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
 import {
-  DELIVERY_MODES, playbackStats, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
+  DELIVERY_MODES, freezeIntervals, playbackStats, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
 } from '../transport/delivery.ts';
+import { listenerTaps, renderResponses } from '../world/auralize.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
 import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
@@ -34,6 +35,38 @@ export type SyncState = 'joining' | 'calibrating' | 'in_sync' | 'covered';
 /** `planned`: the §9 delays the devices accepted from the planner. */
 export type PlaybackMode = 'planned' | 'estimated' | 'ideal' | 'none';
 export const PLAYBACK_MODES: readonly PlaybackMode[] = ['planned', 'estimated', 'ideal', 'none'];
+/** A playback mode, or the PA alone (to hear what the other speakers add). */
+export type ListenMode = PlaybackMode | 'pa';
+export const LISTEN_MODES: readonly ListenMode[] = [...PLAYBACK_MODES, 'pa'];
+
+/** What a listener hears at one point (see Simulation.listen). */
+export interface ListenView {
+  mode: ListenMode;
+  point: { x: number; y: number };
+  sampleRate: number;
+  /** The earliest arrival at the listener after the program's reference instant, ms. */
+  firstArrivalMs: number;
+  facingDeg: number;
+  /** Length of the delivery run's played part, seconds (freezes repeat with this period); 0 without one. */
+  playS: number;
+  speakers: Array<{
+    deviceId: string;
+    name: string;
+    kind: string;
+    /** The external speaker it plays through, if any. */
+    route: string | null;
+    /** Its playback delay, and its first arrival after the earliest speaker's, ms. */
+    delayMs: number;
+    offsetMs: number;
+    /** Its level at the listener, dB SPL. */
+    levelDb: number;
+    /** When its program is frozen, [start, end) seconds into the played part. */
+    freezes: Array<[number, number]>;
+    /** Stereo impulse response at `sampleRate`, little-endian Float32, base64. */
+    left: string;
+    right: string;
+  }>;
+}
 /**
  * `every`: every speaker reports and is planned (§9 as specified). `follow`: only leaders are planned;
  * followers follow the leaders' flow in time and level (P2P model §51).
@@ -177,6 +210,7 @@ export class Simulation {
   #calibratedMembers = '';
   #calibrationTimer: ReturnType<typeof setTimeout> | undefined;
   #field = new Map<PlaybackMode, FieldMap>();
+  #listen: { key: string; view: ListenView } | null = null;
   #delivery: DeliveryRun | null = null;
   #deliveryView: { version: number; view: DeliveryView } | null = null;
   #comparison: { version: number; outcomes: DeliveryOutcome[] } | null = null;
@@ -666,15 +700,69 @@ export class Simulation {
   field(mode: PlaybackMode = this.settings.playback): FieldMap {
     let field = this.#field.get(mode);
     if (!field) {
-      const playback = mode === 'planned'
-        ? this.#plannedPlayback()
-        : new Map<string, Playback>(Object.entries(this.#report?.playback[mode] ?? {}));
-      const pa = this.#pa;
-      if (playback.size === 0 && pa) playback.set(pa.id, { delayS: 0, gainDb: 0, timingErrorS: 0 });
-      field = computeField(this.scene, playback);
+      field = computeField(this.scene, this.#playbackFor(mode));
       this.#field.set(mode, field);
     }
     return field;
+  }
+
+  /** Who plays how in a playback mode; the PA alone, live, when nobody else would play. */
+  #playbackFor(mode: ListenMode): Map<string, Playback> {
+    const pa = this.#pa;
+    const playback = mode === 'planned'
+      ? this.#plannedPlayback()
+      : mode === 'pa' ? new Map<string, Playback>()
+        : new Map<string, Playback>(Object.entries(this.#report?.playback[mode] ?? {}));
+    if ((playback.size === 0 || mode === 'pa') && pa) playback.set(pa.id, { delayS: 0, gainDb: 0, timingErrorS: 0 });
+    return playback;
+  }
+
+  /**
+   * What a listener at (x, y) hears in a playback mode, as sound: each playing speaker's stereo impulse
+   * response (world/auralize.ts), facing the PA, and when each phone's program freezes during the
+   * delivery run's played minute (§10; none with ideal delivery). The dashboard plays a track through
+   * them. Cached for the last point and mode until the next change.
+   */
+  listen(x: number, y: number, mode: ListenMode): ListenView {
+    const { bounds } = this.scene.terrain;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) {
+      throw new RangeError('the listener must stand inside the venue');
+    }
+    const key = `${this.#version}:${mode}:${x}:${y}`;
+    if (this.#listen?.key === key) return this.#listen.view;
+    const playback = this.#playbackFor(mode);
+    const point = onGround(this.scene.terrain, x, y, LISTENER_HEIGHT_M);
+    const pa = this.#pa;
+    const facingDeg = pa ? (((Math.atan2(pa.x - x, pa.y - y) * 180) / Math.PI) + 360) % 360 : 0;
+    const rendered = renderResponses(listenerTaps(this.scene, playback, point), facingDeg);
+    const run = this.#delivery;
+    const view: ListenView = {
+      mode,
+      point: { x, y },
+      sampleRate: rendered.sampleRate,
+      firstArrivalMs: Math.round(rendered.firstArrivalS * 10_000) / 10,
+      facingDeg: Math.round(facingDeg),
+      playS: run ? run.playFrames * run.frameS : 0,
+      speakers: rendered.speakers.map((speaker) => {
+        const device = this.scene.devices.find((entry) => entry.id === speaker.deviceId)!;
+        const delayS = playback.get(device.id)!.delayS;
+        return {
+          deviceId: device.id,
+          name: device.name,
+          kind: device.kind,
+          route: device.external?.name ?? null,
+          delayMs: Math.round(delayS * 10_000) / 10,
+          offsetMs: Math.round(speaker.offsetS * 10_000) / 10,
+          levelDb: speaker.levelDb,
+          freezes: run && device.kind === 'phone' && mode === 'planned'
+            ? freezeIntervals(run, this.scene.network, device, delayS, pa?.outputLatencyS ?? 0) : [],
+          left: Buffer.from(speaker.left.buffer, speaker.left.byteOffset, speaker.left.byteLength).toString('base64'),
+          right: Buffer.from(speaker.right.buffer, speaker.right.byteOffset, speaker.right.byteLength).toString('base64'),
+        };
+      }),
+    };
+    this.#listen = { key, view };
+    return view;
   }
 
   terrainGrid(): { nx: number; ny: number; heights: number[] } {

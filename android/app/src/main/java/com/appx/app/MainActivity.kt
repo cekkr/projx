@@ -1,12 +1,16 @@
 package com.appx.app
 
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.graphics.toColorInt
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.appx.core.SimulatorLink
 
@@ -19,12 +23,27 @@ class MainActivity : ComponentActivity() {
 
         webView = WebView(this)
         WebAppHost(this, simulatorLink()).attach(webView)
-        setContentView(webView)
+        // The page's own background (`--bg` in mobile-ui/www/css/app.css) fills the system bars' area.
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val background = (if (dark) "#0f0e14" else "#f6f5fb").toColorInt()
+        webView.setBackgroundColor(background)
+        val container = FrameLayout(this).apply {
+            setBackgroundColor(background)
+            addView(webView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        setContentView(container)
+        WindowCompat.getInsetsController(window, container).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
 
-        // targetSdk 35+ is edge-to-edge: keep web content out of the system bars and display cutout.
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+        // targetSdk 35+ is edge-to-edge: keep web content out of the system bars and display cutout. The
+        // padding goes on the container: a WebView draws its page under its own padding.
+        ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // The keyboard shrinks the page too, so a focused field (the party code) stays above it.
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
             WindowInsetsCompat.CONSUMED
         }
 

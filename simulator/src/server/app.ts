@@ -2,6 +2,7 @@
 // HTTP server with the dashboard, the real mobile UI wired to a simulated bridge, and a JSON API.
 // Binds loopback only. No process-level side effects: main.ts owns environment, signals and logs.
 
+import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +12,8 @@ import { Dsp } from 'appx-dsp';
 import { createHelperServer, WEBSOCKET_PATH } from 'appx-node-helper/app';
 import { DEFAULT_CONFIG } from 'appx-node-helper/config';
 import type { PlannerOptions } from 'appx-node-helper/spatial';
-import { PLAYBACK_MODES, Simulation, type PlaybackMode } from '../party/simulation.ts';
+import { LISTEN_MODES, PLAYBACK_MODES, Simulation, type ListenMode, type PlaybackMode } from '../party/simulation.ts';
+import { byteRange, LOCAL_TRACK_ID, localTrackInfo, type LocalTrack, type MusicSource } from './music.ts';
 import type { Scene } from '../world/scene.ts';
 
 export interface SimulatorOptions {
@@ -24,6 +26,10 @@ export interface SimulatorOptions {
   calibrationDebounceMs?: number;
   /** Tuning of the embedded helper's alignment planner (tests turn off its debounce). */
   plannerOptions?: Partial<PlannerOptions>;
+  /** Where the listening panel's tracks come from (main.ts: Apple Music previews); none by default. */
+  music?: MusicSource;
+  /** A local track the operator named at start, streamed to the listening panel. */
+  localTrack?: LocalTrack;
 }
 
 export interface Simulator {
@@ -44,6 +50,7 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
+const NO_MUSIC = 'no music source: start the simulator with `npm start -w appx-simulator`, or open a file';
 
 class HttpError extends Error {
   readonly status: number;
@@ -74,7 +81,7 @@ export async function startSimulator(options: SimulatorOptions = {}): Promise<Si
   await simulation.start();
 
   const server = createServer((request, response) => {
-    handle(simulation, request, response).catch((error: unknown) => {
+    handle(simulation, { music: options.music ?? null, local: options.localTrack ?? null }, request, response).catch((error: unknown) => {
       const status = error instanceof HttpError ? error.status : error instanceof RangeError ? 400 : 500;
       sendJson(response, status, { error: error instanceof Error ? error.message : String(error) });
     });
@@ -98,7 +105,12 @@ export async function startSimulator(options: SimulatorOptions = {}): Promise<Si
   };
 }
 
-async function handle(simulation: Simulation, request: IncomingMessage, response: ServerResponse): Promise<void> {
+interface Tracks {
+  music: MusicSource | null;
+  local: LocalTrack | null;
+}
+
+async function handle(simulation: Simulation, { music, local }: Tracks, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://simulator');
   const path = url.pathname;
   const method = request.method ?? 'GET';
@@ -112,7 +124,35 @@ async function handle(simulation: Simulation, request: IncomingMessage, response
       if (!PLAYBACK_MODES.includes(mode as PlaybackMode)) throw new HttpError(400, 'unknown mode');
       return sendJson(response, 200, simulation.field(mode as PlaybackMode));
     }
+    if (method === 'GET' && path === '/api/listen') {
+      const mode = url.searchParams.get('mode') ?? 'planned';
+      if (!LISTEN_MODES.includes(mode as ListenMode)) throw new HttpError(400, 'unknown mode');
+      const x = Number(url.searchParams.get('x') ?? NaN);
+      const y = Number(url.searchParams.get('y') ?? NaN);
+      return sendJson(response, 200, simulation.listen(x, y, mode as ListenMode));
+    }
+    if (method === 'GET' && path === '/api/music/local') {
+      if (!local) throw new HttpError(404, 'no local track: start the simulator with --music <file>');
+      return sendJson(response, 200, localTrackInfo(local));
+    }
+    if (method === 'GET' && path === '/api/music/audio' && url.searchParams.get('id') === LOCAL_TRACK_ID) {
+      if (!local) throw new HttpError(404, 'no such track');
+      return sendRange(request, response, local);
+    }
+    if (method === 'GET' && path === '/api/music/audio') {
+      const audio = music?.audio(url.searchParams.get('id') ?? '');
+      if (!audio) throw new HttpError(404, 'no such track');
+      return sendText(response, 200, Buffer.from(audio.data), audio.contentType);
+    }
     if (method !== 'POST') throw new HttpError(405, 'method not allowed');
+    if (path === '/api/music/random') {
+      if (!music) throw new HttpError(503, NO_MUSIC);
+      try {
+        return sendJson(response, 200, await music.random());
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : String(error));
+      }
+    }
     const body = await readJson(request);
     switch (path) {
       case '/api/bridge': {
@@ -166,6 +206,25 @@ async function sendFile(response: ServerResponse, root: string, relative: string
     throw new HttpError(404, 'not found');
   }
   sendText(response, 200, content, type);
+}
+
+/** Streams a local track, whole or the one byte range asked for, so the browser can seek in it. */
+function sendRange(request: IncomingMessage, response: ServerResponse, track: LocalTrack): void {
+  const header = request.headers.range;
+  const headers = { 'content-type': track.contentType, 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
+  if (header === undefined) {
+    response.writeHead(200, { ...headers, 'content-length': track.size });
+    createReadStream(track.file).pipe(response);
+    return;
+  }
+  const range = byteRange(header, track.size);
+  if (!range) {
+    response.writeHead(416, { 'content-range': `bytes */${track.size}` });
+    response.end();
+    return;
+  }
+  response.writeHead(206, { ...headers, 'content-length': range.end - range.start + 1, 'content-range': `bytes ${range.start}-${range.end}/${track.size}` });
+  createReadStream(track.file, { start: range.start, end: range.end }).pipe(response);
 }
 
 function sendText(response: ServerResponse, status: number, body: string | Buffer, type: string): void {

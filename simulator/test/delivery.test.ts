@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
 import { compareDelivery, distanceFromPa } from '../src/transport/compare.ts';
-import { CONCEALED_FRAMES, playbackStats, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
+import { CONCEALED_FRAMES, freezeIntervals, playbackStats, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
 import { FESTIVAL_PHONES, festivalScene } from '../src/world/festival.ts';
 
 const scene = festivalScene();
@@ -59,6 +59,22 @@ test('concealment hides two missing frames in a row; a third is a freeze', () =>
   assert.equal(stats.freezes, 1);
   assert.equal(stats.longestFreezeS, 0.06);
   assert.equal(stats.stalledFraction, 0.25);
+});
+
+test('freeze intervals are the freezes playbackStats counts, in seconds of play', () => {
+  const phone = scene.devices.find((device) => device.id === phones[0])!;
+  const series = new Float64Array(30).fill(0.1);
+  const run: DeliveryRun = {
+    mode: 'internet', transport: 'datagram', frameS: 0.02, measureFrames: 5, playFrames: 25, devices: [],
+    availability: new Map([[phone.id, series]]), cells: [], links: [], computeMs: 0,
+  };
+  series.fill(Infinity, 8, 10); // concealed
+  series.fill(Infinity, 15, 19); // a freeze of four frames
+  series.fill(Infinity, 27, 30); // a freeze running to the end of play
+  assert.deepEqual(freezeIntervals(run, scene.network, phone, 1, pa.outputLatencyS), [[0.2, 0.28], [0.44, 0.5]]);
+  const stats = playbackStats(run, scene.network, phone, 1, pa.outputLatencyS);
+  assert.equal(stats.freezes, 2);
+  assert.deepEqual(freezeIntervals({ ...run, mode: 'ideal' }, scene.network, phone, 1, pa.outputLatencyS), []);
 });
 
 test('Bluetooth offload takes phones off the cell; the laptop\'s seed brings the booth\'s program in sooner', () => {

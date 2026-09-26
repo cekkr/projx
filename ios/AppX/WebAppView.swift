@@ -34,8 +34,12 @@ struct WebAppView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
+        // The page's own background (`--bg` in mobile-ui/www/css/app.css) behind it, under the safe areas,
+        // and when a scroll bounces, so no white band shows around the light or dark page.
         webView.isOpaque = false
-        webView.backgroundColor = .systemBackground
+        webView.backgroundColor = Self.pageBackground
+        webView.scrollView.backgroundColor = Self.pageBackground
+        webView.underPageBackgroundColor = Self.pageBackground
         #if DEBUG
         webView.isInspectable = true
         #endif
@@ -44,6 +48,13 @@ struct WebAppView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    /// `--bg` of the shared web UI, light and dark.
+    static let pageBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0x0f / 255, green: 0x0e / 255, blue: 0x14 / 255, alpha: 1)
+            : UIColor(red: 0xf6 / 255, green: 0xf5 / 255, blue: 0xfb / 255, alpha: 1)
+    }
 
     final class Coordinator: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
         static let handlerName = "appx"

@@ -11,14 +11,22 @@ export type DeviceKind = 'pa' | 'phone' | 'reference';
 /**
  * How a loudspeaker radiates: omnidirectional while its wavelength is large against the radiating
  * size (k·a ≪ 1), narrowing towards ((1 + cos θ)/2)^order above it. θ is the angle from its axis.
+ * With `verticalOrder` the pattern has two apertures (a horn's 90° × 40°, a column's 120° × 20°): the
+ * horizontal and vertical angles off the axis narrow it separately (see world/speakers.ts).
  */
 export interface Directivity {
-  /** Effective radiating radius (driver, horn or baffle), metres. */
+  /** Effective radiating radius (driver, horn or baffle), metres; the horizontal size with two apertures. */
   radiusM: number;
   /** Order of the high-frequency pattern: amplitude ((1 + cos θ)/2)^order (1 cardioid, 2 horn-like). */
   order: number;
   /** Lowest level the pattern reaches (rear leakage through and around the box), dB. */
   floorDb: number;
+  /** Order of the vertical pattern; absent: one rotationally symmetric pattern of `order`. */
+  verticalOrder?: number;
+  /** Vertical radiating size (half a column's height), metres; `radiusM` when absent. */
+  verticalRadiusM?: number;
+  /** Nominal −6 dB coverage the orders were derived from, degrees (for display; see coverageDirectivity). */
+  coverage?: { horizontalDeg: number; verticalDeg: number };
 }
 
 /**
@@ -27,8 +35,12 @@ export interface Directivity {
  * latency. The phone's microphone stays with the phone.
  */
 export interface ExternalSpeaker {
-  kind: 'bluetooth';
+  /** `bluetooth`: over a radio link and its codec. `wired`: an aux cable or a USB audio interface into an
+   *  active speaker (a few milliseconds, no codec). Either way the OS knows the route is external. */
+  kind: 'bluetooth' | 'wired';
   name: string;
+  /** Speaker model from world/speakers.ts, when the scene built it from the catalogue. */
+  model?: string;
   /** Position relative to the phone, metres, and height above the ground. */
   dx: number;
   dy: number;
@@ -38,8 +50,9 @@ export interface ExternalSpeaker {
   tiltDeg: number;
   /** Latency the link adds to the phone's own output latency (codec, buffers, radio), seconds. */
   latencyS: number;
-  /** The codec's low-pass: nothing above this reaches the loudspeaker, Hz (SBC often about 16 kHz). */
-  codecCutHz: number;
+  /** The codec's low-pass: nothing above this reaches the loudspeaker, Hz (SBC often about 16 kHz).
+   *  Absent on a wired route. */
+  codecCutHz?: number;
   speaker: { lowCutHz: number; highCutHz: number; drive: number };
   directivity?: Directivity;
   /** Music level at 1 m on axis at full volume, dB SPL. */

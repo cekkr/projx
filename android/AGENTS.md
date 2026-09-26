@@ -89,13 +89,13 @@ Debug builds only: `INTERNET` and a network security config allowing cleartext t
 
 ### [`app/src/main/java/com/appx/app/MainActivity.kt`](app/src/main/java/com/appx/app/MainActivity.kt)
 
-Creates the `WebView` and calls `WebAppHost(this, simulatorLink()).attach(webView)`. `simulatorLink()` returns a `SimulatorLink` only in debuggable builds launched with the extras `appx.simulator.url` and `appx.simulator.device`.
+Creates the `WebView`, calls `WebAppHost(this, simulatorLink()).attach(webView)`, and shows it in a `FrameLayout` painted with the web UI's `--bg` (light or dark, by the night mode), with status and navigation bar icons to match. `simulatorLink()` returns a `SimulatorLink` only in debuggable builds launched with the extras `appx.simulator.url` and `appx.simulator.device`.
 
 - **Key symbols:**
-  - Window insets listener: pads the WebView by system bars and display cutout, because targetSdk 35+ forces edge-to-edge.
+  - Window insets listener on the container: pads it by the system bars and display cutout (targetSdk 35+ forces edge-to-edge), and at the bottom by the keyboard (IME) when it is taller, so a focused field stays above it. The padding goes on the container because a WebView draws its page under its own padding; padding the WebView itself left the page under the status bar on Android 17.
   - `OnBackPressedCallback`: goes back in WebView history (the web UI uses hash routes) before leaving the app.
   - `saveState`/`restoreState` across recreation; `destroy()` in `onDestroy`.
-- **Common mistakes:** Calling `loadUrl` unconditionally in `onCreate`. That resets the UI on rotation.
+- **Common mistakes:** Calling `loadUrl` unconditionally in `onCreate`. That resets the UI on rotation. Padding the WebView instead of its container.
 
 ### [`app/src/main/java/com/appx/app/WebAppHost.kt`](app/src/main/java/com/appx/app/WebAppHost.kt)
 
@@ -206,7 +206,7 @@ Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio w
 ./gradlew :core:test          # JVM unit tests (verified 2026-09-26)
 ./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-26; release also assembles)
 ./gradlew :app:installDebug   # needs a device or emulator (verified 2026-09-26 on the Pixel_10_Pro AVD, Android 17)
-./gradlew :app:lintDebug      # Android lint (not run yet)
+./gradlew :app:lintDebug      # Android lint (first run 2026-09-26: 11 warnings, no errors)
 ```
 
 Debugging the web UI: in a debug build, open `chrome://inspect` in desktop Chrome while the device is connected.
@@ -216,6 +216,10 @@ Driving a simulated phone of the venue simulator from a debug build on the emula
 ```sh
 adb shell am start -n com.appx.app/.MainActivity --es appx.simulator.url http://10.0.2.2:8790 --es appx.simulator.device f40
 ```
+
+The extras are read only in `onCreate`. After `installDebug` or `adb install -r` the system restarts the app a moment later without them, and an `am start` that reaches that running instance is dropped ("intent has been delivered to currently running top-most instance"), so the screen shows "Coming soon". Wait a few seconds, `adb shell am force-stop com.appx.app`, then start it. Scene phones are `p1`–`p10` (hill), `f1`–`f130` (festival), and `g1`–`g10` (garden). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, settings and system back, and the party-code form with the keyboard up. `adb shell input tap`, `input text`, and `exec-out screencap` drive it reliably; `uiautomator dump` sees nothing inside the WebView.
+
+Lint's first run (2026-09-26), 11 warnings: `OldTargetApi` (targetSdk 36), `RequiresFeature` twice in `WebAppHost` (a false positive: `check(WebViewFeature.isFeatureSupported(…))` guards both calls, but lint only recognizes an `if`), `AndroidGradlePluginVersion` twice (Gradle 9.8.0, AGP 9.4.1), `GradleDependency` three times (core-ktx 1.19.1, activity-ktx 1.13.0, webkit 1.17.1), `NewerVersionAvailable` (Kotlin 2.4.20), `DataExtractionRules` (`allowBackup` is deprecated on Android 12+), and `MissingApplicationIcon`. Upgrades need approval (root rules).
 
 ## Android-Specific Pitfalls
 
@@ -245,5 +249,5 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On Android: BLE L2CAP connection-oriented channels, and `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) requested when the feature starts; a foreground service keeps a relay alive.
 6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`.
-7. **Host tests.** Espresso or UI Automator tests that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests).
-8. **Android specifics.** Fix the WebView drawn under the status bar on Android 17 (the insets listener's top padding does not take effect); `INTERNET` moves to the main manifest with the helper client; a foreground service with the `mediaPlayback` type for playback.
+7. **Host tests.** Espresso or UI Automator tests that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the insets fixed by hand: the page below the status bar and the code field above the keyboard.
+8. **Android specifics.** Guard the web message listener with an `if (!WebViewFeature.isFeatureSupported(…))` so lint sees it; replace `allowBackup` with `dataExtractionRules` (no data is backed up: nothing is persisted); read the simulator link in `onNewIntent` too; report the output route's kind (`AudioDeviceInfo` type: Bluetooth A2DP/LE, line, USB) for the output check, since guests plug in every kind of loudspeaker (the simulator's garden); `INTERNET` moves to the main manifest with the helper client; a foreground service with the `mediaPlayback` type for playback.

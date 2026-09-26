@@ -95,7 +95,7 @@ export function sourceOf(device: Device): SoundSource {
   return {
     kind: device.kind, x: device.x + external.dx, y: device.y + external.dy, above: external.above,
     facingDeg: external.facingDeg, tiltDeg: external.tiltDeg, directivity: external.directivity ?? BLUETOOTH_DIRECTIVITY,
-    speaker: external.speaker, codecCutHz: external.codecCutHz,
+    speaker: external.speaker, codecCutHz: external.codecCutHz ?? Infinity,
     programLevelDb: external.programLevelDb, probeLevelDb: external.probeLevelDb,
     // The speaker stays put when the phone is carried around.
     outputLatencyS: device.outputLatencyS + external.latencyS, velocity: STILL, external: true,
@@ -153,17 +153,39 @@ export function axisOf(source: Pick<Radiator, 'facingDeg' | 'tiltDeg'>): Vec3 {
  * (about 6 dB) towards listeners around it.
  */
 export function directivityDb(source: Radiator, from: Vec3, toward: Vec3, frequencyHz: number, c = 343): number {
-  const { radiusM, order, floorDb } = directivityOf(source);
+  const { radiusM, order, floorDb, verticalOrder, verticalRadiusM } = directivityOf(source);
   const dx = toward.x - from.x;
   const dy = toward.y - from.y;
   const dz = toward.z - from.z;
   const length = Math.hypot(dx, dy, dz);
   if (length < 1e-9) return 0;
   const axis = axisOf(source);
-  const cos = (axis.x * dx + axis.y * dy + axis.z * dz) / length;
-  const ka = (2 * Math.PI * frequencyHz * radiusM) / c;
-  const m = (ka * ka) / (1 + ka * ka);
-  const power = 1 - m + m * ((1 + cos) / 2) ** (2 * order);
+  const beaming = (radius: number) => {
+    const ka = (2 * Math.PI * frequencyHz * radius) / c;
+    return (ka * ka) / (1 + ka * ka);
+  };
+  let power: number;
+  if (verticalOrder === undefined) {
+    const cos = (axis.x * dx + axis.y * dy + axis.z * dz) / length;
+    const m = beaming(radiusM);
+    power = 1 - m + m * ((1 + cos) / 2) ** (2 * order);
+  } else {
+    // Two apertures: the direction's angle off the axis in the loudspeaker's horizontal plane (spanned by
+    // the axis and the horizontal "right" beside it), and its angle out of that plane.
+    const azimuth = (source.facingDeg * Math.PI) / 180;
+    const right = { x: Math.cos(azimuth), y: -Math.sin(azimuth), z: 0 };
+    const up = { x: right.y * axis.z - right.z * axis.y, y: right.z * axis.x - right.x * axis.z, z: right.x * axis.y - right.y * axis.x };
+    const along = (axis.x * dx + axis.y * dy + axis.z * dz) / length;
+    const side = (right.x * dx + right.y * dy + right.z * dz) / length;
+    const lift = (up.x * dx + up.y * dy + up.z * dz) / length;
+    const inPlane = Math.hypot(along, side);
+    const cosHorizontal = inPlane > 1e-9 ? along / inPlane : 1;
+    const cosVertical = Math.min(1, inPlane / Math.max(Math.hypot(inPlane, lift), 1e-12));
+    const mh = beaming(radiusM);
+    const mv = beaming(verticalRadiusM ?? radiusM);
+    power = (1 - mh + mh * ((1 + cosHorizontal) / 2) ** (2 * order))
+      * (1 - mv + mv * ((1 + cosVertical) / 2) ** (2 * verticalOrder));
+  }
   return Math.max(floorDb, 10 * Math.log10(Math.max(power, 1e-12)));
 }
 

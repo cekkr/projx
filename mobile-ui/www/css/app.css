@@ -75,10 +75,13 @@ p {
 }
 
 .back {
-  display: inline-block;
+  /* A 44 px touch target (iOS HIG; about Android's 48 dp). */
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-right: 16px;
   color: var(--accent);
   text-decoration: none;
-  padding: 8px 0;
 }
 
 .card {

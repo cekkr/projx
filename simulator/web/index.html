@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-src 'self'">
   <meta name="color-scheme" content="dark">
   <title>AppX Simulator</title>
   <link rel="stylesheet" href="/web/dashboard.css">
@@ -43,7 +43,7 @@
       <div class="map-frame"><canvas id="map" aria-label="Map of the venue"></canvas></div>
       <p id="legend" class="legend"></p>
       <p class="legend">Phones: green in sync · amber calibrating · cyan on the PA's wavefront (§10) · orange late, the PA covers it · magenta froze · grey not joined. Masts: yellow.</p>
-      <p class="muted hint">Drag any device to move it. Click a phone to open its screen.</p>
+      <p class="muted hint">Drag any device to move it. Click a phone to open its screen. Click empty ground to move the listener (Listen panel).</p>
       <div id="summary" class="summary"></div>
       <div class="table-frame"><table id="results"></table></div>
       <h2>Program delivery (§10)</h2>
@@ -59,6 +59,10 @@
       <div id="pairs" class="pairs"></div>
     </section>
     <aside class="side">
+      <section class="panel">
+        <h2>Listen</h2>
+        <div id="listen" class="listen"></div>
+      </section>
       <section class="panel">
         <div id="device-info"></div>
         <div id="phone-slot"></div>

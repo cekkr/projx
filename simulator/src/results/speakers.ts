@@ -1,0 +1,166 @@
+// RESULTS.md's speaker sections: the garden party's rendered round (every catalogue speaker through
+// calibration, the output check, and the helper's planner), and the sweep of one speaker at a time
+// against the PA by kind, power, aperture, aim, and distance (world/coverage.ts). Pure and seeded.
+
+import type { Dsp } from 'appx-dsp';
+import { coarseLocation, firstArrival, runCalibration } from '../calibration/run.ts';
+import { runSoundings } from '../calibration/sounding.ts';
+import { planInProcess } from '../transport/compare.ts';
+import { AIMS, coverageAgainstPa, echoSafeGain, judgedAtHz, sweepScene, sweptSpeaker, type Aim, type Coverage } from '../world/coverage.ts';
+import { gardenScene } from '../world/garden.ts';
+import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
+import { devicePosition, propagate, sourceOf } from '../world/propagation.ts';
+import { DEFAULT_CLOCK_SYNC_SCALE, scaleClockSync, type Device, type Scene } from '../world/scene.ts';
+import { azimuthOf, coverageDirectivity, SPEAKER_MODELS, type SpeakerModelId } from '../world/speakers.ts';
+
+/** The sweep's speaker stands this far out on the PA's axis, metres; listeners within 60 m of it. */
+export const SWEEP_DISTANCE_M = 80;
+const MODELS: ReadonlyArray<SpeakerModelId | 'phone'> = ['phone', ...(Object.keys(SPEAKER_MODELS) as SpeakerModelId[])];
+
+export function speakerSections(dsp: Dsp, table: Table): string[] {
+  return [...gardenSection(dsp, table), ...sweepSection(table)];
+}
+
+type Table = (head: readonly string[], rows: ReadonlyArray<readonly string[]>) => string;
+
+// ---- the garden --------------------------------------------------------------------------------
+
+function gardenSection(dsp: Dsp, table: Table): string[] {
+  const scene = scaleClockSync(gardenScene(), DEFAULT_CLOCK_SYNC_SCALE);
+  const { gps, altitude } = coarseLocation(scene, scene.devices);
+  const coarse = new Map(scene.devices.map((device, index) => [device.id, { ...gps[index]!, z: altitude[index]! }]));
+  const soundings = runSoundings(scene, dsp, { coarse });
+  const report = runCalibration(scene, dsp, { soundings });
+  const phones = scene.devices.filter((device) => device.kind === 'phone').map((device) => device.id);
+  const planned = planInProcess(scene, report, phones, 'ideal', 'tcp');
+  const withoutSub = planInProcess(scene, report, phones.filter((id) => id !== 'g7'), 'ideal', 'tcp');
+  const pa = scene.devices.find((device) => device.kind === 'pa')!;
+  const heardBy = (id: string) => Object.entries(report.observations)
+    .filter(([receiver, list]) => receiver !== id && list.some((observation) => observation.emitterId === id)).length;
+  const paHeardAt = (id: string) => (report.observations[id] ?? []).some((observation) => observation.emitterId === pa.id);
+  const state = (plan: typeof planned, id: string) => plan.status.speakers.find((speaker) => speaker.peerId === id)?.state ?? '—';
+  const delay = (plan: typeof planned, id: string) => (plan.delays.has(id) ? ms(plan.delays.get(id)!) : '—');
+  const rows = scene.devices.filter((device) => device.kind === 'phone').map((device) => {
+    const check = soundings.devices.find((entry) => entry.deviceId === device.id);
+    const round = report.devices.find((entry) => entry.id === device.id);
+    const model = device.external?.model;
+    return [
+      device.name,
+      model ? `${SPEAKER_MODELS[model as SpeakerModelId].name} (${device.external!.kind})` : 'its own loudspeaker',
+      `${Math.round(sourceOf(device).programLevelDb)} dB`,
+      aperture(device),
+      aimAgainstFlow(scene, device),
+      round?.latency.errorMs === null || round?.latency.errorMs === undefined ? '—' : `${fixed(round.latency.errorMs, 1)} ms`,
+      check ? `${bands(check.supportedBands.estimated)} / ${bands(check.supportedBands.true)}` : '—',
+      check?.axis ? `${Math.round(check.axis.errorDeg)}°` : '—',
+      String(heardBy(device.id)),
+      paHeardAt(device.id) ? 'yes' : 'no',
+      `${state(planned, device.id)} ${delay(planned, device.id)}`.trim(),
+      `${state(withoutSub, device.id)} ${delay(withoutSub, device.id)}`.trim(),
+      ms(paArrivalAtLoudspeaker(scene, pa, device)),
+    ];
+  });
+  return [
+    '## Garden',
+    '',
+    `\`--scene garden\`: a PA and ${phones.length} phones on a flat lawn, each guest playing through a different loudspeaker from the catalogue (\`world/speakers.ts\`): kinds, powers (music at 1 m on axis at full volume), apertures (−6 dB coverage, horizontal × vertical), and aims against the flow of the PA's sound past them (0° is away from the PA, 180° back at it). Coded announces with output checks, delivery \`ideal\`, the PA's look-ahead 0 (the DJ app as it is). The same round is planned again without the subwoofer, as if the stack's two speakers were one.`,
+    '',
+    '"Latency error": the round\'s estimate of the route\'s output latency minus the truth; an external route\'s is biased by its distance from the phone over c, which cancels in playback. "Bands": the §9 bands the output check measured / truly reproduced (40 Hz → 16 kHz). "Axis error": the axis fitted from the bands\' balance at the neighbours, from a generic portable speaker\'s pattern for an external route. "Heard at": other microphones with an observation of it. "PA heard": whether its own microphone timed the PA. "PA arrival": when the PA\'s sound reaches its loudspeaker (its wavefront).',
+    '',
+    table(['Phone', 'Plays through', 'Power', 'Aperture', 'Aim', 'Latency error', 'Bands', 'Axis error', 'Heard at', 'PA heard', 'Planned', 'Planned without the sub', 'PA arrival'], rows),
+    '',
+  ];
+}
+
+/** "90° × 50°", from the catalogue's nominal coverage; a phone's own loudspeaker is a cardioid. */
+function aperture(device: Device): string {
+  const coverage = device.external?.directivity?.coverage;
+  return coverage ? `${coverage.horizontalDeg}° × ${coverage.verticalDeg}°` : '180° × 180°';
+}
+
+/** Where a device's loudspeaker points against the PA's flow past it: 0° away from the PA, 180° at it. */
+function aimAgainstFlow(scene: Scene, device: Device): string {
+  const source = sourceOf(device);
+  if (Math.abs(source.tiltDeg) >= 80) return source.tiltDeg > 0 ? 'up' : 'down';
+  const pa = scene.devices.find((entry) => entry.kind === 'pa')!;
+  const flow = azimuthOf(source.x - pa.x, source.y - pa.y);
+  const off = Math.abs(((source.facingDeg - flow + 540) % 360) - 180);
+  return `${Math.round(off)}°`;
+}
+
+function paArrivalAtLoudspeaker(scene: Scene, pa: Device, device: Device): number {
+  return firstArrival(propagate(scene, sourceOf(pa), devicePosition(scene, sourceOf(device)), PROGRAM_FREQUENCY_HZ, {}))?.delayS ?? NaN;
+}
+
+// ---- the sweep ---------------------------------------------------------------------------------
+
+function sweepSection(table: Table): string[] {
+  const { scene, pa } = sweepScene();
+  const cover = (model: SpeakerModelId | 'phone', aim: Aim, volumeDb = 0, distanceM = SWEEP_DISTANCE_M) =>
+    coverageAgainstPa(scene, pa, sweptSpeaker(model, distanceM, aim, volumeDb), { frequencyHz: judgedAtHz(model) });
+  const shares = (coverage: Coverage) => [percent(coverage.reinforced), percent(coverage.smeared), percent(coverage.echo), percent(coverage.strongEcho), percent(coverage.dominant), `+${fixed(coverage.maxGainDb, 1)} dB`];
+  const head = ['Reinforced', 'Smeared', 'Echo', 'Strong echo', 'Louder than the PA', 'Most added'];
+  const aims = Object.keys(AIMS) as Aim[];
+  const byModel = MODELS.flatMap((model) => aims.map((aim) => [modelName(model), `${modelPower(model)} dB`, AIMS[aim].label, ...shares(cover(model, aim))]));
+  const volumes = [0, -6, -12, -18, -24];
+  const byVolume = (['bt-party', 'pa-top'] as const).flatMap((model) => (['away', 'back'] as const).flatMap((aim) =>
+    volumes.map((volumeDb) => [modelName(model), AIMS[aim].label, `${volumeDb} dB`, ...shares(cover(model, aim, volumeDb))])));
+  const apertures = [60, 90, 120, 180, 360];
+  const byAperture = apertures.flatMap((horizontalDeg) => (['away', 'back'] as const).map((aim) => {
+    const speaker = sweptSpeaker('bt-party', SWEEP_DISTANCE_M, aim, -12, coverageDirectivity(horizontalDeg, 60, 0.15, -18));
+    return [`${horizontalDeg}° × 60°`, AIMS[aim].label, ...shares(coverageAgainstPa(scene, pa, speaker))];
+  }));
+  const distances = [40, 80, 160, 240];
+  const byDistance = distances.flatMap((distanceM) => [0, -12].map((volumeDb) =>
+    [`${distanceM} m`, `${volumeDb} dB`, ...shares(cover('bt-party', 'away', volumeDb, distanceM))]));
+  const safeDistances = [40, 80, 160];
+  const safe = (MODELS.filter((model) => model !== 'phone') as SpeakerModelId[]).flatMap((model) => (['away', 'back', 'up'] as const).map((aim) => [
+    modelName(model), AIMS[aim].label,
+    ...safeDistances.map((distanceM) => {
+      const found = echoSafeGain(scene, pa, (volumeDb) => sweptSpeaker(model, distanceM, aim, volumeDb), { frequencyHz: judgedAtHz(model) });
+      if (!found) return 'none ≥ −45 dB';
+      return `${found.gainDb} dB (${found.marginDb >= 0 ? '+' : ''}${fixed(found.marginDb, 0)}; reinforces ${percent(found.coverage.reinforced)})${found.gainDb < -24 ? ' ✗' : ''}`;
+    }),
+  ]));
+  return [
+    '## Speakers against the PA',
+    '',
+    `One speaker at a time on a flat lawn, ${SWEEP_DISTANCE_M} m out on the axis of the garden's PA (118 dB), playing on the PA's wavefront at its own position (what §9 and §10 plan for it). Listeners on a 3 m grid within 60 m of it, direct sound only, at 1 kHz (a subwoofer at 63 Hz). "Reinforced": it adds at least 1 dB within 5 ms of the PA. "Smeared": it adds at least 1 dB 5–50 ms off. "Echo" / "strong echo": a copy more than 50 ms off the louder one, within 20 dB (as the dashboard's echo map) / within 10 dB of it. "Most added": the largest level it adds anywhere. See [\`world/coverage.ts\`](src/world/coverage.ts).`,
+    '',
+    '### Kind and aim, at full volume',
+    '',
+    table(['Speaker', 'Power', 'Aim', ...head], byModel),
+    '',
+    '### Power: the owner\'s volume',
+    '',
+    table(['Speaker', 'Aim', 'Volume', ...head], byVolume),
+    '',
+    '### Aperture: a party speaker\'s horizontal coverage, 12 dB down',
+    '',
+    table(['Coverage', 'Aim', ...head], byAperture),
+    '',
+    '### Distance from the PA: a party speaker aimed with the flow',
+    '',
+    table(['Distance', 'Volume', ...head], byDistance),
+    '',
+    '### The echo-safe gain',
+    '',
+    `The loudest gain at which strong echoes stay on at most 1 % of the listeners, at each distance from the PA; in brackets, the speaker's on-axis level at 1 m over the PA's level at the speaker, dB, and the share it still reinforces. ✗: below §9's −24 dB band-gain floor, so no plan can make it safe.`,
+    '',
+    table(['Speaker', 'Aim', ...safeDistances.map((distanceM) => `${distanceM} m`)], safe),
+    '',
+  ];
+}
+
+function modelName(model: SpeakerModelId | 'phone'): string {
+  return model === 'phone' ? 'Phone (its own loudspeaker)' : SPEAKER_MODELS[model].name;
+}
+
+function modelPower(model: SpeakerModelId | 'phone'): number {
+  return model === 'phone' ? sweptSpeaker('phone', 0, 'away').programLevelDb : SPEAKER_MODELS[model].programLevelDb;
+}
+
+const bands = (list: readonly boolean[]) => list.map((on) => (on ? '▮' : '▯')).join('');
+const fixed = (value: number, digits: number) => value.toFixed(digits);
+const percent = (value: number) => `${(value * 100).toFixed(1)} %`;
+const ms = (seconds: number) => `${(seconds * 1000).toFixed(1)} ms`;

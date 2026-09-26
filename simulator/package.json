@@ -10,6 +10,7 @@
   "scripts": {
     "start": "npm run build -w appx-dsp && node src/main.ts",
     "start:festival": "npm run build -w appx-dsp && node src/main.ts --scene festival",
+    "start:garden": "npm run build -w appx-dsp && node src/main.ts --scene garden",
     "results": "npm run build -w appx-dsp && node src/results/main.ts",
     "test": "npm run build -w appx-dsp && node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",

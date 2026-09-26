@@ -18,6 +18,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "start:festival", "-w", "appx-simulator"],
       "port": 8790
+    },
+    {
+      "name": "simulator-garden",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "start:garden", "-w", "appx-simulator"],
+      "port": 8790
     }
   ]
 }
