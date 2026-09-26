@@ -62,23 +62,15 @@ Speaker weights (P2P model §51):
 - **Followers must follow in level too.** Every phone at full level puts late copies upstream of itself: echoes within 10 dB over 44 % of the hill. Capped at 4 dB over the flow they hear (gains 0 to −13.7 dB), with islands left out, the map stays at 26 %, against 21 % for the PA alone. Five of ten phones are islands (the bar's Bluetooth speaker, the phone behind the hill, and the three far ones).
 - **A dense crowd is a group, and still an open problem.** Twelve face-up phones within 10 m: 9 are promoted as a group; planning them finds them incoherent; following smears 3.1 ms next to each phone for +5 dB; masking the neighbours takes followers 12 dB under the flow, where they add nothing.
 
-Delivery and scale (§10, the festival; see [`transport/`](src/transport)):
+Delivery and scale (§10, the festival; see [`transport/`](src/transport)). Every figure below is generated in [`RESULTS.md`](RESULTS.md) (`npm run results -w appx-simulator`), and `npm test` fails when that file is stale; quote it rather than copy numbers by hand. The hill's §9 plans and spreads are recorded there too.
 
-- **The PA plays at once; far phones play on its wavefront, seconds late.** 130 phones join through the reach rule, and the helper plans them in about 10 ms. Phones beyond about 130 m (where the PA is masked next to them) play when the PA's sound passes them (`wavefront`, within 5 ms of the true arrival): 1.5 s at 500 m, 2.9 s at 1 km. The parking lot beyond 1 030 m is over the 3 s budget.
-- **The live zone.** No phone plays within about 50 m of the PA, and phones out to 130 m are `late` when their program cannot beat the wavefront. The PA covers them there. Over a crowded cell alone (TCP), a few phones with bad links are late up to 450 m.
-- **Groups of friends are thinned to one speaker.** Two phones 1–2 m apart each hear themselves 4 ms before the other, so no delays are coherent at both microphones. With the planner's old limit of 8 exclusions per solve, the first 8 thinnings left 58 phones `incoherent` and silent, so the limit is now per component.
-- **Bluetooth near the booth shrinks the live zone.** The laptop's seed (three hops forwarded at once) brings the median bound of phones within two hops of it under 60 % of the cell's, and the farthest late phone from 453 m to 155 m.
-- **In a saturated cell, Bluetooth helps through diversity, and TCP is the freeze.** At the drop (the stage mast above 99 % load for 20 s), in 60 s of play:
-
-  | Delivery | Transport | Frozen per playing phone | Phones on the cells |
-  | --- | --- | --- | --- |
-  | Internet only | TCP | 13.2 s/min | 130 |
-  | Internet + Bluetooth repair | TCP | 11.4 s/min | 130 |
-  | Bluetooth offload | TCP | 3.4 s/min | 73 |
-  | Bluetooth offload | datagrams | 0.5 s/min | 73 |
-
-  Repair barely helps, because every neighbour on the same cell misses the same frames. Offload helps because each relay takes every frame from the first of two or more feeders. Datagrams stop one late frame from holding all the frames behind it.
-- **Phones alone and lossy promise nothing.** A phone with no Bluetooth neighbour that loses more than 5 % of its datagrams has no bound. It is reported as undelivered and plays nowhere.
+- **The PA plays at once; far phones play on its wavefront, seconds late.** All 130 phones join through the reach rule. Phones the PA is masked next to play when its sound passes them (`wavefront`), within 0.8 ms of the true arrival: planned delays run from 0.31 s at 50–150 m to 2.88 s at 700–1 030 m. The two phones in the parking lot beyond 1 030 m are over the 3 s budget (`infeasible`).
+- **The live zone.** No phone plays within 50 m of the PA (all 28 on the dance floor are `late`, and the PA covers them; their screens now say so, the `covered` sync state), and phones out to 131 m are late when their program cannot beat the wavefront. Over a crowded cell alone with TCP, phones with bad links are late up to 436 m.
+- **Groups of friends are thinned to one speaker.** Two phones 1–2 m apart each hear themselves 4 ms before the other, so no delays are coherent at both microphones: 25 of 130 phones are thinned. With the planner's old limit of 8 exclusions per solve, the first 8 thinnings left 58 phones `incoherent` and silent, so the limit is now per component.
+- **Bluetooth near the booth shrinks the live zone.** The laptop's seed (three hops forwarded at once) brings the median bound of phones within two hops of it under 60 % of the cell's, and the farthest late phone (TCP) from 436 m to 216 m.
+- **In a saturated cell, Bluetooth helps through diversity, and TCP is the freeze.** At the drop (the stage mast at 99–100 % load for 20 s), frozen time per playing phone falls from 15.0 s/min (TCP to every phone) to 11.0 (plus Bluetooth repair), 4.5 (Bluetooth offload, 78 phones on the cells instead of 130), and 0.74 (offload over datagrams). Repair barely helps, because every neighbour on the same cell misses the same frames. Offload helps because each relay takes every frame from the first of two or more feeders. Datagrams stop one late frame from holding all the frames behind it.
+- **Phones alone and lossy promise nothing.** A phone with no Bluetooth neighbour that loses more than 5 % of its datagrams has no bound. It is reported as undelivered and plays nowhere (4 phones).
+- **On the hill, Bluetooth changes nothing:** its ten phones stand farther apart than Bluetooth reaches; only the transport matters there (6.5 s/min frozen over TCP, 4.5 over datagrams, at the village mast's rush).
 
 ## Local Rules
 
@@ -95,7 +87,7 @@ Delivery and scale (§10, the festival; see [`transport/`](src/transport)):
   - `src/world` and `src/calibration` are pure.
   - `src/party/simulation.ts` owns state and helper connections (Node's built-in `WebSocket`).
   - `src/server/app.ts` owns HTTP and has no process-level side effects.
-  - [`src/main.ts`](src/main.ts) is the only file that reads the environment, prints, or handles signals.
+  - [`src/main.ts`](src/main.ts) and [`src/results/main.ts`](src/results/main.ts) are the only files that read the environment or the file system, print, handle signals, or exit.
 - **Loopback only.** The simulator and its helper bind `127.0.0.1`. The API validates every body (64 KiB limit, ranges in `updateSettings`), and static routes cannot leave `web/` or `mobile-ui/www`.
 - **The dashboard is display only.** [`web/dashboard.js`](web/dashboard.js) draws API values and computes no acoustics. It builds DOM with `h()` (text nodes), and its CSP allows only `'self'`.
 - **No new dependencies.** The simulator uses workspace packages and Node built-ins only.
@@ -117,6 +109,15 @@ The helper's strict settings, plus the `dom` lib (for `WebAssembly` types) and `
 
 Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_PORT` (default 8788) the embedded helper port. The scene is `--scene <name>` or `SIM_SCENE`: `hill` (default) or `festival`. It prints the dashboard, helper, and phone URLs.
 
+### [`RESULTS.md`](RESULTS.md)
+
+Generated by `npm run results -w appx-simulator`; never edit it by hand. The hill's calibration round, its §9 plans and where they aligned, and every delivery mode; the festival's players by distance and by area, every delivery mode, and the cells. [`test/results.test.ts`](test/results.test.ts) fails when it no longer matches the code: regenerate it in the same change as the code that moves its numbers, and update the findings above.
+
+### [`src/results/`](src/results)
+
+- [`report.ts`](src/results/report.ts): `buildResults(dsp)` builds RESULTS.md. Pure and deterministic: the seeded scenes at `DEFAULT_CLOCK_SYNC_SCALE`, the hill rendered (`runCalibration` with output checks), the festival by the oracle, both planned in process (`planInProcess`, `compareDelivery`).
+- [`main.ts`](src/results/main.ts): writes the file, or with `--check` exits 1 when it is stale.
+
 ### [`src/server/app.ts`](src/server/app.ts)
 
 `startSimulator({ host, port, helperPort, scene, calibrationDebounceMs, plannerOptions })` returns `{ url, helperUrl, simulation, close }`. It starts the helper (`createHelperServer`), loads `appx-dsp.wasm`, starts the `Simulation`, and serves:
@@ -126,7 +127,7 @@ Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_P
 | `GET /` and `/web/*` | Dashboard files from [`web/`](web). |
 | `GET /phone/?device=<id>` | `mobile-ui/www/index.html`, with `/web/phone-bridge.js` injected before `js/main.js`. |
 | `GET /phone/*` | Other `mobile-ui/www` files. |
-| `GET /api/state` | Scene (with structures and the calibration, look-ahead, clock-sync and Doppler settings), parties, phones, settings, the last report, the output checks (`soundings`), the alignment (`Simulation.alignment()`, with roles and the planner's input size), and `version`. |
+| `GET /api/state` | Scene (with structures and the calibration, look-ahead, clock-sync and Doppler settings), parties, phones, settings, the last report (without its observations and playback maps, which the dashboard does not draw; `POST /api/calibrate` returns them), the output checks (`soundings`), the alignment (`Simulation.alignment()`, with roles and the planner's input size), and `version`. |
 | `GET /api/terrain` | A 160 × 120 height grid. |
 | `GET /api/field?mode=planned\|estimated\|ideal\|none` | An 80 × 60 grid of sync spread, echo, level, direction, and tone. |
 | `GET /api/delivery/compare` | Every delivery mode and transport for the booth's phones, planned in process (`compareDelivery`); cached per state version. |
@@ -148,7 +149,7 @@ Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_P
   - A phone whose screen polled within 5 s is driven by that screen.
   - Leaving declines every party on screen, as in the mobile UI.
 - **Sync state:**
-  - Booth-party phones are `in_sync` only while they hold an accepted §9 plan, and `calibrating` otherwise.
+  - Booth-party phones are `in_sync` only while they hold an accepted §9 plan (or follow the flow), `covered` while the simulated DJ's planner reports them `late` (BRIDGE §4; a DJ-app party's planner state is not visible to the simulator), and `calibrating` otherwise.
   - Phones in other parties are not simulated acoustically; they report `in_sync` after 3 s.
 - **Calibration:**
   - Members are the PA, the reference device, and the booth's phones.
@@ -202,7 +203,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
   - TCP retransmits after `max(0.2 s, 2·RTT)` up to 4 times and delivers in order; datagrams ask once more a round trip later and are otherwise lost. Handovers (0.4 a minute, 0.5–2.5 s) hold or lose what arrives during them.
   - Bluetooth: nearest `degree` (4) within `rangeM` (20 m; the laptop 8 within 30 m), 25 ms + up to 15 ms a hop, 5 % retried. Dijkstra per frame from every internet arrival and the laptop's seed. Eager nodes (the laptop, `seedHops` 3 around it, and every node in `offload`) forward at once; others repair after `repairAfterS` (60 ms). `electFeeders`: best signal first, until every phone has two feeders within two hops.
   - `playbackStats(run, network, device, delayS, paLatencyS)`: stalled share, and freezes (gaps longer than `CONCEALED_FRAMES`, 2) with their total and longest; `ideal` never freezes.
-- [`compare.ts`](src/transport/compare.ts): `summarizeDelivery` (playing, late, undelivered, nearest playing and farthest late, longest delay, frozen seconds per minute, via Bluetooth, phones on cells, busiest cell), `compareDelivery` (every mode × transport, planned in process by `AcousticPlanner` with the round's observations), `wavefrontDelays`, and `distanceFromPa`.
+- [`compare.ts`](src/transport/compare.ts): `planInProcess` (one mode delivered and planned by `AcousticPlanner` as the helper would; returns the run, delays and status), `summarizeDelivery` (playing, late, undelivered, nearest playing and farthest late, longest delay, frozen seconds per minute, via Bluetooth, phones on cells (none with `ideal` delivery), busiest cell), `compareDelivery` (every mode × transport through `planInProcess`), `wavefrontDelays`, and `distanceFromPa`.
 
 ### [`src/world/`](src/world)
 
@@ -277,6 +278,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - `reach.test.ts`: reach growing with speakers, ordering, and self-exclusion.
 - `peer-map.test.ts`: nearby boundary, farther identity/geometry removal, movement privacy, missing coordinates and location denial.
 - `delivery.test.ts`: the festival's size and extent, ideal and deterministic runs, TCP ordering against datagram loss, concealment, offload taking phones off the cells and the laptop's seed, and the comparison at the drop (datagrams over offload freeze under a fifth of TCP to every phone; a live zone and the 3 s budget in every mode).
+- `results.test.ts`: RESULTS.md matches `buildResults`.
 - `festival.test.ts`: end to end through the helper with 130 phones: all join, every one is planned and acknowledged; late near the PA, `wavefront` phones within 5 ms of the true arrival, delays within windows and 3 s, far phones over 1.4 s, few freezes, fewer phones on the cells; phone screens in sync or calibrating; switching to TCP and the comparison route.
 - `server.test.ts`: the bridge methods and errors, DJ-app booth takeover with auto-joining phones and privacy-filtered joined peer snapshots, the injected phone page, path traversal, and settings validation.
 
@@ -288,6 +290,7 @@ Run from the repository root.
 npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-26)
 npm start -w appx-simulator       # dashboard on http://127.0.0.1:8790, helper on ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator   # the 130-phone festival (or SIM_SCENE=festival)
+npm run results -w appx-simulator          # regenerate RESULTS.md (about 10 s); add -- --check to only compare
 ```
 
 Testing the DJ app against the simulator:
@@ -321,7 +324,7 @@ xcrun simctl launch booted com.appx.app -AppXSimulatorURL http://127.0.0.1:8790 
   - Without output checks, announce timing (17.6–20 kHz) is reported as §9 band 5. With them, per-band relevance comes from 0.1 s chirps, which neighbours rarely hear in the two lowest bands; timing stays broadband.
   - Output checks rerun in full whenever the members or the scene change (seconds of computation on the hill).
   - The Doppler search is brute force over rates; a frequency pilot or Doppler-robust codes (P2P model §53.4) are not implemented.
-- **Delivery (§10):** a first-order network model. Losses are independent per phone (a real cell's may be correlated), and Bluetooth has no bandwidth limit beyond its hop time and forwards without contention. Bounds are measured once per round, with no re-planning during the rush. There is no venue Wi-Fi, no adaptive bitrate, and no forward error correction beyond Opus concealment. The festival's PA timing far out assumes program correlation works wherever the PA is above the ambient noise. Followers still receive (and ignore) a wavefront plan from their masked PA time.
+- **Delivery (§10):** a first-order network model. Losses are independent per phone (a real cell's may be correlated), and Bluetooth has no bandwidth limit beyond its hop time and forwards without contention. Bounds are measured once per round, with no re-planning during the rush. There is no venue Wi-Fi, no adaptive bitrate, and no forward error correction beyond Opus concealment. The festival's PA timing far out assumes program correlation works wherever the PA is above the ambient noise. A follower keeps its masked PA time out of its report, so it is not offered a wavefront plan.
 - **Parties:** only the booth party is simulated acoustically, and the DJ app's own audio is not transmitted (transmission is not implemented).
 - **Alignment:** plans set delays only (neutral gains). The planner's status is visible only for the simulated DJ; the DJ app receives its own. A DJ-app PA plays at 0 ms, since today's DJ app accepts nothing else.
 - **Weights:** roles are recomputed each round without hysteresis. Followers' playback is computed from the true flow plus noise, not from a simulated correlation of the program. Groups are planned like leaders; the group decision (P2P model §51.5) is open.

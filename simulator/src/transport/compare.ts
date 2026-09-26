@@ -3,7 +3,7 @@
 // planner (the helper's, run in process) plans them, and the planned delays are played against the
 // arrivals. Pure; the live party runs the chosen mode through the real helper instead.
 
-import { AcousticPlanner, type AlignmentState } from 'appx-node-helper/spatial';
+import { AcousticPlanner, type AcousticStatus, type AlignmentState } from 'appx-node-helper/spatial';
 import type { CalibrationReport } from '../calibration/run.ts';
 import { arrivalObservations, capabilitiesOf } from '../party/alignment.ts';
 import { firstArrival } from '../calibration/run.ts';
@@ -99,15 +99,56 @@ export function summarizeDelivery(
     frozenSecondsPerMinute: playing ? round(frozen / playing, 2) : 0,
     phonesFreezing: freezing,
     viaBluetooth: playing ? round(bluetooth / playing, 3) : 0,
-    internetPhones: run.devices.filter((entry) => entry.route === 'internet' || entry.route === 'feeder').filter((entry) => entry.cellId).length,
+    // Ideal delivery uses no network at all.
+    internetPhones: run.mode === 'ideal' ? 0
+      : run.devices.filter((entry) => (entry.route === 'internet' || entry.route === 'feeder') && entry.cellId).length,
     peakCellLoad: Math.max(0, ...run.cells.map((cell) => cell.peakLoad)),
   };
 }
 
+/** One mode planned in process: the delivery run, the plans, and the planner's status. */
+export interface InProcessPlan {
+  run: DeliveryRun;
+  /** Planned common delay per member, seconds. */
+  delays: Map<string, number>;
+  status: AcousticStatus;
+}
+
 /**
- * Every mode and transport for the party's phones, planned in process with `report`'s observations
- * (the PA as host, the floor reference as a listener).
+ * Delivers and plans the party's phones in process, as the helper would: `report`'s observations, the
+ * PA as host, the floor reference as a listener, and each phone's window from its delivery bound.
  */
+export function planInProcess(
+  scene: Scene,
+  report: CalibrationReport,
+  phoneIds: readonly string[],
+  mode: DeliveryMode,
+  transport: Transport,
+): InProcessPlan {
+  const pa = scene.devices.find((device) => device.kind === 'pa');
+  const reference = scene.devices.find((device) => device.kind === 'reference');
+  const members = [pa, reference, ...phoneIds.map((id) => scene.devices.find((device) => device.id === id))]
+    .filter((device) => device !== undefined);
+  const ids = new Set(members.map((device) => device.id));
+  const peerIdOf = (id: string) => (ids.has(id) ? id : undefined);
+  const run = simulateDelivery(scene, scene.network, { deviceIds: phoneIds, mode, transport });
+  const planner = new AcousticPlanner();
+  for (const device of members) {
+    planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
+    const entry = run.devices.find((candidate) => candidate.deviceId === device.id);
+    const window = device.kind === 'phone' && mode !== 'ideal'
+      ? { minDelayS: entry?.minDelayS ?? null, maxDelayS: scene.network.maxDelayS }
+      : { minDelayS: 0, maxDelayS: scene.network.maxDelayS };
+    planner.report(device.id, {
+      ...capabilitiesOf(device, scene.paLookaheadS, undefined, window),
+      observations: arrivalObservations(report.observations[device.id] ?? [], peerIdOf, pa?.id),
+    }, 0);
+  }
+  const plans = planner.solve(0);
+  return { run, delays: new Map([...plans].map(([id, plan]) => [id, plan.delayNanos / 1e9])), status: planner.status() };
+}
+
+/** Every mode and transport for the party's phones, planned in process (`planInProcess`). */
 export function compareDelivery(
   scene: Scene,
   report: CalibrationReport,
@@ -115,30 +156,13 @@ export function compareDelivery(
   options: { modes: readonly DeliveryMode[]; transports: readonly Transport[] },
 ): DeliveryOutcome[] {
   const outcomes: DeliveryOutcome[] = [];
-  const pa = scene.devices.find((device) => device.kind === 'pa');
-  const reference = scene.devices.find((device) => device.kind === 'reference');
-  const members = [pa, reference, ...phoneIds.map((id) => scene.devices.find((device) => device.id === id))]
-    .filter((device) => device !== undefined);
-  const ids = new Set(members.map((device) => device.id));
-  const peerIdOf = (id: string) => (ids.has(id) ? id : undefined);
   for (const transport of options.transports) {
     for (const mode of options.modes) {
       if (mode === 'ideal' && transport !== options.transports[0]) continue;
-      const run = simulateDelivery(scene, scene.network, { deviceIds: phoneIds, mode, transport });
-      const planner = new AcousticPlanner();
-      for (const device of members) {
-        planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
-        const entry = run.devices.find((candidate) => candidate.deviceId === device.id);
-        const window = device.kind === 'phone' && mode !== 'ideal' ? { minDelayS: entry?.minDelayS ?? null, maxDelayS: scene.network.maxDelayS } : undefined;
-        planner.report(device.id, {
-          ...capabilitiesOf(device, scene.paLookaheadS, undefined, window ?? { minDelayS: 0, maxDelayS: scene.network.maxDelayS }),
-          observations: arrivalObservations(report.observations[device.id] ?? [], peerIdOf, pa?.id),
-        }, 0);
-      }
-      const plans = planner.solve(0);
-      const delays = new Map([...plans].filter(([id]) => phoneIds.includes(id)).map(([id, plan]) => [id, plan.delayNanos / 1e9]));
-      const states = new Map(planner.status().speakers.map((speaker) => [speaker.peerId, speaker.state]));
-      outcomes.push({ mode, transport, ...summarizeDelivery(scene, run, delays, states) });
+      const { run, delays, status } = planInProcess(scene, report, phoneIds, mode, transport);
+      const phoneDelays = new Map([...delays].filter(([id]) => phoneIds.includes(id)));
+      const states = new Map(status.speakers.map((speaker) => [speaker.peerId, speaker.state]));
+      outcomes.push({ mode, transport, ...summarizeDelivery(scene, run, phoneDelays, states) });
     }
   }
   return outcomes;

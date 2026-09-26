@@ -4,7 +4,7 @@ export const NEARBY_PEER_METERS = 25;
 export interface LocatedPeer {
   peerId: string;
   name: string;
-  sync: 'joining' | 'calibrating' | 'in_sync';
+  sync: 'joining' | 'calibrating' | 'in_sync' | 'covered';
   x: number;
   y: number;
 }

@@ -77,10 +77,10 @@ test('more than a hundred phones join the stage party and the helper plans every
   assert.ok(delivery.summary.frozenSecondsPerMinute < 1.5, JSON.stringify(delivery.summary));
   assert.ok(delivery.summary.internetPhones < 0.7 * phones.length, JSON.stringify(delivery.summary));
 
-  // A playing phone's own screen says it is in sync; a late one's says it is still calibrating.
+  // A playing phone's own screen says it is in sync; a late one's says the PA covers it.
   const late = devices.find((entry) => entry.state === 'late')!;
   const inSync = playing[0]!;
-  for (const [id, sync] of [[inSync.deviceId, 'in_sync'], [late.deviceId, 'calibrating']] as const) {
+  for (const [id, sync] of [[inSync.deviceId, 'in_sync'], [late.deviceId, 'covered']] as const) {
     // The simulation updates sync states once a second.
     await eventually(() => simulation.nearby(id), (nearby) => (nearby.joined as { sync: string } | null)?.sync === sync);
     const reply = await simulation.bridge(id, 'party.nearby', {});

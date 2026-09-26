@@ -1,5 +1,8 @@
 import { normalizePeerMap } from './party.js';
 
+/** A covered phone is silent on purpose (the PA reaches its listeners first), not busy. */
+const syncTone = (sync) => sync === 'in_sync' ? 'live' : sync === 'covered' ? 'neutral' : 'busy';
+
 /** Schematic topology only: anonymous before joining; nearby detail and aggregates afterwards. */
 export function mobileNetwork(snapshot, selectedCode = null) {
   const joined = snapshot?.joined;
@@ -13,7 +16,7 @@ export function mobileNetwork(snapshot, selectedCode = null) {
     const id = `party:${set.sessionCode}`;
     nodes.push({ id, label: set.name,
       description: `${set.name}, ${set.speakerCount} speakers, ${joined ? 'connected' : set.reachable ? 'in reach' : 'out of reach'}`,
-      tone: joined ? joined.sync === 'in_sync' ? 'live' : 'busy' : set.reachable ? 'live' : 'muted',
+      tone: joined ? syncTone(joined.sync) : set.reachable ? 'live' : 'muted',
       selectable: !joined });
     if (joined || set.reachable) links.push({ source: 'you', target: id, kind: joined ? 'connected' : 'reachable' });
   }
@@ -30,7 +33,7 @@ export function mobileNetwork(snapshot, selectedCode = null) {
         const id = `nearby:${peer.peerId}`;
         nodes.push({ id, label: peer.name || 'Nearby speaker', ring: 'inner',
           description: `${peer.name || 'Speaker'}, nearby, ${peer.sync.replaceAll('_', ' ')}`,
-          tone: peer.sync === 'in_sync' ? 'live' : 'busy' });
+          tone: syncTone(peer.sync) });
         links.push({ source: parent, target: id, kind: 'connected' });
       }
       if (peers.nearby.length > 6) group('more-nearby', `+${peers.nearby.length - 6} nearby`, 'Additional nearby speakers; positions not shown', parent, 'inner');

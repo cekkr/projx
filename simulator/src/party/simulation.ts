@@ -21,7 +21,7 @@ import {
 } from '../transport/delivery.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
 import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
-import { hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
+import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
 import { AlignmentClient, capabilitiesOf, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
@@ -29,7 +29,8 @@ import { nearbySets, type PartyFootprint } from './reach.ts';
 import { privatePeerMap, type LocatedPeer } from './peer-map.ts';
 import { classifySpeakers, followFlow, type Following, type SpeakerWeight } from './weights.ts';
 
-export type SyncState = 'joining' | 'calibrating' | 'in_sync';
+/** `covered`: the planner found the phone late for the PA's wavefront (§10.2), so it stays silent. */
+export type SyncState = 'joining' | 'calibrating' | 'in_sync' | 'covered';
 /** `planned`: the §9 delays the devices accepted from the planner. */
 export type PlaybackMode = 'planned' | 'estimated' | 'ideal' | 'none';
 export const PLAYBACK_MODES: readonly PlaybackMode[] = ['planned', 'estimated', 'ideal', 'none'];
@@ -148,12 +149,6 @@ export interface AlignmentView {
 }
 
 const UI_TIMEOUT_MS = 5_000;
-/**
- * The simulation starts with clock sync as good as a quiet LAN gives (0.3 × the scene's residuals,
- * at most ±0.42 ms). At the scene's own ±1.4 ms (scale 1) the planner cannot verify any one-way PA
- * measurement to its 1 ms tolerance, and aligns nothing with the PA.
- */
-const DEFAULT_CLOCK_SYNC_SCALE = 0.3;
 const VIRTUAL_SYNC_MS = 3_000;
 
 type BridgeReply = { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } };
@@ -318,7 +313,9 @@ export class Simulation {
         // In the booth party a phone plays only once it has accepted a plan (docs/PROTOCOL.md §8–§9),
         // or, when following, once it follows the leaders' flow.
         const follows = this.#following() && this.#followers.has(id);
-        phone.sync = follows || phone.alignment?.status().state === 'accepted' ? 'in_sync' : 'calibrating';
+        const peerId = phone.peer?.peerId;
+        const late = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === peerId)?.state === 'late';
+        phone.sync = follows || phone.alignment?.status().state === 'accepted' ? 'in_sync' : late ? 'covered' : 'calibrating';
       }
     }
     await this.#reconcileListener(booth?.sessionCode ?? null);
@@ -482,6 +479,12 @@ export class Simulation {
     // Following: followers are not planned, so nobody reports them as emitters; they still report
     // what they hear, as listening points.
     const planned = (observation: { emitterId: string }) => !this.#following() || !this.#followers.has(observation.emitterId);
+    // A follower's masked time of the PA would only place it on the PA's wavefront (§10.3), a plan
+    // it would ignore while it follows: it keeps that one to itself.
+    const pa = this.#pa;
+    const wanted = (id: string) => (observation: { emitterId: string; relevance: number }) => planned(observation)
+      && !(this.#following() && this.#followers.has(id) && observation.emitterId === pa?.id
+        && observation.relevance < DEFAULT_PLANNER_OPTIONS.minRelevance);
     let members = 0;
     let observations = 0;
     for (const [id, client] of this.#alignmentClients()) {
@@ -490,7 +493,7 @@ export class Simulation {
       const check = this.#soundings?.report.devices.find((entry) => entry.deviceId === id);
       client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS, device.external ? check?.supportedBands.estimated : undefined,
         this.#deliveryWindow(id));
-      const reported = (report.observations[id] ?? []).filter(planned);
+      const reported = (report.observations[id] ?? []).filter(wanted(id));
       client.report(reported, peerIdOf, this.#pa?.id);
       members++;
       observations += Math.min(reported.length, 32);
@@ -966,7 +969,9 @@ export class Simulation {
       phones: Object.fromEntries([...this.#phones].map(([id, phone]) => [id, {
         sessionCode: phone.sessionCode, sync: phone.sync, ui: now - phone.uiSeenAt <= UI_TIMEOUT_MS,
       }])),
-      report: this.#report,
+      // Observations and playback maps are the bulk of a large round and the dashboard draws none; the
+      // calibrate route returns the whole report.
+      report: this.#report && { ...this.#report, observations: undefined, playback: undefined },
       alignment: this.alignment(),
       delivery: this.delivery(),
     };

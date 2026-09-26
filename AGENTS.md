@@ -373,7 +373,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Implemented:** the planner's `late` and `wavefront` states and per-component exclusions (helper, DJ app); the simulator's delivery model, festival scene, and comparison.
 - **Owners:** [`planner.ts`](node/src/spatial/planner.ts), [`graph.ts`](node/src/spatial/graph.ts), [`simulator/src/transport/`](simulator/src/transport), [`festival.ts`](simulator/src/world/festival.ts), [`oracle.ts`](simulator/src/calibration/oracle.ts).
 - **Tests:** [`node/test/spatial.test.ts`](node/test/spatial.test.ts), [`simulator/test/delivery.test.ts`](simulator/test/delivery.test.ts), [`simulator/test/festival.test.ts`](simulator/test/festival.test.ts).
-- **Findings (festival):** a live zone of about 50–130 m where phones stay silent; far phones on the wavefront up to 2.9 s at 1 km. At a crowd rush, TCP to every phone froze 13 s per phone-minute, and Bluetooth offload with datagrams 0.5 s ([`simulator/AGENTS.md`](simulator/AGENTS.md#what-it-has-shown-so-far)).
+- **Findings (festival, generated in [`simulator/RESULTS.md`](simulator/RESULTS.md)):** a live zone of about 50–130 m where phones stay silent (their screens say the PA covers them); far phones on the wavefront up to 2.88 s at 1 km, within 0.8 ms of the PA's arrival. At a crowd rush, TCP to every phone froze 15.0 s per phone-minute, and Bluetooth offload with datagrams 0.74 s ([`simulator/AGENTS.md`](simulator/AGENTS.md#what-it-has-shown-so-far)).
 - **Gaps:** no transmission at all yet; the Bluetooth link layer, feeder election on devices, the helper's datagram transport and frame format, and re-planning when delivery degrades are not designed.
 
 ### Phone player and settings — Scaffold
@@ -384,7 +384,8 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - Settings holds auto-join and the phone DJ mode, marked "Coming later".
   - There are no manual distance or temperature screens.
 - **Tests:** [`mobile-ui/test/party.test.js`](mobile-ui/test/party.test.js).
-- **Gaps:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the screen shows "Coming soon"; the browser preview and simulator exercise the UI on simulated data.
+- **Sync states:** connecting, tuning in, in sync, and `covered` ("the PA covers you here", a phone `late` for the PA's wavefront, PROTOCOL §10.2).
+- **Gaps:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the screen shows "Coming soon" (except in debug builds with the simulator link); the browser preview and simulator exercise the UI on simulated data. Thinned and undelivered phones still read "Tuning in"; see the next steps in [`mobile-ui/AGENTS.md`](mobile-ui/AGENTS.md#next-steps).
 
 ### Web↔native bridge — Implemented (v1)
 
@@ -495,6 +496,7 @@ npm start -w appx-dj-app            # run the DJ app
 npm start -w appx-node-helper       # standalone helper on 127.0.0.1:8787
 npm start -w appx-simulator         # venue simulator: dashboard 127.0.0.1:8790, helper ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator  # the 130-phone festival
+npm run results -w appx-simulator   # regenerate simulator/RESULTS.md (checked by the simulator's tests)
 
 # iOS
 swift test --package-path ios/Packages/AppXCore
@@ -508,6 +510,7 @@ Verification record (2026-09-26):
 
 - **Graph UI integration:** mobile graph/discovery tests and DJ typechecks/tests pass; Electron smoke covers the AppX DJ Set title, complete 200-peer rendering, selection, focus, peer removal, anonymous mobile previews and private joined details cleared on leave. Browser review at 375 px (mobile) and 900 px (DJ) has no horizontal overflow. iOS/Android bridge fixtures show the unavailable discovery state without demo data. Native shells were not run for this UI change.
 
+- **Generated results (2026-09-26):** [`simulator/RESULTS.md`](simulator/RESULTS.md) now records the hill's round, plans and spreads, and the festival's players by distance and area and every delivery mode; the handbooks quote it, and `results.test.ts` fails when it is stale. Fixes from the runs: late phones read `covered` (BRIDGE §4, mobile UI, simulator), followers are no longer offered a wavefront plan, `ideal` delivery puts no phone on a cell, and `/api/state` dropped from 418 KB to about 200 KB on the festival. `npm run check` passes in every workspace.
 - **§10 and festival scale (2026-09-26):** helper, simulator, and DJ app checks pass, with the new planner rules, the delivery model, and the 130-phone festival end to end through the helper. The festival dashboard was checked in a browser preview (delivery summary, comparison table, cells, no console errors). Swift core tests (9 suites) and Kotlin core tests pass; the Android debug and release APKs build (INTERNET in debug only); the iOS app sources typecheck in Debug and Release with `swiftc`. **First run of both phone apps:** the iOS app (xcodebuild Debug, iPhone 17, iOS 27 Simulator) and the Android app (`installDebug`, Pixel 10 Pro emulator, Android 17) each drove a festival phone through the debug simulator link: iOS a far phone shown "In sync" on the wavefront (1.40 s, 480 m), Android a dance-floor phone shown "Tuning in to the room…" (late, 27 m). `party.leave` and `party.join` went through the link on both, and the rejoined phones were re-planned (iOS 1 399.2 ms against a true 1 399.6 ms). App Transport Security did not block `http://127.0.0.1`. Two issues seen: on Android 17 the status bar overlaps the page top, and a late phone's screen reads the same as one still calibrating (bridge sync states have no late state).
 - **JavaScript workspaces:** root `npm run check` passes (helper, dsp, dj-app, mobile-ui, simulator), including the §9 planner end to end over WebSocket in both planner modes.
 - **Simulator:** `npm run check -w appx-simulator` passes (64 tests, including the 130-phone festival and §10 delivery; §9 end to end in both weightings and the phone peer-map privacy projection). Checked in a browser preview: the dashboard with structures, loudspeaker axes and Bluetooth speakers, plans, weights and output checks, following the flow live, the tone map and "Where §9 aligned", the simulated phones' real UI ("In sync" once a plan is accepted or while following), and auto-joining. The DJ app's booth takeover is covered by an automated test with a fake host; the Electron app itself was not driven against the simulator.
@@ -531,7 +534,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Phone bridge client, player discovery logic, graph model, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
-| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival | [`simulator/test/`](simulator/test) |
+| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, the generated [`RESULTS.md`](simulator/RESULTS.md) being current | [`simulator/test/`](simulator/test) |
 | Debug simulator link validation | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt` |
 | DJ party service (both planner modes), app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
@@ -606,6 +609,8 @@ Known test gaps:
 - No app icons, placeholder bundle and application IDs, no CI, no license or roadmap.
 
 ### Planned
+
+Each part's own next steps, ordered by the simulator's results, are in [`mobile-ui/AGENTS.md`](mobile-ui/AGENTS.md#next-steps), [`ios/AGENTS.md`](ios/AGENTS.md#next-steps), [`android/AGENTS.md`](android/AGENTS.md#next-steps), and [`dj-app/AGENTS.md`](dj-app/AGENTS.md#next-steps).
 
 1. Transmission: DJ app Opus encoding (WebCodecs) with reference-clock timestamps → helper fan-out → native decode and scheduled playback on phones.
 2. Clock authority decision and implementation, including a TypeScript clock-sync implementation for the DJ app with shared vectors.

@@ -24,7 +24,7 @@ export function createPartySource(bridge, { preview = createPreviewParty } = {})
 }
 
 const LOCATION_STATES = new Set(['searching', 'ready', 'denied', 'unavailable']);
-const SYNC_STATES = new Set(['joining', 'calibrating', 'in_sync']);
+const SYNC_STATES = new Set(['joining', 'calibrating', 'in_sync', 'covered']);
 
 /** Keeps only well-formed fields so a partial or newer native reply cannot break the screen. */
 export function normalizeSnapshot(value) {

@@ -235,6 +235,22 @@ export interface Scene {
 
 export const LISTENER_HEIGHT_M = 1.7;
 
+/**
+ * Simulations start with clock sync as good as a quiet LAN gives (0.3 × the scene's residuals, at
+ * most ±0.42 ms on the hill). At the scene's own ±1.4 ms (scale 1) the planner cannot verify any
+ * one-way PA measurement to its 1 ms tolerance, and aligns nothing with the PA.
+ */
+export const DEFAULT_CLOCK_SYNC_SCALE = 0.3;
+
+/** Scales every device's clock-sync residual and the uncertainty it reports, in place. */
+export function scaleClockSync(scene: Scene, scale: number): Scene {
+  for (const device of scene.devices) {
+    device.syncErrorS *= scale;
+    device.clockUncertaintyS *= scale;
+  }
+  return scene;
+}
+
 /** A speaker phone with varied but deterministic properties (latency, sync, loudspeaker) by `index`. */
 export function phone(id: string, name: string, x: number, y: number, index: number, facingDeg = 0, tiltDeg = 90): Device {
   // Varied but deterministic device properties: Bluetooth-like latencies on some phones.

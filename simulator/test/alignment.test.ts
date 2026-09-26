@@ -86,8 +86,9 @@ test('following the flow: only the PA is planned, and the phones play in step wi
   // Followers are not planned: nobody reports them as emitters, so the planner's input shrinks.
   assert.ok(view.graph.observations < every.observations, `${view.graph.observations} vs ${every.observations}`);
   for (const point of view.measuredPoints) assert.ok(point.plannedMs < 1, `${point.deviceId}: ${point.plannedMs} ms`);
-  // A follower plays as soon as it follows the flow; it needs no plan.
+  // A follower plays as soon as it follows the flow; it needs no plan, and is not offered a wavefront one.
   for (const id of followers) {
+    await eventually(() => simulation.alignment().devices[id]?.plannerState, (state) => state !== 'wavefront');
     await eventually(() => simulation.state().phones as Record<string, { sync: string }>, (phones) => phones[id]?.sync === 'in_sync');
   }
   simulation.updateSettings({ weighting: 'every' });

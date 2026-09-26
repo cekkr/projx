@@ -79,7 +79,7 @@ A **set** is `{ "sessionCode": string, "name": string, "speakerCount": number, "
 
 Before joining, the graph uses only `speakerCount` to draw anonymous speaker markers and an aggregate remainder. These are a count illustration, not individual identities or positions. Discovery must return only parties the viewer may discover.
 
-A joined set may additionally contain `peerMap: { "nearby": [{ "peerId": string, "name": string, "sync": "joining" | "calibrating" | "in_sync" }], "fartherCount": number, "unlocatedCount": number }`. All counts and entries exclude the viewing phone; they describe speaker peers only. `peerId` is random per connection. Names are optional, at most 40 characters. Missing `peerMap` means peer detail is unavailable, not that the party is empty.
+A joined set may additionally contain `peerMap: { "nearby": [{ "peerId": string, "name": string, "sync": "joining" | "calibrating" | "in_sync" | "covered" }], "fartherCount": number, "unlocatedCount": number }`. All counts and entries exclude the viewing phone; they describe speaker peers only. `peerId` is random per connection. Names are optional, at most 40 characters. Missing `peerMap` means peer detail is unavailable, not that the party is empty.
 
 - The producing device must filter **before** returning the bridge result: only confirmed nearby speakers may have individual entries. Farther or unlocated speakers expose counts only: no identifiers, names, coordinates, bearings, distances, or per-peer links. Uncertain proximity defaults to unlocated. Turning location/proximity off removes individual entries on the next snapshot.
 - The simulator prototype uses a conservative horizontal distance of at most 25 m to classify nearby speakers; real-device proximity still needs the planned native calibration/discovery work. This threshold is a UI disclosure rule, independent of party reach and audio scheduling.
@@ -91,7 +91,8 @@ This optional shape is implemented by the browser preview and simulator. Native 
 ### `party.nearby`
 
 - **Params:** none.
-- **Result:** `{ "location": "searching" | "ready" | "denied" | "unavailable", "sets": [set], "joined": null | set + { "sync": "joining" | "calibrating" | "in_sync" } }`.
+- **Result:** `{ "location": "searching" | "ready" | "denied" | "unavailable", "sets": [set], "joined": null | set + { "sync": "joining" | "calibrating" | "in_sync" | "covered" } }`.
+  - `sync`: `joining` until the helper accepts the phone; `calibrating` while it is measured or waits for a plan; `in_sync` while it plays an accepted plan (or follows the flow); `covered` when the planner found it `late` ([`PROTOCOL.md` §10.2](PROTOCOL.md#102-delivery-bound-and-the-live-zone)): it stays silent because the PA reaches its listeners before its program could. An unknown value reads as `joining`.
   - `sets` is ordered nearest first, and `reachable` follows the reach rule of `PROTOCOL.md` §8.
   - Native requests location permission when discovery starts, not earlier.
 - **Polling:** the screen calls it every 2 s while visible. A later version may push updates instead.

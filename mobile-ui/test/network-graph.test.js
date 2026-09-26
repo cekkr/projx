@@ -24,6 +24,13 @@ test('joined view includes this phone and its party, without fabricating member 
   assert.equal(model.nodes[1].selectable, false);
   assert.equal(model.links[0].kind, 'connected');
   assert.equal(mobileNetwork({ joined: { ...near, sync: 'calibrating' } }).nodes[1].tone, 'busy');
+  // Covered by the PA (docs/PROTOCOL.md §10.2): silent on purpose, so neither live nor busy.
+  assert.equal(mobileNetwork({ joined: { ...near, sync: 'covered' } }).nodes[1].tone, 'neutral');
+});
+
+test('the covered sync state survives normalization; unknown states read as joining', () => {
+  assert.equal(normalizeSnapshot({ location: 'ready', joined: { ...near, sync: 'covered' } }).joined.sync, 'covered');
+  assert.equal(normalizeSnapshot({ location: 'ready', joined: { ...near, sync: 'late' } }).joined.sync, 'joining');
 });
 
 test('empty, denied and unsupported data never become a simulated network', () => {

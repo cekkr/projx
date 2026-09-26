@@ -261,3 +261,14 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
   - Calibration probes ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
   - A TypeScript clock-sync implementation.
 - **ML:** no model is chosen. When one is, run it in a worker through ONNX Runtime Web (WebGPU backend, WASM fallback). This is an approval-gated dependency.
+
+## Next steps
+
+Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)). Run the DJ app against the festival (`npm run start:festival -w appx-simulator`, then **Remote helper** `ws://127.0.0.1:8788/ws`) to see a 131-speaker party.
+
+1. **A party overview for a busy DJ.** At festival scale the speaker list is 131 chips. Summarize by state instead: playing (aligned and on the wavefront), covered by the PA (`late`), thinned (`excluded`), over budget (`infeasible`), and waiting, with the longest planned delay against the 3 s budget. Expand to the list on demand. The network map already scales (the smoke test renders 200 peers).
+2. **Transmission (§10).** Encode 20 ms Opus frames with WebCodecs, stamp them with reference-clock presentation times (after the clock-authority decision), and send them as datagrams (WebTransport or WebRTC data channels) rather than the helper's WebSocket fan-out: TCP froze 15.0 s per phone-minute at the drop, datagrams over the Bluetooth mesh 0.74 s.
+3. **Keep the PA live.** The PA's look-ahead stays 0: the DJ hears the music at once, and the live zone around the booth is covered by the PA (§10.1). A look-ahead remains a planner option, never the default.
+4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).
+5. **Delivery health per speaker.** Once phones report their delivery bound and freezes, show the few speakers that freeze and why (cell, no Bluetooth neighbour), not a number per chip.
+6. **Calibration probes (§7)** from the PA at scheduled reference-clock instants, and the TypeScript clock-sync implementation with shared vectors.

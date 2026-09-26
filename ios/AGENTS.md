@@ -210,3 +210,16 @@ xcrun simctl launch booted com.appx.app -AppXSimulatorURL http://127.0.0.1:8790 
 
 - **Rule:** LAN helper or direct mode requires `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_appx._udp`).
 - **Status:** Planned.
+
+## Next steps
+
+Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); each contract change goes first to `docs/`, with the Kotlin twin in the same change.
+
+1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
+2. **The helper client.** A WebSocket session, clock probes into `ClockEstimate` (§2), `acoustic.plan` verified by `PlanAcceptance` and executed by `DelayTrajectory`, and `acoustic.ack`. The phone must also **learn its own planner state** (planned in PROTOCOL §10.2): today only the host gets `acoustic.status`, so a late phone cannot show `covered` by itself, nor a thinned one its reason.
+3. **Playback and the delivery bound.** Receive frames, decode Opus, hold up to the 3 s budget, and schedule with `PlaybackSchedule` on the audio clock. Measure availability per frame (the 99.5 % bound over 30 s) and report it as the window minimum (§10.2); fade out on a missing frame, never play late. In the festival, a window that reflects real delivery is what keeps phones near the stage from freezing.
+4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
+5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On iOS: CoreBluetooth L2CAP channels, `NSBluetoothAlwaysUsageDescription`, and a background mode check (a backgrounded relay may be suspended).
+6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`.
+7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests).
+8. **iOS specifics.** `NSLocalNetworkUsageDescription` and Bonjour for LAN mode; the `audio` background mode for playback; App Transport Security needed no exception for the loopback simulator link, but a LAN or cloud helper needs TLS.

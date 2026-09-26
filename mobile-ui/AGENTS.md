@@ -14,7 +14,7 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 - **Player screen (`#/`):** a schematic graph centered on "You", top-right settings, and a large Connect to party / Leave party button. It finds DJ sets nearby and joins the nearest one in reach automatically, or lets the user pick one. A set's reach grows with its speakers ([`PROTOCOL.md` §8](../docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)). A party code is the fallback when location is off.
 - **Settings (`#/settings`):** auto-join, and the phone **DJ mode**, which is shown as "Coming later" and kept out of the main flow.
 - There are **no manual distance, delay, or temperature inputs**. Placement comes from location, the helper, and inaudible acoustic tests ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
-- **Status:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the player screen shows "Coming soon"; in a desktop browser it runs on simulated parties.
+- **Status:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the player screen shows "Coming soon", except in debug builds launched with the venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)), where it runs its real path against the simulator (verified on the iOS Simulator and the Android emulator). In a desktop browser it runs on simulated parties.
 
 ## Local Rules
 
@@ -100,7 +100,7 @@ Discovery logic for the player screen, with no DOM access.
 
 - **Key symbols:**
   - `createPartySource(bridge)`: returns `{ preview, nearby(), join(sessionCode), leave() }`. In the apps it calls `party.nearby`, `party.join`, and `party.leave` ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)); in a browser it returns the preview source.
-  - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot. Optional joined `peerMap` passes through `normalizePeerMap`: nearby identities and sync only, with farther/unlocated counts; geometry and discovery-time peer identities are discarded. Location unavailable hides individual peers.
+  - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot. Sync states are `joining`, `calibrating`, `in_sync`, and `covered` (late for the PA's wavefront, PROTOCOL §10.2); anything else reads as `joining`. Optional joined `peerMap` passes through `normalizePeerMap`: nearby identities and sync only, with farther/unlocated counts; geometry and discovery-time peer identities are discarded. Location unavailable hides individual peers.
   - `describePlayer(snapshot, { autoJoin, declined })`: returns `{ phase, autoJoinCode }`. The phase is `joined`, `location_off`, `locating`, `nearby`, `out_of_reach`, or `none`. `autoJoinCode` is the first set in reach that was not declined. It does no distance math: order and `reachable` come from native.
   - `POLL_INTERVAL_MS = 2000`: UI refresh only.
 - **Tests:** [`test/party.test.js`](test/party.test.js).
@@ -122,6 +122,7 @@ Discovery logic for the player screen, with no DOM access.
   - A failed join adds that set to `declined`, so it is not retried automatically.
   - Leave declines every set on screen, so only a new party can auto-join.
   - `unknown_method` switches the screen to "Coming soon" and stops polling.
+  - Sync labels: "Connecting…", "Tuning in to the room…", "In sync", and for `covered` "Near the stage — the PA covers you here" (muted, not a warning).
   - A `generation` counter drops stale replies.
   - The hero and the list redraw only when their content changes.
 
@@ -131,7 +132,7 @@ Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adja
 
 ### [`www/js/party-map.js`](www/js/party-map.js)
 
-Pure `mobileNetwork` and `selectedParty` presentation models for discovery and joined states. Uses discovered counts before joining and the optional privacy-filtered joined peer map afterward. Never derives physical positions; farther and unknown peers have no individual nodes.
+Pure `mobileNetwork` and `selectedParty` presentation models for discovery and joined states. Tones: `in_sync` live, `covered` neutral, others busy. Uses discovered counts before joining and the optional privacy-filtered joined peer map afterward. Never derives physical positions; farther and unknown peers have no individual nodes.
 
 ### [`www/css/network-graph.css`](www/css/network-graph.css)
 
@@ -190,3 +191,14 @@ To see the UI with real native data, build and run either app. For debugging:
 - **Symptom:** A screen asks for a distance, delay, temperature, or volume.
 - **Rule:** Placement and timing come from location, the helper, and acoustic calibration. The phone UI shows results only. The diagnostic bridge methods have no screen.
 - **Status:** Regression risk.
+
+## Next steps
+
+Ordered by what the simulator's festival ([`simulator/RESULTS.md`](../simulator/RESULTS.md)) showed users would meet first. Each needs its contract (BRIDGE §4, PROTOCOL §10) changed first, and the native and simulator sides in the same change.
+
+1. **Say why a phone is silent, for every reason.** `covered` exists now, but in the festival 25 of 130 phones are thinned (one speaker per group of friends) and 4 are undelivered; both still read "Tuning in to the room…" forever. Add sync states for them ("A friend's phone plays for your group", "Weak connection: turn on Bluetooth to join the mesh"), and "Beyond the party's reach" for phones over the 3 s budget.
+2. **Show how late a phone plays, as a fact, not a setting.** Far phones play up to 2.9 s after the stage. A formatted field from native (for example "Plays 1.4 s after the stage") explains the lag between screens and sound. It is display only, never an input.
+3. **Delivery health, privacy-safe.** Once §10 transmission exists: whether the phone takes the program from the cell or from nearby phones, and a short freeze indicator. Counts only; no neighbour identities.
+4. **Permission moments.** Bluetooth (the mesh), the microphone (calibration), and location (discovery), each asked when its feature starts, with a screen that states the purpose before the system prompt (root privacy principle).
+5. **A setting to share over Bluetooth**, on by default, with its consequence stated (the phone relays the program to nearby phones).
+6. **Large parties at 375 px.** Recheck the joined map and the nearby list with the festival's 131 speakers on a small screen; so far only the shells were checked with it, at iPhone 17 and Pixel 10 Pro sizes.

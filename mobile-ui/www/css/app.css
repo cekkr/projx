@@ -217,6 +217,11 @@ button:disabled {
   color: var(--live);
 }
 
+/* Silent on purpose next to the stage: not a warning. */
+.sync[data-sync="covered"] {
+  color: var(--muted);
+}
+
 .sets {
   list-style: none;
   margin: 0 0 8px;

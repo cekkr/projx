@@ -8,6 +8,8 @@ const SYNC_LABELS = {
   joining: 'Connecting…',
   calibrating: 'Tuning in to the room…',
   in_sync: 'In sync',
+  // Late for the stage's wavefront (docs/PROTOCOL.md §10.2): silent on purpose, not waiting.
+  covered: 'Near the stage — the PA covers you here',
 };
 
 /**
