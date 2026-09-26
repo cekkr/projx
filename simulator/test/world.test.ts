@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../src/world/atmosphere.ts';
 import { toneAt } from '../src/world/field.ts';
-import { directivityDb, propagate, responseDb } from '../src/world/propagation.ts';
+import { axisOf, directivityDb, propagate, responseDb } from '../src/world/propagation.ts';
 import { hillScene, type Scene } from '../src/world/scene.ts';
 import { aroundPaths, barrierAttenuationDb, convexHull, crossing, wallLossDb, type Structure } from '../src/world/structures.ts';
 import { groundReflection, obstruction, onGround, type TerrainSpec } from '../src/world/terrain.ts';
@@ -61,11 +61,26 @@ describe('terrain and propagation', () => {
     assert.ok(paths.some((path) => path.kind === 'ground'));
   });
 
-  test('the PA is directional; phones are not', () => {
+  test('loudspeakers beam as the wavelength shrinks, wherever their axis points', () => {
     const from = { x: 0, y: 0, z: 3 };
-    assert.equal(directivityDb({ kind: 'pa', facingDeg: 0 }, from, { x: 0, y: 50, z: 1 }), 0);
-    assert.equal(directivityDb({ kind: 'pa', facingDeg: 0 }, from, { x: 0, y: -50, z: 1 }), -25);
-    assert.equal(directivityDb({ kind: 'phone', facingDeg: 0 }, from, { x: 0, y: -50, z: 1 }), 0);
+    const pa = { kind: 'pa' as const, facingDeg: 0 };
+    const near = (value: number, expected: number, tolerance: number) => Math.abs(value - expected) <= tolerance;
+    // The PA's horns: on axis 0 dB, behind it the floor in the treble, while the sub-bass wraps around.
+    assert.ok(near(directivityDb(pa, from, { x: 0, y: 50, z: 3 }, 19_000), 0, 1e-9));
+    assert.equal(directivityDb(pa, from, { x: 0, y: -50, z: 3 }, 19_000), -25);
+    assert.ok(directivityDb(pa, from, { x: 0, y: -50, z: 3 }, 50) > -3);
+    // A phone facing north: even at 100 Hz, a cardioid in the announce band (−6 dB sideways).
+    const phone = { kind: 'phone' as const, facingDeg: 0 };
+    assert.ok(directivityDb(phone, from, { x: 0, y: -50, z: 3 }, 100) > -0.5);
+    assert.ok(near(directivityDb(phone, from, { x: 50, y: 0, z: 3 }, 19_000), -6, 0.1));
+    assert.equal(directivityDb(phone, from, { x: 0, y: -50, z: 3 }, 19_000), -15);
+    // Lying face up on a table: full treble straight up, the same −6 dB towards everyone around it.
+    const faceUp = { ...phone, tiltDeg: 90 };
+    assert.ok(near(directivityDb(faceUp, from, { x: 0, y: 0, z: 20 }, 19_000), 0, 1e-9));
+    for (const [x, y] of [[50, 0], [0, -50], [-35, 35]] as const) {
+      assert.ok(near(directivityDb(faceUp, from, { x, y, z: 3 }, 19_000), -6, 0.1), `${x}, ${y}`);
+    }
+    assert.ok(axisOf(faceUp).z > 0.999);
   });
 });
 

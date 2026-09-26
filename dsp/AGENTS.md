@@ -2,11 +2,11 @@
 
 Scope: everything under `dsp/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 6.5 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
+`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 9 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
 
 The same module runs in:
 
-- Node, for tests and in the [simulator](../simulator/AGENTS.md), which detects calibration probes with it.
+- Node, for tests and in the [simulator](../simulator/AGENTS.md), which detects calibration probes with it and reads moving devices' recordings at matching rates.
 - The Electron DJ app, in its AudioWorklet (verified end to end).
 - The mobile WebViews (**Planned**).
 - Natively on mobile through an embedded WebAssembly runtime (**Planned**, needs user approval).
@@ -19,7 +19,8 @@ This is the project's "write generic code, compile it for speed" layer.
   - `fftSpectrumDb` (radix-2 FFT, Hann window, dBFS magnitude).
   - The block level meter.
   - Band-limited cross-correlation for calibration probes (`xcorr*`: GCC-PHAT or matched filter, analytic envelope, first-peak search), with a bank of references for coded announces (`xcorrBank*`).
-- The cross-correlation kernel's first user is the simulator; no product code calls it yet.
+  - Band-limited fractional resampling (`resample*`): reading a block at `start + n·step`, for Doppler- and drift-matched detection (P2P model §53.3) and, later, the §9.6 playback resampler.
+- The cross-correlation and resampling kernels' first user is the simulator; no product code calls them yet.
 - **Planned** (see [Planned kernels](#planned-kernels)): the transport codec, dynamics processing, and ML.
 
 ## Compute tiering (project rule)
@@ -69,7 +70,7 @@ Editor typing for AssemblyScript sources (extends `assemblyscript/std/assembly.j
 
 ### [`assembly/index.ts`](assembly/index.ts)
 
-The export surface: `linearToDb`, the `fft*` functions, the `meter*` functions, and the `xcorr*` functions.
+The export surface: `linearToDb`, the `fft*` functions, the `meter*` functions, the `resample*` functions, and the `xcorr*` functions.
 
 ### [`assembly/fft.ts`](assembly/fft.ts)
 
@@ -126,6 +127,15 @@ Band-limited circular cross-correlation of a recording block against a probe, fo
   - Using PHAT at low SNR. Whitening discards the time-bandwidth gain, so outdoors use the matched filter with a threshold on `xcorrMean`.
   - With PHAT, using a first-arrival threshold above about 0.2 × the strongest peak: whitening compresses a weaker direct path.
 
+### [`assembly/resample.ts`](assembly/resample.ts)
+
+Band-limited fractional resampling: output[n] = the input read at position `start + n·step`.
+
+- **Kernel:** a Kaiser-windowed sinc (β 8.6) with 32 taps on each side, cut off at the input's Nyquist frequency, tabulated at 128 phases with linear interpolation between phases. Flat to about 0.91 × Nyquist (21.9 kHz at 48 kHz), about 86 dB of stopband; the error on a 19 kHz tone read at a fractional position is 82 dB down. Positions outside the input read zeros.
+- **Static memory:** `input` (9216 samples), `output` (8192), and the phase `table` (129 × 64): about 100 KB more per instance.
+- **Key symbols:** `resampleRun(length, count, start, step)` (returns `false` for sizes beyond the buffers or `step` outside [0.5, 1.05]: reading faster aliases content near Nyquist into the band), `resampleInputPtr`, `resampleOutputPtr`, `resampleMaxInput`, `resampleMaxOutput`, `resampleHalfTaps` (32). The table is built on first use.
+- **Tests:** [`test/resample.test.ts`](test/resample.test.ts): exact copies at whole positions, fractional reads of 1–21 kHz sines within −60 dB, a chirp compressed by a 1.5 m/s approach restored across chunk edges, zeros outside the input, and argument validation.
+
 ### [`assembly/meter.ts`](assembly/meter.ts)
 
 Stateless block analysis. `meterAnalyze(frames)` over `block` (up to 4096 frames) stores the peak (`meterPeak`) and sum of squares (`meterSumSquares`). Callers accumulate per channel, so a single instance serves any channel count.
@@ -149,12 +159,13 @@ Wrapper class `Dsp`.
   - `setXcorrReference(length, lowBin, highBin)`: returns the probe energy, and throws `RangeError` for an invalid band.
   - `computeXcorr(phat)`, `xcorrMax`, `xcorrMean`, `xcorrFirstPeak` (`CorrelationPeak | null`), and `minXcorrSize`/`maxXcorrSize`.
   - `setXcorrBand`, `addXcorrBankReference` (`{ slot, energy }`), `xcorrBankCount`, `xcorrBankLimits`, `transformXcorrBlock`, and `computeXcorrBank(slot, phat)`; each throws `RangeError` on invalid use.
+  - `resampler` (the fixed `{ input, output, halfTaps }` views), `resample(length, count, start, step)` (no allocation; returns the output view; `RangeError` on invalid use), and `warp(signal, step, start?, count?)`, which resamples a whole signal chunk by chunk and allocates its result (not for the audio thread).
   - `DspExports` types the raw module.
 - **Common mistakes:** Holding a `spectrum` view across a later `configureFft` with a different size. The view's length is then wrong.
 
-### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts)
+### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts)
 
-`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, and cross-correlation.
+`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, cross-correlation, and resampling.
 
 ### [`tsconfig.json`](tsconfig.json)
 
@@ -166,7 +177,7 @@ Run from the repository root (npm workspaces).
 
 ```sh
 npm run build -w appx-dsp   # assembly → build/appx-dsp.wasm (+ .wat)
-npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-25)
+npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-26)
 ```
 
 Inspect the generated code in `build/appx-dsp.wat` when optimizing.

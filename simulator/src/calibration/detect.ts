@@ -266,6 +266,87 @@ export class AnnounceDetector {
     });
   }
 
+  /**
+   * Detects codes whose copies may arrive stretched in time by movement (Doppler) or a clock's drift.
+   * The recording is read back at candidate rates with the kernel's band-limited resampler: speeding
+   * it up or slowing it down puts a moving source's frequencies back on the ones its reference holds,
+   * which the FFT correlation needs (a copy 300 ppm off, 0.1 m/s, no longer peaks at its lag).
+   *
+   * `ratesFor(code)` gives each code's candidate rates (by default only 1): a grid over the speed bound,
+   * or a narrow window around the rate the devices' shared velocities predict. Every code is detected
+   * at the union of those rates (the leak masking needs them all together), keeps the best of its own
+   * candidates by matched-filter gain, and is refined a quarter and a half grid step either side. Lags
+   * are mapped back to the recording's samples.
+   */
+  detectMoving(
+    recording: Float32Array,
+    codes: readonly number[],
+    known: readonly KnownSignal[],
+    ratesFor: (code: number) => readonly number[],
+  ): MovingResult {
+    const results = new Map<number, AnnounceResult>();
+    const atRate = (rate: number): AnnounceResult => {
+      const key = Math.round(rate * 1e9);
+      const cached = results.get(key);
+      if (cached) return cached;
+      let result: AnnounceResult;
+      if (rate === 1) {
+        result = this.detect(recording, codes, known);
+      } else {
+        const warped = this.detect(this.#dsp.warp(recording, rate), codes, known.map((signal) => ({
+          ...signal,
+          lagSamples: signal.lagSamples / rate,
+          ...(signal.tailSamples === undefined ? {} : { tailSamples: signal.tailSamples / rate }),
+        })));
+        const back = (detection: CodeDetection): CodeDetection => ({
+          ...detection,
+          lagSamples: detection.lagSamples * rate,
+          peak: { ...detection.peak, lagSamples: detection.peak.lagSamples * rate },
+        });
+        result = {
+          detections: new Map([...warped.detections].map(([code, detection]) => [code, back(detection)])),
+          candidates: new Map([...warped.candidates].map(([code, detection]) => [code, back(detection)])),
+          crossTalk: warped.crossTalk,
+        };
+      }
+      results.set(key, result);
+      return result;
+    };
+    const best = new Map<number, { rate: number; detection: CodeDetection; candidate: CodeDetection | undefined }>();
+    const crossTalkEverywhere = new Set<number>();
+    const consider = (code: number, rate: number) => {
+      const result = atRate(rate);
+      if (result.crossTalk.includes(code)) crossTalkEverywhere.add(code);
+      const detection = result.detections.get(code);
+      const current = best.get(code);
+      if (detection && (!current || detection.gain > current.detection.gain)) {
+        best.set(code, { rate, detection, candidate: result.candidates.get(code) });
+      }
+    };
+    const grids = new Map(codes.map((code) => [code, ratesFor(code)]));
+    // Every rate some code needs, in order, so the union is computed once.
+    const union = [...new Set([...grids.values()].flat())].sort((a, b) => a - b);
+    for (const rate of union) {
+      for (const code of codes) {
+        if (grids.get(code)!.includes(rate)) consider(code, rate);
+      }
+    }
+    for (const code of codes) {
+      const grid = grids.get(code)!;
+      const entry = best.get(code);
+      if (!entry || grid.length < 2) continue;
+      const spacing = Math.min(...grid.slice(1).map((rate, k) => Math.abs(rate - grid[k]!)));
+      for (const offset of [-0.5, -0.25, 0.25, 0.5]) consider(code, entry.rate + offset * spacing);
+    }
+    const detections = new Map([...best].map(([code, entry]) => [code, entry.detection]));
+    return {
+      detections,
+      candidates: new Map([...best].map(([code, entry]) => [code, entry.candidate ?? entry.detection])),
+      crossTalk: [...crossTalkEverywhere].filter((code) => !detections.has(code)),
+      rates: new Map([...best].map(([code, entry]) => [code, entry.rate])),
+    };
+  }
+
   /** Detects each of `codes` (each must be in the bank) in `recording`. */
   detect(recording: Float32Array, codes: readonly number[], known: readonly KnownSignal[] = []): AnnounceResult {
     const dsp = this.#dsp;
@@ -332,6 +413,40 @@ export class AnnounceDetector {
     }
     return { detections, candidates, crossTalk };
   }
+}
+
+/**
+ * Candidate reading rates for a detector that must find copies stretched by movement: a path that
+ * shortens or lengthens at v m/s compresses or stretches the signal by 1 − v/c. Reading the recording
+ * at rate r (r = 1 + L'/c for a path growing at L' m/s) puts the copy back on its reference's time
+ * scale and frequencies. `stepPpm` is the grid spacing. The announce's matched filter loses 0.65 dB
+ * 100 ppm off, 2.7 dB 200 ppm off, and finds the wrong lag 300 ppm off; and because its chips are
+ * up-chirps, delay and Doppler trade against each other, so on a 400 ppm grid a ghost about 1 m/s off
+ * (at a lag 0.5 ms off) can outscore a copy 200 ppm from the nearest rate. Hence 200 ppm, refined.
+ */
+export function dopplerRates(maxSpeedMps: number, c = 343, stepPpm = DOPPLER_STEP_PPM): number[] {
+  const steps = Math.ceil(maxSpeedMps / c / (stepPpm * 1e-6));
+  return Array.from({ length: 2 * steps + 1 }, (_, k) => 1 + (k - steps) * stepPpm * 1e-6);
+}
+
+/** Coarse rate grid spacing (see dopplerRates). */
+export const DOPPLER_STEP_PPM = 200;
+
+/**
+ * Candidate rates around a predicted path growth rate (from the devices' shared velocities and
+ * positions), ± `uncertaintyMps`, on the same grid spacing; always at least the nearest three.
+ */
+export function dopplerWindow(expectedMps: number, uncertaintyMps: number, c = 343, stepPpm = DOPPLER_STEP_PPM): number[] {
+  const step = stepPpm * 1e-6;
+  const center = 1 + expectedMps / c;
+  const steps = Math.max(1, Math.ceil(uncertaintyMps / c / step));
+  return Array.from({ length: 2 * steps + 1 }, (_, k) => center + (k - steps) * step);
+}
+
+/** An announce detection plus the reading rate its copy matched best. */
+export interface MovingResult extends AnnounceResult {
+  /** Per detected code: the reading rate r that matched (1 + the path's growth rate over c). */
+  rates: Map<number, number>;
 }
 
 function allCodes(): number[] {

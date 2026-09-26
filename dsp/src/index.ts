@@ -17,6 +17,12 @@ export interface DspExports {
   meterMaxFrames(): number;
   meterPeak(): number;
   meterSumSquares(): number;
+  resampleHalfTaps(): number;
+  resampleInputPtr(): number;
+  resampleMaxInput(): number;
+  resampleMaxOutput(): number;
+  resampleOutputPtr(): number;
+  resampleRun(length: number, count: number, start: number, step: number): number;
   xcorrBankAdd(length: number): number;
   xcorrBankCompute(slot: number, phat: number): number;
   xcorrBankCount(): number;
@@ -64,6 +70,8 @@ const imports: WebAssembly.Imports = {
 export class Dsp {
   readonly #exports: DspExports;
   readonly #meterBlock: Float32Array;
+  readonly #resampleInput: Float32Array;
+  readonly #resampleOutput: Float32Array;
   #fftSpectrum: Float32Array | undefined;
 
   private constructor(instance: WebAssembly.Instance) {
@@ -74,6 +82,9 @@ export class Dsp {
       this.#exports.meterBlockPtr(),
       this.#exports.meterMaxFrames(),
     );
+    const buffer = this.#exports.memory.buffer;
+    this.#resampleInput = new Float32Array(buffer, this.#exports.resampleInputPtr(), this.#exports.resampleMaxInput());
+    this.#resampleOutput = new Float32Array(buffer, this.#exports.resampleOutputPtr(), this.#exports.resampleMaxOutput());
   }
 
   /** Compiles and instantiates from bytes, or instantiates an already compiled module. */
@@ -247,6 +258,54 @@ export class Dsp {
   xcorrFirstPeak(from: number, to: number, threshold: number): CorrelationPeak | null {
     const lag = this.#exports.xcorrFirstPeak(from, to, threshold);
     return lag < 0 ? null : { lag, value: this.#exports.xcorrPeakValue() };
+  }
+
+  /**
+   * The resampler's fixed `input` and `output` views, and the taps on each side of a reading position
+   * (output within that many samples of the input's edges sees zeros beyond them).
+   */
+  get resampler(): { input: Float32Array; output: Float32Array; halfTaps: number } {
+    return { input: this.#resampleInput, output: this.#resampleOutput, halfTaps: this.#exports.resampleHalfTaps() };
+  }
+
+  /**
+   * Reads resampler input[0..length) band-limited (windowed sinc) at positions start + n·step into
+   * output[0..count) and returns the output view. Samples outside the input count as zero. Does not
+   * allocate. Throws RangeError when length or count exceed the views or step is outside [0.5, 1.05]:
+   * reading more than 5 % faster would alias content near Nyquist.
+   */
+  resample(length: number, count: number, start: number, step: number): Float32Array {
+    if (!this.#exports.resampleRun(length, count, start, step)) {
+      throw new RangeError('invalid resampling length, count, start or step');
+    }
+    return this.#resampleOutput;
+  }
+
+  /**
+   * Warps a whole signal, chunk by chunk through the kernel: result[n] = signal read at start + n·step,
+   * for n < count (by default, every position inside the signal). A step of 1 + e undoes a copy that
+   * arrived compressed in time by 1 + e (an approaching source, a fast clock). Allocates the result, so
+   * it is not for the audio thread.
+   */
+  warp(signal: Float32Array, step: number, start = 0, count = Math.max(0, Math.floor((signal.length - 1 - start) / step) + 1)): Float32Array {
+    const result = new Float32Array(count);
+    const input = this.#resampleInput;
+    const half = this.#exports.resampleHalfTaps();
+    const chunk = this.#exports.resampleMaxOutput();
+    for (let n0 = 0; n0 < count; n0 += chunk) {
+      const frames = Math.min(chunk, count - n0);
+      const first = start + n0 * step;
+      // The kernel's input starts at signal index `from`; indices before 0 or past the end are zeros.
+      const from = Math.floor(first) - half + 1;
+      const to = Math.floor(first + (frames - 1) * step) + half + 1;
+      if (to - from > input.length) throw new RangeError('warp step too large for the resampler input');
+      input.fill(0, 0, to - from);
+      const copyFrom = Math.max(0, from);
+      const copyTo = Math.min(signal.length, to);
+      if (copyTo > copyFrom) input.set(signal.subarray(copyFrom, copyTo), copyFrom - from);
+      result.set(this.resample(to - from, frames, first - from, step).subarray(0, frames), n0);
+    }
+    return result;
   }
 
   /** Linear amplitude to dBFS with the kernel's −120 dB floor. */

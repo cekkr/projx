@@ -10,19 +10,21 @@
 //   listening for the others.
 
 import type { Dsp } from 'appx-dsp';
+import { BAND_EDGES_HZ } from 'appx-node-helper/spatial';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../world/atmosphere.ts';
 import { arrivalsAt, PROGRAM_FREQUENCY_HZ, type Playback } from '../world/field.ts';
-import { devicePosition, isPrimary, propagate, type Path } from '../world/propagation.ts';
+import { devicePosition, directivityDb, isPrimary, micPosition, propagate, sourceOf, type Path } from '../world/propagation.ts';
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';
 import { LISTENER_HEIGHT_M, type Device, type Scene } from '../world/scene.ts';
 import { onGround } from '../world/terrain.ts';
 import { ANNOUNCE, announceWaveform, assignAnnounceColors, type AnnounceColor } from './announce.ts';
-import { AnnounceDetector, ProbeDetector, SELF_ECHO_S, SELF_LEAK_RATIO, subtractCopy, type KnownSignal } from './detect.ts';
+import { AnnounceDetector, dopplerRates, dopplerWindow, ProbeDetector, SELF_ECHO_S, SELF_LEAK_RATIO, subtractCopy, type AnnounceResult, type KnownSignal } from './detect.ts';
 import {
   alignment, angleDifference, bearingDeg, localize, median, oneWayDistance, selfLatency, sourceLevel, twoWayDistance,
 } from './estimate.ts';
 import { probeWaveform, type Waveform } from './probe.ts';
-import { digitalToSpl, localTime, renderMix, signalPaths } from './render.ts';
+import type { SoundingReport } from './sounding.ts';
+import { digitalToSpl, localTime, pathLengthRate, renderMix, signalPaths } from './render.ts';
 
 /** Recording window per slot: covers 0.3 s of output latency plus ~370 m of travel. */
 const WINDOW_S = 1.5;
@@ -40,8 +42,15 @@ export function announceRangeM(levelDb: number): number {
 const IDENTITY_TOLERANCE_S = 0.001;
 /** Floor of a two-way propagation time's uncertainty: a couple of centimetres of ranging error. */
 const TWO_WAY_SIGMA_S = 60e-6;
+/**
+ * Without output checks, observations stand for §9 band 5: announces sit at 17.6–20 kHz, above the §9
+ * bands, and band 5 (5–16 kHz) is the one whose paths behave most like theirs.
+ */
+export const OBSERVATION_BAND = 5;
 /** Relevance is judged for a listener this far from the reporting device, not at its microphone. */
 const LISTENER_DISTANCE_M = 1;
+/** A device whose accelerometer says it moves faster than this reports moving. */
+const MOTION_THRESHOLD_MPS = 0.05;
 
 export interface PairResult {
   a: string;
@@ -63,7 +72,12 @@ export interface DeviceResult {
   name: string;
   kind: Device['kind'];
   latency: { trueMs: number; estimatedMs: number | null; errorMs: number | null };
-  level: { trueDb: number; estimatedDb: number | null; errorDb: number | null; receivers: number };
+  /**
+   * Calibration-signal level at 1 m: `onAxisDb` on the loudspeaker's axis, `trueDb` towards the
+   * receivers that heard it (median; a loudspeaker is quieter off its axis at these frequencies), and
+   * the estimate from those receivers.
+   */
+  level: { onAxisDb: number; trueDb: number; estimatedDb: number | null; errorDb: number | null; receivers: number };
   position: { gpsErrorM: number; estimatedErrorM: number; estimated: { x: number; y: number } };
   /** Mean absolute error of this device's bearings to every other device, degrees. */
   bearingErrorDeg: number | null;
@@ -96,6 +110,11 @@ export interface AnnounceStats {
   crossTalkRejected: number;
   /** How far devices cancelled their own announce before listening (median), dB. */
   selfCancellationDb: number | null;
+  /**
+   * Detections made with a Doppler rate search (a moving microphone or sounding device): the path's
+   * true growth rate and the one the matching reading rate gives, m/s (negative: closing).
+   */
+  moving: Array<{ emitterId: string; receiverId: string; trueRadialMps: number; estimatedRadialMps: number }>;
 }
 
 /**
@@ -105,6 +124,8 @@ export interface AnnounceStats {
  */
 export interface Observation {
   emitterId: string;
+  /** The §9 band it describes: band 5 for the announce band alone, each band with an output check. */
+  band: number;
   method: 'self' | 'two-way' | 'one-way';
   propagationS: number;
   sigmaS: number;
@@ -137,9 +158,26 @@ export interface CalibrationReport {
 export interface CalibrationOptions {
   /** Devices taking part; all scene devices by default. Must include one `reference` device to align. */
   deviceIds?: string[];
+  /**
+   * The devices' output checks (sounding.ts). With them, relevance is judged per band from what each
+   * microphone heard of each band, a route the announces cannot carry (a Bluetooth codec) is timed from
+   * its check, and a device that did not hear its own announce takes its latency from its check.
+   */
+  soundings?: SoundingReport;
 }
 
 const round = (value: number, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits;
+
+/**
+ * Coarse position and altitude of each device, as GPS and a barometer would report them (seeded by
+ * the scene, so every stage of a round sees the same values).
+ */
+export function coarseLocation(scene: Scene, devices: readonly Device[]): { gps: Array<{ x: number; y: number }>; altitude: number[] } {
+  const normal = gaussian(mulberry32(hashSeed('gps', scene.seed)));
+  const truth = devices.map((device) => devicePosition(scene, device));
+  const gps = truth.map((p) => ({ x: p.x + normal() * scene.estimator.gpsSigmaM, y: p.y + normal() * scene.estimator.gpsSigmaM }));
+  return { gps, altitude: truth.map((p) => p.z + normal() * scene.estimator.altitudeSigmaM) };
+}
 
 /** The path an ideal detector reports first: the earliest within 10 dB of the strongest. */
 export function firstArrival(paths: readonly Path[]): Path | undefined {
@@ -160,13 +198,15 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   const cAssumed = speedOfSound(scene.estimator.temperatureC);
   const alphaAssumed = airAbsorptionDbPerMeter(center, scene.estimator.temperatureC, scene.air.humidityPercent);
   const assumedSelf = (device: Device) => device.kind === 'pa' ? scene.estimator.paSelfDistanceM : scene.estimator.phoneSelfDistanceM;
+  // The level a device declares for its calibration signal (its volume through the loudspeaker it uses).
+  const levelOf = (device: Device) => sourceOf(device).probeLevelDb;
+  // Its microphone is not at the loudspeaker it sounds through: the DJ app's next to the PA, or a phone
+  // playing through a Bluetooth speaker (the OS says which route is active).
+  const remote = (device: Device) => device.kind === 'pa' || device.external !== undefined;
   const windowLength = Math.round(WINDOW_S * fs);
 
-  // Coarse position and altitude, as GPS and a barometer would report them.
-  const normal = gaussian(mulberry32(hashSeed('gps', scene.seed)));
   const truth = devices.map((device) => devicePosition(scene, device));
-  const gps = truth.map((p) => ({ x: p.x + normal() * scene.estimator.gpsSigmaM, y: p.y + normal() * scene.estimator.gpsSigmaM }));
-  const altitude = truth.map((p) => p.z + normal() * scene.estimator.altitudeSigmaM);
+  const { gps, altitude } = coarseLocation(scene, devices);
   const gpsDistance = (i: number, j: number) =>
     Math.hypot(gps[i]!.x - gps[j]!.x, gps[i]!.y - gps[j]!.y, altitude[i]! - altitude[j]!);
 
@@ -187,7 +227,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
     const commandTrue = slotStart + emitter.syncErrorS;
     commandLocal[e] = localTime(emitter, commandTrue);
     commandReference[e] = slotStart;
-    emissionTrue[e] = commandTrue + emitter.outputLatencyS;
+    emissionTrue[e] = commandTrue + sourceOf(emitter).outputLatencyS;
   };
   const record = (r: number, e: number, windowStartS: number, lagSamples: number, detectionGain: number, snrDb: number) => {
     arrival[r]![e] = localTime(devices[r]!, windowStartS) + lagSamples / fs;
@@ -217,13 +257,39 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   } else {
     // Announce resources by graph colouring over devices that could reach a common microphone.
     const neighbours = new Map(devices.map((device, i) => [device.id, new Set(devices
-      .filter((other, j) => j !== i && gpsDistance(i, j) < announceRangeM(device.probeLevelDb) + announceRangeM(other.probeLevelDb))
+      .filter((other, j) => j !== i && gpsDistance(i, j) < announceRangeM(levelOf(device)) + announceRangeM(levelOf(other)))
       .map((other) => other.id))]));
     slots = Math.max(1, Math.min(scene.announce.slots, n));
-    const levels = new Map(devices.map((device) => [device.id, device.probeLevelDb]));
+    const levels = new Map(devices.map((device) => [device.id, levelOf(device)]));
     const colors = assignAnnounceColors(devices.map((device) => device.id), neighbours, slots, levels);
     const colorOf = (i: number) => colors.get(devices[i]!.id)!;
     const detector = new AnnounceDetector(dsp, fs);
+    // What each device's accelerometer says (moving or not) and, when it moves and its location is on,
+    // its GNSS velocity; devices share both with their announce slot.
+    const movingDevice = (i: number) => Math.hypot(devices[i]!.velocity?.x ?? 0, devices[i]!.velocity?.y ?? 0) > MOTION_THRESHOLD_MPS;
+    const velocityNoise = gaussian(mulberry32(hashSeed('velocity', scene.seed)));
+    const sharedVelocity = devices.map((device, i) => {
+      if (!movingDevice(i)) return { x: 0, y: 0 };
+      if (device.locationOff) return null;
+      const sigma = scene.estimator.velocitySigmaMps;
+      return { x: device.velocity!.x + sigma * velocityNoise(), y: device.velocity!.y + sigma * velocityNoise() };
+    });
+    const fullSearch = dopplerRates(scene.estimator.maxSpeedMps, cAssumed);
+    // Candidate reading rates for emitter e at receiver r: the path growth rate their shared velocities
+    // and coarse positions predict, ± 3σ of each moving one, or the whole grid without a velocity.
+    const ratesBetween = (e: number, r: number): readonly number[] => {
+      if (e === r || (!movingDevice(e) && !movingDevice(r))) return [1];
+      const ve = sharedVelocity[e];
+      const vr = sharedVelocity[r];
+      if (!ve || !vr) return fullSearch;
+      const dx = gps[r]!.x - gps[e]!.x;
+      const dy = gps[r]!.y - gps[e]!.y;
+      const length = Math.max(Math.hypot(dx, dy), 1e-6);
+      const expected = ((vr.x - ve.x) * dx + (vr.y - ve.y) * dy) / length;
+      const movers = (movingDevice(e) ? 1 : 0) + (movingDevice(r) ? 1 : 0);
+      return dopplerWindow(expected, 3 * scene.estimator.velocitySigmaMps * Math.sqrt(movers), cAssumed);
+    };
+    const moving: AnnounceStats['moving'] = [];
     let misidentified = 0;
     let ambiguous = 0;
     let crossTalkRejected = 0;
@@ -258,7 +324,13 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
         const others = emitters.filter((e) => e !== r);
         const codes = [...others.map((e) => colorOf(e).code), ...(sounding ? [own] : [])];
         if (codes.length === 0) return;
-        const result = detector.detect(recording, codes, known);
+        // A moving microphone, or a moving device in the slot, needs its recording read back at the
+        // rate that undoes the Doppler stretch (docs/P2P_SoundPropagationProtocol.md §53).
+        const search = scene.estimator.dopplerSearch && (movingDevice(r) || others.some(movingDevice));
+        const emitterOf = (code: number) => code === own && sounding ? r : others.find((e) => colorOf(e).code === code) ?? r;
+        const result: AnnounceResult & { rates?: Map<number, number> } = search
+          ? detector.detectMoving(recording, codes, known, (code) => ratesBetween(emitterOf(code), r))
+          : detector.detect(recording, codes, known);
         crossTalkRejected += result.crossTalk.filter((code) => !(sounding && code === own)).length;
         if (sounding && ownGain > 0) {
           // What the canceller left of the device's own announce (scoring only).
@@ -270,7 +342,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
           const detection = result.detections.get(color.code);
           // Devices far apart may share a code in a slot; coarse location tells which one this
           // microphone can be hearing. If more than one is within range, it cannot tell.
-          const inRange = (x: number) => gpsDistance(r, x) < announceRangeM(devices[x]!.probeLevelDb);
+          const inRange = (x: number) => gpsDistance(r, x) < announceRangeM(levelOf(devices[x]!));
           const sharing = emitters.filter((x) => x !== r && colorOf(x).code === color.code);
           if (sharing.length > 1 && (!inRange(e) || sharing.some((x) => x !== e && inRange(x)))) {
             if (detection && inRange(e)) ambiguous++;
@@ -281,6 +353,15 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
           const truePaths = pathsAt(e, r).map((path) => emissionTrue[e]! + path.delayS);
           if (!truePaths.some((time) => Math.abs(time - heardAt) <= IDENTITY_TOLERANCE_S)) misidentified++;
           record(r, e, windowStartS, detection.lagSamples, detection.gain, detection.snrDb);
+          const rate = result.rates?.get(color.code);
+          const first = firstArrival(pathsAt(e, r));
+          if (rate !== undefined && first) {
+            moving.push({
+              emitterId: devices[e]!.id, receiverId: receiver.id,
+              trueRadialMps: round(pathLengthRate(devices[e]!, receiver, first), 3),
+              estimatedRadialMps: round(cAssumed * (rate - 1), 3),
+            });
+          }
         }
       });
       slotStart += WINDOW_S + lastOffset + (SLOT_S - WINDOW_S);
@@ -292,15 +373,20 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       ambiguous,
       crossTalkRejected,
       selfCancellationDb: cancellations.length ? round(median(cancellations), 1) : null,
+      moving,
     };
   }
 
   // Location seeds the acoustic search (docs/PROTOCOL.md §7): a range that disagrees with the coarse
   // GPS distance by more than four combined standard deviations is a false detection.
   const gateM = Math.max(15, 4 * Math.SQRT2 * scene.estimator.gpsSigmaM);
+  const checks = new Map((options.soundings?.devices ?? []).map((check) => [check.deviceId, check]));
   const latencyEstimate = devices.map((device, e) => {
     const heard = arrival[e]![e];
-    return heard === null || heard === undefined ? null : selfLatency(heard, commandLocal[e]!, assumedSelf(device), cAssumed);
+    if (heard !== null && heard !== undefined) return selfLatency(heard, commandLocal[e]!, assumedSelf(device), cAssumed);
+    // A route that cannot carry the announce (a Bluetooth codec's cut): the output check heard it.
+    const checked = checks.get(device.id)?.latency.estimatedMs;
+    return checked === null || checked === undefined ? null : checked / 1000;
   });
   // A receiver converts its local arrival time to the reference clock with its §2 clock estimate,
   // which is off by its residual sync error.
@@ -321,10 +407,12 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       let method: PairResult['method'] = null;
       let trueM = (truePath(i, j) + truePath(j, i)) / 2;
       let margins: Array<number | null> = [];
-      // The DJ app's microphone is not at the PA, so two-way ranging would average in a different
-      // path; the DJ app holds the reference clock anyway, so PA pairs use one-way from the PA.
-      const paSide = a.kind === 'pa' ? i : b.kind === 'pa' ? j : -1;
-      if (paSide < 0 && times.every((time) => time !== null && time !== undefined)) {
+      // A microphone away from its loudspeaker (the DJ app's next to the PA, a phone playing through a
+      // Bluetooth speaker) would make two-way ranging average in a different path, so such pairs use
+      // one-way ranging from that loudspeaker, the PA first (the DJ app holds the reference clock). Its
+      // own latency estimate then carries the same bias as its playback, so the two cancel.
+      const remoteSide = a.kind === 'pa' ? i : b.kind === 'pa' ? j : remote(a) ? i : remote(b) ? j : -1;
+      if (remoteSide < 0 && times.every((time) => time !== null && time !== undefined)) {
         const [tAA, tAB, tBB, tBA] = times as number[];
         estimate = twoWayDistance(tAA!, tAB!, tBB!, tBA!, assumedSelf(a), assumedSelf(b), cAssumed);
         method = 'two-way';
@@ -332,7 +420,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       } else {
         // One-way fallback in each direction the signal was heard, averaged when both exist.
         const ways: Array<{ distance: number; truth: number; margins: Array<number | null> }> = [];
-        const directions = paSide < 0 ? [[i, j], [j, i]] as const : [[paSide, paSide === i ? j : i]] as const;
+        const directions = remoteSide < 0 ? [[i, j], [j, i]] as const : [[remoteSide, remoteSide === i ? j : i]] as const;
         for (const [e, r] of directions) {
           const heard = arrival[r]![e];
           const latency = latencyEstimate[e];
@@ -388,7 +476,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   }
   // Ideal alignment: from the true first-arrival delays at the listening point.
   const trueDelay = new Map(players.map(({ device }) => [device.id,
-    firstArrival(propagate(scene, device, listening, center).filter((path) => isPrimary(path.kind)))!.delayS]));
+    firstArrival(propagate(scene, sourceOf(device), listening, center).filter((path) => isPrimary(path.kind)))!.delayS]));
   const latestTrue = Math.max(...trueDelay.values());
   // The estimated delays can only be judged against the ideal among the same calibrated speakers.
   const latestCalibrated = Math.max(...calibrated.map(({ device }) => trueDelay.get(device.id)!));
@@ -396,7 +484,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
 
   const playback: CalibrationReport['playback'] = { estimated: {}, ideal: {}, none: {} };
   players.forEach(({ device, index }, k) => {
-    const latencyError = device.outputLatencyS - (latencyEstimate[index] ?? 0);
+    const latencyError = sourceOf(device).outputLatencyS - (latencyEstimate[index] ?? 0);
     const estimated = estimatedAlignment.get(device.id);
     // A speaker that could not be calibrated stays silent rather than adding an echo.
     if (estimated) {
@@ -420,15 +508,75 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   // absorption the near-ultrasonic signal suffers beyond what the music does.
   const extraAirDbPerM = alphaAssumed - airAbsorptionDbPerMeter(PROGRAM_FREQUENCY_HZ, scene.estimator.temperatureC, scene.air.humidityPercent);
   const observations: Record<string, Observation[]> = {};
+  // Timing of emitter e at receiver r: from ranging (two-way or one-way), else from e's output check.
+  const timingAt = (e: number, r: number): Pick<Observation, 'method' | 'propagationS' | 'sigmaS'> | null => {
+    const emitter = devices[e]!;
+    const receiver = devices[r]!;
+    if (e === r) {
+      return latencyEstimate[e] === null ? null : { method: 'self', propagationS: assumedSelf(emitter) / cAssumed, sigmaS: TWO_WAY_SIGMA_S };
+    }
+    const d = estimatedM[r]![e];
+    if (d !== null && d !== undefined && gain[r]![e]) {
+      const snr = 10 ** ((margin[r]![e] ?? 0) / 10);
+      // Timing jitter of a matched filter: 1 / (2π · rms bandwidth · √(2·SNR)).
+      const jitter = 1 / (2 * Math.PI * ((signal.highHz - signal.lowHz) / Math.sqrt(12)) * Math.sqrt(2 * snr));
+      const twoWay = methodOf[r]![e] === 'two-way';
+      return {
+        method: twoWay ? 'two-way' : 'one-way',
+        propagationS: d / cAssumed,
+        sigmaS: twoWay ? Math.hypot(TWO_WAY_SIGMA_S, jitter) : Math.hypot(jitter, receiver.clockUncertaintyS, emitter.clockUncertaintyS),
+      };
+    }
+    const neighbour = checks.get(emitter.id)?.neighbours.find((entry) => entry.receiverId === receiver.id);
+    if (!neighbour || neighbour.propagationS === null) return null;
+    const best = neighbour.bands.filter((entry) => entry.snrDb !== null).sort((a, b) => b.snrDb! - a.snrDb!)[0];
+    if (!best) return null;
+    const bandwidth = BAND_EDGES_HZ[best.band + 1]! - BAND_EDGES_HZ[best.band]!;
+    const jitter = 1 / (2 * Math.PI * (bandwidth / Math.sqrt(12)) * Math.sqrt(2 * 10 ** (best.snrDb! / 10)));
+    return { method: 'one-way', propagationS: neighbour.propagationS, sigmaS: Math.hypot(jitter, receiver.clockUncertaintyS, emitter.clockUncertaintyS) };
+  };
+  if (checks.size > 0) {
+    // With output checks, relevance is judged per band from what this microphone heard of each band:
+    // the level of each device's chirp relative to the loudest device's in that band (its own route
+    // referred to a listener 1 m away, as below). A phone plays no bass, and a face-up one little treble
+    // sideways, so who is audible together can differ from band to band.
+    devices.forEach((receiver, r) => {
+      const entries: Array<Omit<Observation, 'relevance'> & { amplitude: number }> = [];
+      devices.forEach((emitter, e) => {
+        const check = checks.get(emitter.id);
+        if (emitter.kind === 'reference' || !check) return;
+        const timing = timingAt(e, r);
+        if (!timing) return;
+        const levels = e === r
+          ? check.own.map((entry) => entry.receivedDb === null ? null
+            : entry.receivedDb + (emitter.external ? 0 : 20 * Math.log10(Math.min(1, assumedSelf(emitter) / LISTENER_DISTANCE_M))))
+          : (check.neighbours.find((entry) => entry.receiverId === receiver.id)?.bands.map((entry) => entry.receivedDb) ?? []);
+        levels.forEach((level, band) => {
+          if (level !== null && level !== undefined) entries.push({ emitterId: emitter.id, band, ...timing, amplitude: 10 ** (level / 20) });
+        });
+      });
+      const loudest = new Map<number, number>();
+      for (const entry of entries) loudest.set(entry.band, Math.max(loudest.get(entry.band) ?? 0, entry.amplitude));
+      observations[receiver.id] = entries.map(({ amplitude, ...entry }) => ({
+        ...entry,
+        propagationS: round(entry.propagationS, 9),
+        sigmaS: round(entry.sigmaS, 9),
+        relevance: round(amplitude / loudest.get(entry.band)!, 4),
+      }));
+    });
+  }
   devices.forEach((receiver, r) => {
+    if (checks.size > 0) return;
     const heard: Array<Omit<Observation, 'relevance'> & { amplitude: number }> = [];
     devices.forEach((emitter, e) => {
       if (emitter.kind === 'reference') return;
       if (e === r) {
         if (arrival[r]![r] === null) return;
         heard.push({
-          emitterId: emitter.id, method: 'self', propagationS: assumedSelf(emitter) / cAssumed, sigmaS: TWO_WAY_SIGMA_S,
-          amplitude: gain[r]![r]! * Math.min(1, assumedSelf(emitter) / LISTENER_DISTANCE_M),
+          emitterId: emitter.id, band: OBSERVATION_BAND, method: 'self', propagationS: assumedSelf(emitter) / cAssumed, sigmaS: TWO_WAY_SIGMA_S,
+          // Its own loudspeaker is referred to a listener 1 m away; a Bluetooth speaker already sits
+          // at a distance from the phone, among its listeners.
+          amplitude: gain[r]![r]! * (emitter.external ? 1 : Math.min(1, assumedSelf(emitter) / LISTENER_DISTANCE_M)),
         });
         return;
       }
@@ -442,7 +590,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
         ? Math.hypot(TWO_WAY_SIGMA_S, jitter)
         : Math.hypot(jitter, receiver.clockUncertaintyS, emitter.clockUncertaintyS);
       heard.push({
-        emitterId: emitter.id, method: twoWay ? 'two-way' : 'one-way', propagationS: d / cAssumed, sigmaS,
+        emitterId: emitter.id, band: OBSERVATION_BAND, method: twoWay ? 'two-way' : 'one-way', propagationS: d / cAssumed, sigmaS,
         amplitude: gain[r]![e]! * 10 ** ((extraAirDbPerM * d) / 20),
       });
     });
@@ -458,13 +606,17 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   const results: DeviceResult[] = devices.map((device, index) => {
     const latency = latencyEstimate[index] ?? null;
     const levels: number[] = [];
-    devices.forEach((_, r) => {
+    const towards: number[] = [];
+    const source = sourceOf(device);
+    devices.forEach((receiver, r) => {
       const d = estimatedM[r]![index];
       if (r === index || d === null || d === undefined || !gain[r]![index]) return;
       const received = digitalToSpl(scene, gain[r]![index]! * signal.rms);
       levels.push(sourceLevel(received, d, alphaAssumed));
+      towards.push(source.probeLevelDb + directivityDb(source, devicePosition(scene, source), micPosition(scene, receiver), center, cTrue));
     });
     const level = levels.length ? median(levels) : null;
+    const trueLevel = towards.length ? median(towards) : source.probeLevelDb;
     const bearingErrors: number[] = [];
     devices.forEach((_, j) => {
       if (j === index) return;
@@ -480,14 +632,15 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       name: device.name,
       kind: device.kind,
       latency: {
-        trueMs: round(device.outputLatencyS * 1000),
+        trueMs: round(sourceOf(device).outputLatencyS * 1000),
         estimatedMs: latency === null ? null : round(latency * 1000),
-        errorMs: latency === null ? null : round((latency - device.outputLatencyS) * 1000),
+        errorMs: latency === null ? null : round((latency - sourceOf(device).outputLatencyS) * 1000),
       },
       level: {
-        trueDb: device.probeLevelDb,
+        onAxisDb: source.probeLevelDb,
+        trueDb: round(trueLevel, 1),
         estimatedDb: level === null ? null : round(level, 1),
-        errorDb: level === null ? null : round(level - device.probeLevelDb, 1),
+        errorDb: level === null ? null : round(level - trueLevel, 1),
         receivers: levels.length,
       },
       position: {

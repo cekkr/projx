@@ -1,10 +1,11 @@
 // What one device's microphone records while devices emit known signals: every sound path from every
 // emitter with its exact fractional delay, level and phase, filtered by the emitter's loudspeaker (its
-// response and soft clipping) and the receiver's microphone, plus band-limited noise, then clipping.
+// response, any Bluetooth codec, and soft clipping) and the receiver's microphone, stretched by the
+// emitter's clock and by movement (Doppler), plus band-limited noise, then clipping.
 
 import { airAbsorptionDbPerMeter, speedOfSound } from '../world/atmosphere.ts';
 import { gaussian } from '../world/random.ts';
-import { devicePosition, micPosition, micResponseDb, propagate, speakerResponseDb, type Path } from '../world/propagation.ts';
+import { devicePosition, micPosition, micResponseDb, propagate, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';
 import { bandLevelDb, sumDb, type Device, type Scene } from '../world/scene.ts';
 import { distance } from '../world/terrain.ts';
 import { probeCenterHz, probeWaveform, type Waveform } from './probe.ts';
@@ -23,17 +24,44 @@ export function localTime(device: Device, t: number): number {
   return t * (1 + device.clockDriftPpm * 1e-6) + device.clockOffsetS;
 }
 
-/** Paths from `emitter`'s loudspeaker to `receiver`'s microphone at `frequencyHz`. */
+/**
+ * Paths from the loudspeaker `emitter` sounds through to `receiver`'s microphone at `frequencyHz`. A
+ * device playing through an external speaker hears it over the air like anyone else.
+ */
 export function signalPaths(scene: Scene, emitter: Device, receiver: Device, frequencyHz: number): Path[] {
   const mic = micPosition(scene, receiver);
-  if (emitter.id !== receiver.id) {
-    return propagate(scene, emitter, mic, frequencyHz, { ground: true, reflections: true });
+  const source = sourceOf(emitter);
+  if (emitter.id !== receiver.id || source.external) {
+    return propagate(scene, source, mic, frequencyHz, { ground: true, reflections: true });
   }
   // A device hearing itself: the short loudspeaker-to-microphone path, plus echoes of its own signal.
   const c = speedOfSound(scene.air.temperatureC);
   const self = emitter.mic ? distance(devicePosition(scene, emitter), mic) : emitter.selfDistanceM;
-  const echoes = propagate(scene, emitter, mic, frequencyHz, { reflections: true }).filter((path) => path.kind === 'reflection');
-  return [{ kind: 'direct', lengthM: self, delayS: self / c, gainDb: -20 * Math.log10(self), phaseRad: 0, azimuthDeg: 0, elevationDeg: 0 }, ...echoes];
+  const echoes = propagate(scene, source, mic, frequencyHz, { reflections: true }).filter((path) => path.kind === 'reflection');
+  return [{
+    kind: 'direct', lengthM: self, delayS: self / c, gainDb: -20 * Math.log10(self), phaseRad: 0,
+    azimuthDeg: 0, elevationDeg: 0, departAzimuthDeg: 0, departElevationDeg: 0,
+  }, ...echoes];
+}
+
+/** Unit vector towards azimuth (clockwise from north) and elevation, degrees. */
+function unit(azimuthDeg: number, elevationDeg: number): { x: number; y: number } {
+  const azimuth = (azimuthDeg * Math.PI) / 180;
+  const elevation = Math.cos((elevationDeg * Math.PI) / 180);
+  return { x: elevation * Math.sin(azimuth), y: elevation * Math.cos(azimuth) };
+}
+
+/**
+ * How fast `path` grows while the emitter's loudspeaker and the receiver move, m/s: moving along the
+ * departure direction, or towards where the sound arrives from, shortens it.
+ */
+export function pathLengthRate(emitter: Device, receiver: Device, path: Path): number {
+  const source = sourceOf(emitter);
+  if (emitter.id === receiver.id && !source.external) return 0;
+  const departure = unit(path.departAzimuthDeg, path.departElevationDeg);
+  const from = unit(path.azimuthDeg, path.elevationDeg);
+  const moving = receiver.velocity ?? { x: 0, y: 0 };
+  return -(source.velocity.x * departure.x + source.velocity.y * departure.y) - (moving.x * from.x + moving.y * from.y);
 }
 
 /** Paths at the probe band centre. */
@@ -60,7 +88,7 @@ export function bandNoiseDb(scene: Scene, receiver: Device, lowHz: number, highH
     for (const pa of scene.devices.filter((device) => device.kind === 'pa')) {
       const direct = signalPaths(scene, pa, receiver, center)[0];
       if (direct) {
-        levels.push(bandLevelDb(pa.programLevelDb - 6, -4.5, center, bandwidth) + direct.gainDb - scene.programCancellationDb);
+        levels.push(bandLevelDb(sourceOf(pa).programLevelDb - 6, -4.5, center, bandwidth) + direct.gainDb - scene.programCancellationDb);
       }
     }
   }
@@ -78,6 +106,8 @@ export interface Emission {
   waveform: Waveform;
   /** True time the signal starts leaving the emitter's loudspeaker, seconds. */
   emissionS: number;
+  /** Signal level at 1 m on axis, dB SPL; the loudspeaker's calibration-signal level by default. */
+  levelDb?: number;
 }
 
 export interface MixRequest {
@@ -112,20 +142,24 @@ export function renderMix(scene: Scene, request: MixRequest): Float32Array {
   // The receiver's ADC runs on its own (drifting) clock.
   const period = 1 / (fs * (1 + receiver.clockDriftPpm * 1e-6));
   const { temperatureC, humidityPercent } = scene.air;
-  for (const { emitter, waveform, emissionS } of request.emissions) {
+  const c = speedOfSound(temperatureC);
+  for (const { emitter, waveform, emissionS, levelDb } of request.emissions) {
+    const source = sourceOf(emitter);
     // The emitter's DAC runs on its own clock too: its signal is stretched by its drift.
-    const rate = 1 + emitter.clockDriftPpm * 1e-6;
+    const dacRate = 1 + emitter.clockDriftPpm * 1e-6;
     const center = (waveform.lowHz + waveform.highHz) / 2;
     const alphaCenter = airAbsorptionDbPerMeter(center, temperatureC, humidityPercent);
-    const devices = (frequency: number) => speakerResponseDb(emitter, frequency) + micResponseDb(receiver, frequency);
+    const devices = (frequency: number) => speakerResponseDb(source, frequency) + micResponseDb(receiver, frequency);
     const devicesCenter = devices(center);
-    const drive = emitter.speaker.drive;
+    const drive = source.speaker.drive;
     for (const path of signalPaths(scene, emitter, receiver, center)) {
       // Level at the band centre; each segment then gets its own air absorption and device response.
-      const amplitude = splToDigital(scene, emitter.probeLevelDb + path.gainDb + devicesCenter) / waveform.rms;
+      const amplitude = splToDigital(scene, (levelDb ?? source.probeLevelDb) + path.gainDb + devicesCenter) / waveform.rms;
       const segmentGain = waveform.segmentsHz.map((frequency) => 10 ** ((
         -(airAbsorptionDbPerMeter(frequency, temperatureC, humidityPercent) - alphaCenter) * path.lengthM
         + devices(frequency) - devicesCenter) / 20));
+      // A path that grows while the signal plays stretches it (Doppler), on top of the DAC's drift.
+      const rate = dacRate / (1 + pathLengthRate(emitter, receiver, path) / c);
       const arrival = emissionS + path.delayS;
       const first = Math.max(0, Math.ceil((arrival - windowStartS) / period));
       const last = Math.min(length - 1, Math.floor((arrival + waveform.durationS / rate - windowStartS) / period));

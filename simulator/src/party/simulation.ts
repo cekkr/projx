@@ -1,14 +1,18 @@
 // The live simulation: the scene, the parties on the helper (the DJ app's and virtual ones), the
-// simulated phones and their party membership, the calibration of the booth party, and the booth's
-// spatial alignment (docs/PROTOCOL.md §9): after each calibration every booth device reports to the
-// party's planner (the helper by default) and executes the plan it accepts. It answers the simulated
-// phones' bridge calls (docs/BRIDGE.md) the way native code would.
+// simulated phones and their party membership, the calibration of the booth party (with each device's
+// output check), and the booth's spatial alignment (docs/PROTOCOL.md §9): after each calibration every
+// booth device reports to the party's planner (the helper by default) and executes the plan it accepts.
+// With `weighting: 'follow'` (P2P model §51) only leaders are planned and the other speakers follow the
+// leaders' flow at their microphones. It answers the simulated phones' bridge calls (docs/BRIDGE.md)
+// the way native code would.
 
 import type { Dsp } from 'appx-dsp';
 import { describePlayer, normalizeSnapshot } from 'appx-mobile-ui/party';
 import { isSessionCode } from 'appx-node-helper/protocol';
 import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'appx-node-helper/spatial';
-import { runCalibration, type CalibrationReport } from '../calibration/run.ts';
+import { bandNoiseDb } from '../calibration/render.ts';
+import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
+import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
 import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
@@ -16,11 +20,18 @@ import { heightAt, onGround } from '../world/terrain.ts';
 import { AlignmentClient, capabilitiesOf, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
 import { nearbySets, type PartyFootprint } from './reach.ts';
+import { classifySpeakers, followFlow, type Following, type SpeakerWeight } from './weights.ts';
 
 export type SyncState = 'joining' | 'calibrating' | 'in_sync';
 /** `planned`: the §9 delays the devices accepted from the planner. */
 export type PlaybackMode = 'planned' | 'estimated' | 'ideal' | 'none';
 export const PLAYBACK_MODES: readonly PlaybackMode[] = ['planned', 'estimated', 'ideal', 'none'];
+/**
+ * `every`: every speaker reports and is planned (§9 as specified). `follow`: only leaders are planned;
+ * followers follow the leaders' flow in time and level (P2P model §51).
+ */
+export type Weighting = 'every' | 'follow';
+export const WEIGHTINGS: readonly Weighting[] = ['every', 'follow'];
 
 interface PhoneState {
   peer: HelperPeer | null;
@@ -82,6 +93,9 @@ export interface SimulationOptions {
 export interface Settings {
   autoPlayers: boolean;
   playback: PlaybackMode;
+  weighting: Weighting;
+  /** Each device sounds its output check (one chirp per band) when it joins. */
+  outputCheck: boolean;
 }
 
 /** The booth's alignment as the simulator sees it. */
@@ -98,6 +112,11 @@ export interface AlignmentView {
    * without alignment.
    */
   measuredPoints: Array<{ deviceId: string; speakers: string[]; plannedMs: number; unalignedMs: number }>;
+  weighting: Weighting;
+  /** Each speaker's weight and role, and how a follower follows (P2P model §51). */
+  roles: Record<string, SpeakerWeight & { following: null | { flowFrom: string; gainDb: number } }>;
+  /** What the planner is given: members reporting and observations in all reports. */
+  graph: { members: number; observations: number };
 }
 
 const UI_TIMEOUT_MS = 5_000;
@@ -114,7 +133,7 @@ type BridgeReply = { ok: true; result: Record<string, unknown> } | { ok: false; 
 
 export class Simulation {
   scene: Scene;
-  readonly settings: Settings = { autoPlayers: true, playback: 'planned' };
+  readonly settings: Settings = { autoPlayers: true, playback: 'planned', weighting: 'every', outputCheck: true };
   readonly #options: SimulationOptions;
   readonly #now: () => number;
   readonly #phones = new Map<string, PhoneState>();
@@ -126,6 +145,13 @@ export class Simulation {
   #clockSyncScale = DEFAULT_CLOCK_SYNC_SCALE;
   #boothPending = false;
   #report: CalibrationReport | null = null;
+  /** The last output checks, and the members and scene revision they were run for. */
+  #soundings: { key: string; report: SoundingReport } | null = null;
+  #sceneRevision = 0;
+  #weights = new Map<string, SpeakerWeight>();
+  /** Speakers that can follow the flow (followers that are not islands). */
+  #followers = new Set<string>();
+  #graph = { members: 0, observations: 0 };
   #calibratedMembers = '';
   #calibrationTimer: ReturnType<typeof setTimeout> | undefined;
   #field = new Map<PlaybackMode, FieldMap>();
@@ -252,10 +278,12 @@ export class Simulation {
         if (autoJoinCode) await this.join(id, autoJoinCode).catch(() => phone.declined.add(autoJoinCode));
       }
     }
-    for (const phone of this.#phones.values()) {
+    for (const [id, phone] of this.#phones) {
       if (phone.sessionCode && phone.sessionCode === booth?.sessionCode) {
-        // In the booth party a phone plays only once it has accepted a plan (docs/PROTOCOL.md §8–§9).
-        phone.sync = phone.alignment?.status().state === 'accepted' ? 'in_sync' : 'calibrating';
+        // In the booth party a phone plays only once it has accepted a plan (docs/PROTOCOL.md §8–§9),
+        // or, when following, once it follows the leaders' flow.
+        const follows = this.#following() && this.#followers.has(id);
+        phone.sync = follows || phone.alignment?.status().state === 'accepted' ? 'in_sync' : 'calibrating';
       }
     }
     await this.#reconcileListener(booth?.sessionCode ?? null);
@@ -331,15 +359,51 @@ export class Simulation {
     }, delayMs);
   }
 
-  /** Runs one calibration round of the booth party now. */
+  /** Runs one calibration round of the booth party now (and output checks for new or moved members). */
   calibrate(): CalibrationReport {
     const members = this.#calibrationMembers();
-    this.#report = runCalibration(this.scene, this.#options.dsp, { deviceIds: members });
+    const soundings = this.settings.outputCheck ? this.#outputChecks(members) : undefined;
+    this.#report = runCalibration(this.scene, this.#options.dsp, { deviceIds: members, ...(soundings ? { soundings } : {}) });
     this.#calibratedMembers = members.join(',');
+    this.#classify();
     this.#field.clear();
     this.#version++;
     this.#sendReports();
     return this.#report;
+  }
+
+  /** The members' output checks, rerun only when the members or the scene changed. */
+  #outputChecks(members: string[]): SoundingReport {
+    const key = `${members.join(',')}|${this.#sceneRevision}`;
+    if (this.#soundings?.key !== key) {
+      const devices = this.scene.devices.filter((device) => members.includes(device.id));
+      const { gps, altitude } = coarseLocation(this.scene, devices);
+      const coarse = new Map(devices.map((device, index) => [device.id, { ...gps[index]!, z: altitude[index]! }]));
+      this.#soundings = { key, report: runSoundings(this.scene, this.#options.dsp, { deviceIds: members, coarse }) };
+    }
+    return this.#soundings.report;
+  }
+
+  /** Weights and roles from the last report; which followers can follow (P2P model §51). */
+  #classify(): void {
+    const report = this.#report;
+    const pa = this.#pa;
+    this.#weights = report ? classifySpeakers(report.observations, new Set(pa ? [pa.id] : [])) : new Map();
+    const leaders = new Map<string, Playback>();
+    for (const [id, weight] of this.#weights) if (weight.role !== 'follower') leaders.set(id, { delayS: 0, gainDb: 0, timingErrorS: 0 });
+    const followers = this.scene.devices.filter((device) => this.#weights.get(device.id)?.role === 'follower');
+    this.#followers = new Set(this.#follow(leaders, followers).keys());
+  }
+
+  /** Followers in step with the leaders' flow; islands (flow too weak to follow) are left out. */
+  #follow(leaders: ReadonlyMap<string, Playback>, followers: readonly Device[]): Map<string, Following> {
+    // The flow is measured against the ambient noise, not the program (which is what it is).
+    const quiet = { ...this.scene, musicDuringCalibration: false };
+    return followFlow(this.scene, leaders, followers, (device) => bandNoiseDb(quiet, device, 300, 5_000), this.scene.estimator.phoneSelfDistanceM);
+  }
+
+  #following(): boolean {
+    return this.settings.weighting === 'follow';
   }
 
   /** Every booth device reports what its microphone measured (docs/PROTOCOL.md §9.3). */
@@ -355,12 +419,22 @@ export class Simulation {
       const phone = this.#phones.get(deviceId);
       return phone?.sessionCode === booth.sessionCode ? phone.peer?.peerId : undefined;
     };
+    // Following: followers are not planned, so nobody reports them as emitters; they still report
+    // what they hear, as listening points.
+    const planned = (observation: { emitterId: string }) => !this.#following() || !this.#followers.has(observation.emitterId);
+    let members = 0;
+    let observations = 0;
     for (const [id, client] of this.#alignmentClients()) {
       const device = this.scene.devices.find((entry) => entry.id === id);
       if (!device) continue;
-      client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS);
-      client.report(report.observations[id] ?? [], peerIdOf);
+      const check = this.#soundings?.report.devices.find((entry) => entry.deviceId === id);
+      client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS, device.external ? check?.supportedBands.estimated : undefined);
+      const reported = (report.observations[id] ?? []).filter(planned);
+      client.report(reported, peerIdOf);
+      members++;
+      observations += Math.min(reported.length, 32);
     }
+    this.#graph = { members, observations };
   }
 
   /** The booth's devices that take part in alignment, by scene id. */
@@ -390,12 +464,18 @@ export class Simulation {
     const report = this.#report;
     const latencyError = (id: string) => (report?.devices.find((device) => device.id === id)?.latency.errorMs ?? 0) / 1000;
     const clients = new Map(this.#alignmentClients());
+    const following = this.#following();
     for (const device of this.scene.devices) {
-      if (device.kind === 'reference') continue;
+      if (device.kind === 'reference' || (following && this.#followers.has(device.id))) continue;
       const client = clients.get(device.id);
       const delayS = client ? client.targetDelayS() : device.kind === 'pa' && this.#booth() ? 0 : null;
       if (delayS === null) continue;
       playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id) });
+    }
+    if (following) {
+      // Followers in the booth party play in step with the leaders' flow; they need no plan.
+      const followers = this.scene.devices.filter((device) => this.#followers.has(device.id) && clients.has(device.id));
+      for (const [id, follow] of this.#follow(playback, followers)) playback.set(id, follow.playback);
     }
     return playback;
   }
@@ -416,7 +496,20 @@ export class Simulation {
       const heard = arrivals.filter((arrival) => arrival.levelDb >= loudest - 10).map((arrival) => arrival.timeS);
       if (heard.length) spread = Math.round((Math.max(...heard) - Math.min(...heard)) * 1e6) / 1000;
     }
-    return { planner: this.#plannerStatus, devices, listeningPointSpreadMs: spread, measuredPoints: this.#measuredPoints(playback) };
+    const roles: AlignmentView['roles'] = {};
+    for (const [id, weight] of this.#weights) {
+      const follow = this.#following() && this.#followers.has(id) ? playback.get(id) : undefined;
+      const from = follow ? this.#follow(new Map([...playback].filter(([other]) => !this.#followers.has(other))), this.scene.devices.filter((device) => device.id === id)).get(id) : undefined;
+      roles[id] = {
+        ...weight,
+        role: weight.role === 'follower' && !this.#followers.has(id) ? 'island' : weight.role,
+        following: follow && from ? { flowFrom: from.flowFrom, gainDb: Math.round(follow.gainDb * 10) / 10 } : null,
+      };
+    }
+    return {
+      planner: this.#plannerStatus, devices, listeningPointSpreadMs: spread, measuredPoints: this.#measuredPoints(playback),
+      weighting: this.settings.weighting, roles, graph: this.#graph,
+    };
   }
 
   #measuredPoints(planned: ReadonlyMap<string, Playback>): AlignmentView['measuredPoints'] {
@@ -636,6 +729,9 @@ export class Simulation {
     const music = flag('musicDuringCalibration');
     const autoPlayers = flag('autoPlayers');
     const playback = choice('playback', PLAYBACK_MODES);
+    const weighting = choice('weighting', WEIGHTINGS);
+    const outputCheck = flag('outputCheck');
+    const dopplerSearch = flag('dopplerSearch');
     const mode = choice('calibrationMode', ['probe', 'announce'] as const);
     const slots = number('announceSlots', 1, 6);
     const lookahead = number('paLookaheadS', 0, 2);
@@ -672,12 +768,22 @@ export class Simulation {
       }
       acoustic = true;
     }
+    if (outputCheck !== undefined) { this.settings.outputCheck = outputCheck; acoustic = true; }
+    if (dopplerSearch !== undefined) { this.scene.estimator.dopplerSearch = dopplerSearch; acoustic = true; }
     if (autoPlayers !== undefined) this.settings.autoPlayers = autoPlayers;
     if (playback !== undefined) this.settings.playback = playback;
+    if (weighting !== undefined && weighting !== this.settings.weighting) {
+      // Who is planned changes: report again, and the plans follow.
+      this.settings.weighting = weighting;
+      this.#field.clear();
+      this.#version++;
+      this.#sendReports();
+    }
     if (acoustic) this.#sceneChanged();
   }
 
   #sceneChanged(): void {
+    this.#sceneRevision++;
     this.#field.clear();
     this.#version++;
     this.scheduleCalibration(300);
@@ -711,7 +817,9 @@ export class Simulation {
         assumedTemperatureC: this.scene.estimator.temperatureC,
         musicDuringCalibration: this.scene.musicDuringCalibration,
         programCancellationDb: this.scene.programCancellationDb,
+        dopplerSearch: this.scene.estimator.dopplerSearch,
       },
+      soundings: this.settings.outputCheck ? this.#soundings?.report ?? null : null,
       parties: this.parties(),
       phones: Object.fromEntries([...this.#phones].map(([id, phone]) => [id, {
         sessionCode: phone.sessionCode, sync: phone.sync, ui: now - phone.uiSeenAt <= UI_TIMEOUT_MS,

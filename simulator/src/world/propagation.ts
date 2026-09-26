@@ -2,10 +2,12 @@
 // direct (or terrain-diffracted) path, the ground bounce, first-order reflections from vertical
 // surfaces and facades (image sources), and, when a building or wall is in the way, the path through
 // its walls and the paths over and around it. Each path carries its delay, level change, phase, and
-// arrival direction. Levels depend on frequency: air, diffraction, walls and ground all filter.
+// departure and arrival directions. Levels depend on frequency: air, diffraction, walls, ground, and
+// the loudspeaker's radiation pattern (which narrows with frequency, in any direction it points) all
+// filter.
 
 import { airAbsorptionDbPerMeter, speedOfSound } from './atmosphere.ts';
-import type { Device, Reflector, Scene } from './scene.ts';
+import type { Device, Directivity, Reflector, Scene } from './scene.ts';
 import { aroundPaths, crossing, facades, overPath, sideOf, wallLossDb, type Crossing } from './structures.ts';
 import { distance, groundImage, groundReflection, heightAt, obstruction, onGround, type Vec3 } from './terrain.ts';
 
@@ -30,6 +32,74 @@ export interface Path {
   azimuthDeg: number;
   /** Elevation of the arrival, degrees above the horizon. */
   elevationDeg: number;
+  /** Direction the sound leaves the loudspeaker in: degrees clockwise from north, and elevation. */
+  departAzimuthDeg: number;
+  departElevationDeg: number;
+}
+
+/** The loudspeaker that actually sounds for a device: its own, or the external one it plays through. */
+export interface SoundSource {
+  kind: Device['kind'];
+  x: number;
+  y: number;
+  above: number;
+  facingDeg: number;
+  tiltDeg: number;
+  directivity: Directivity;
+  speaker: Device['speaker'];
+  /** A link's low-pass (Bluetooth codec), Hz; Infinity for the phone's own loudspeaker. */
+  codecCutHz: number;
+  programLevelDb: number;
+  probeLevelDb: number;
+  /** From a scheduled frame to sound leaving this loudspeaker (truth), seconds. */
+  outputLatencyS: number;
+  /** Horizontal velocity of this loudspeaker, m/s (truth). */
+  velocity: { x: number; y: number };
+  /** Whether the device's microphone sits at this loudspeaker (its own) or elsewhere. */
+  external: boolean;
+}
+
+/** Where and how a loudspeaker radiates (its directivity defaults by kind). */
+export type Radiator = Pick<SoundSource, 'kind' | 'facingDeg'> & Partial<Pick<SoundSource, 'tiltDeg' | 'directivity'>>;
+
+/** The geometry `propagate` needs of a source: its position, and where and how it radiates. */
+export type SourceGeometry = Radiator & Pick<SoundSource, 'x' | 'y' | 'above'>;
+
+/** The DJ booth's PA: large horn-loaded boxes, omnidirectional only in the sub-bass. */
+export const PA_DIRECTIVITY: Readonly<Directivity> = { radiusM: 0.3, order: 2, floorDb: -25 };
+/** A phone: a small box whose body shadows its loudspeaker's rear at high frequencies. */
+export const PHONE_DIRECTIVITY: Readonly<Directivity> = { radiusM: 0.035, order: 1, floorDb: -15 };
+/** A portable Bluetooth speaker. */
+export const BLUETOOTH_DIRECTIVITY: Readonly<Directivity> = { radiusM: 0.06, order: 1, floorDb: -18 };
+/** An ideal point source, the same in every direction at every frequency (for tests). */
+export const OMNIDIRECTIONAL: Readonly<Directivity> = { radiusM: 0, order: 1, floorDb: 0 };
+
+const STILL = { x: 0, y: 0 } as const;
+
+export function directivityOf(source: Pick<Radiator, 'kind' | 'directivity'>): Directivity {
+  return source.directivity ?? (source.kind === 'pa' ? PA_DIRECTIVITY : PHONE_DIRECTIVITY);
+}
+
+/** The loudspeaker that sounds for `device`. */
+export function sourceOf(device: Device): SoundSource {
+  const external = device.external;
+  if (!external) {
+    return {
+      kind: device.kind, x: device.x, y: device.y, above: device.above,
+      facingDeg: device.facingDeg, tiltDeg: device.tiltDeg ?? 0, directivity: directivityOf(device),
+      speaker: device.speaker, codecCutHz: Infinity,
+      programLevelDb: device.programLevelDb, probeLevelDb: device.probeLevelDb,
+      outputLatencyS: device.outputLatencyS, velocity: device.velocity ?? STILL, external: false,
+    };
+  }
+  return {
+    kind: device.kind, x: device.x + external.dx, y: device.y + external.dy, above: external.above,
+    facingDeg: external.facingDeg, tiltDeg: external.tiltDeg, directivity: external.directivity ?? BLUETOOTH_DIRECTIVITY,
+    speaker: external.speaker, codecCutHz: external.codecCutHz,
+    programLevelDb: external.programLevelDb, probeLevelDb: external.probeLevelDb,
+    // The speaker stays put when the phone is carried around.
+    outputLatencyS: device.outputLatencyS + external.latencyS, velocity: STILL, external: true,
+  };
 }
 
 export interface PropagationOptions {
@@ -56,6 +126,7 @@ export function micPosition(scene: Scene, device: Pick<Device, 'x' | 'y' | 'abov
     : devicePosition(scene, device);
 }
 
+/** Direction of `from` as seen from `at`: degrees clockwise from north, and elevation. */
 function arrival(from: Vec3, at: Vec3): { azimuthDeg: number; elevationDeg: number } {
   const dx = from.x - at.x;
   const dy = from.y - at.y;
@@ -67,18 +138,33 @@ function arrival(from: Vec3, at: Vec3): { azimuthDeg: number; elevationDeg: numb
   };
 }
 
+/** Unit vector of a loudspeaker's axis. */
+export function axisOf(source: Pick<Radiator, 'facingDeg' | 'tiltDeg'>): Vec3 {
+  const azimuth = (source.facingDeg * Math.PI) / 180;
+  const elevation = ((source.tiltDeg ?? 0) * Math.PI) / 180;
+  return { x: Math.cos(elevation) * Math.sin(azimuth), y: Math.cos(elevation) * Math.cos(azimuth), z: Math.sin(elevation) };
+}
+
 /**
- * Loudspeaker directivity towards `toward`. The PA's high-frequency horns are directional
- * ((1 + cos θ)/2)², floored at −25 dB; phones are treated as omnidirectional.
+ * Loudspeaker directivity towards `toward`, at `frequencyHz`, in 3D: the axis can point anywhere,
+ * up included. Power pattern (1 − m) + m·((1 + cos θ)/2)^(2·order) with m = (ka)² / (1 + (ka)²), so a
+ * box radiates evenly while its size is small against the wavelength and beams above that; floored at
+ * the directivity's floor. A phone facing up sounds full-range straight above and loses its treble
+ * (about 6 dB) towards listeners around it.
  */
-export function directivityDb(device: Pick<Device, 'kind' | 'facingDeg'>, from: Vec3, toward: Vec3): number {
-  if (device.kind !== 'pa') {
-    return 0;
-  }
-  const bearing = (Math.atan2(toward.x - from.x, toward.y - from.y) * 180) / Math.PI;
-  const theta = ((bearing - device.facingDeg) * Math.PI) / 180;
-  const pattern = ((1 + Math.cos(theta)) / 2) ** 2;
-  return Math.max(-25, 20 * Math.log10(Math.max(pattern, 1e-6)));
+export function directivityDb(source: Radiator, from: Vec3, toward: Vec3, frequencyHz: number, c = 343): number {
+  const { radiusM, order, floorDb } = directivityOf(source);
+  const dx = toward.x - from.x;
+  const dy = toward.y - from.y;
+  const dz = toward.z - from.z;
+  const length = Math.hypot(dx, dy, dz);
+  if (length < 1e-9) return 0;
+  const axis = axisOf(source);
+  const cos = (axis.x * dx + axis.y * dy + axis.z * dz) / length;
+  const ka = (2 * Math.PI * frequencyHz * radiusM) / c;
+  const m = (ka * ka) / (1 + ka * ka);
+  const power = 1 - m + m * ((1 + cos) / 2) ** (2 * order);
+  return Math.max(floorDb, 10 * Math.log10(Math.max(power, 1e-12)));
 }
 
 /** Gain of a second-order band-pass response with −3 dB corners `lowHz` and `highHz` at `frequencyHz`. */
@@ -86,9 +172,24 @@ export function responseDb(frequencyHz: number, lowHz: number, highHz: number): 
   return -10 * Math.log10(1 + (lowHz / frequencyHz) ** 4) - 10 * Math.log10(1 + (frequencyHz / highHz) ** 4);
 }
 
-/** Loudspeaker output at `frequencyHz` relative to its nominal level. */
-export function speakerResponseDb(device: Pick<Device, 'speaker'>, frequencyHz: number): number {
-  return responseDb(frequencyHz, device.speaker.lowCutHz, device.speaker.highCutHz);
+/** Width of a codec's transition band, Hz, and how far it attenuates above it, dB. */
+const CODEC_TRANSITION_HZ = 1_000;
+const CODEC_STOP_DB = -60;
+
+/**
+ * A codec's low-pass, dB: flat to half a transition below the cut, falling linearly (in dB) to the
+ * stopband half a transition above it. Transform codecs such as SBC drop whole sub-bands above their
+ * cut, so it is nearly a brick wall; 0 without a codec.
+ */
+export function codecResponseDb(frequencyHz: number, cutHz: number): number {
+  if (!Number.isFinite(cutHz)) return 0;
+  const position = (frequencyHz - (cutHz - CODEC_TRANSITION_HZ / 2)) / CODEC_TRANSITION_HZ;
+  return CODEC_STOP_DB * Math.min(1, Math.max(0, position));
+}
+
+/** Loudspeaker output at `frequencyHz` relative to its nominal level, after any link's codec. */
+export function speakerResponseDb(source: Pick<SoundSource, 'speaker'> & { codecCutHz?: number }, frequencyHz: number): number {
+  return responseDb(frequencyHz, source.speaker.lowCutHz, source.speaker.highCutHz) + codecResponseDb(frequencyHz, source.codecCutHz ?? Infinity);
 }
 
 /** Microphone sensitivity at `frequencyHz` relative to its nominal sensitivity. */
@@ -158,7 +259,7 @@ function crossings(scene: Scene, a: Vec3, b: Vec3, except?: string): Crossing[] 
  */
 export function propagate(
   scene: Scene,
-  source: Pick<Device, 'kind' | 'facingDeg' | 'x' | 'y' | 'above'>,
+  source: SourceGeometry,
   receiver: Vec3,
   frequencyHz: number,
   options: PropagationOptions = {},
@@ -168,15 +269,20 @@ export function propagate(
   const alpha = airAbsorptionDbPerMeter(frequencyHz, scene.air.temperatureC, scene.air.humidityPercent);
   const wavelength = c / frequencyHz;
   const paths: Path[] = [];
-  const make = (kind: PathKind, lengthM: number, lossDb: number, first: Vec3, last: Vec3, extra: Partial<Path> = {}): Path => ({
-    kind,
-    lengthM,
-    delayS: lengthM / c,
-    gainDb: spreadingDb(lengthM) - alpha * lengthM - lossDb + directivityDb(source, from, first),
-    phaseRad: 0,
-    ...arrival(last, receiver),
-    ...extra,
-  });
+  const make = (kind: PathKind, lengthM: number, lossDb: number, first: Vec3, last: Vec3, extra: Partial<Path> = {}): Path => {
+    const departure = arrival(first, from);
+    return {
+      kind,
+      lengthM,
+      delayS: lengthM / c,
+      gainDb: spreadingDb(lengthM) - alpha * lengthM - lossDb + directivityDb(source, from, first, frequencyHz, c),
+      phaseRad: 0,
+      ...arrival(last, receiver),
+      departAzimuthDeg: departure.azimuthDeg,
+      departElevationDeg: departure.elevationDeg,
+      ...extra,
+    };
+  };
 
   const blocked = obstruction(scene.terrain, from, receiver, wavelength);
   const straight = distance(from, receiver);
@@ -204,7 +310,11 @@ export function propagate(
     const length = distance(image, receiver);
     const grazing = Math.asin(Math.min(1, Math.max(0, (receiver.z - image.z) / length)));
     const bounce = groundReflection(frequencyHz, grazing, scene.terrain.flowResistivityKPa);
-    paths.push(make('ground', length, -bounce.gainDb, receiver, image, { phaseRad: bounce.phaseRad }));
+    // It leaves the loudspeaker towards the specular point on the ground plane.
+    const groundZ = (from.z + image.z) / 2;
+    const s = (groundZ - image.z) / Math.max(receiver.z - image.z, 1e-9);
+    const point = { x: image.x + (receiver.x - image.x) * s, y: image.y + (receiver.y - image.y) * s, z: groundZ };
+    paths.push(make('ground', length, -bounce.gainDb, point, image, { phaseRad: bounce.phaseRad }));
   }
 
   if (options.reflections) {

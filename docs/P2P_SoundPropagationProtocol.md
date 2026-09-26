@@ -1,6 +1,6 @@
 # Mathematical and algorithmic model for a distributed P2P sound system
 
-For a guided reading, start with the final sections: they develop the reasoning step by step and refer back to the detailed formulas.
+For a guided reading, start with the final sections: they develop the reasoning step by step and refer back to the detailed formulas. §50–§53 revise the model with what the venue simulator ([`simulator/`](../simulator/AGENTS.md)) has measured.
 
 | Reading path | Contents |
 | --- | --- |
@@ -8,10 +8,14 @@ For a guided reading, start with the final sections: they develop the reasoning 
 | [§47 — Realignment without jumps](#raccordo-senza-salti) | Acceleration/deceleration, drift, trajectories, and buffers. |
 | [§48 — Devices and server](#calcolo-distribuito) | Computational budgets, versioned plans, and handling network delays. |
 | [§49 — Examples and checks](#esempi-e-verifiche) | Numerical calculations and cases to validate in the simulator. |
+| [§50 — What the simulator has shown](#simulator-findings) | Measured limits of calibration and alignment, and which parts of the model they change. |
+| [§51 — Speaker weights](#speaker-weights) | Leaders, followers that follow the flow, islands, and groups; why low weight can leave the equations. |
+| [§52 — Orientation and output routes](#orientation-and-routes) | Loudspeakers pointing anywhere (up included), Bluetooth speakers, and the per-band output check. |
+| [§53 — Shared pilots and rate-matched detection](#shared-pilots) | Inaudible pilots described over the network, FFT limits, and reading recordings faster or slower to match them. |
 
 ## 1. Objective
 
-**Status: proposed model; a first slice is adopted.** This document explores a spatial and multiband extension. The contract remains [PROTOCOL.md](PROTOCOL.md): its §9 adopts the six bands and bounded band controls (§13–§14, §19), measurement weights and the delay graph with its checks (§46.2–§46.7), quintic realignment (§47), and verify-then-execute plans (§48.2), with the helper as the default planner. Everything else here, including the formulas, structures, and pseudocode, introduces no wire messages or capabilities.
+**Status: proposed model; a first slice is adopted.** This document explores a spatial and multiband extension. The contract remains [PROTOCOL.md](PROTOCOL.md): its §9 adopts the six bands and bounded band controls (§13–§14, §19), measurement weights and the delay graph with its checks (§46.2–§46.7), quintic realignment (§47), and verify-then-execute plans (§48.2), with the helper as the default planner. Everything else here, including the formulas, structures, and pseudocode, introduces no wire messages or capabilities. The simulator has prototyped §51–§53 (speaker roles, orientation, output routes and checks, rate-matched detection); their numbers come from its first-order acoustic model, not from real devices.
 
 Consider a distributed set of $N$ speakers $S=\{S_1,\ldots,S_N\}$ connected through a P2P network. Each speaker is described by:
 
@@ -270,6 +274,15 @@ We then evaluate $D_i(\mathbf{u}_i,f)$, equivalently $D_i(\theta_i,\phi_i,f)$. T
 
 The dependence of directivity on angle and frequency is also illustrated in the [COMSOL — Loudspeaker Driver](https://doc.comsol.com/6.4/doc/com.comsol.help.models.aco.loudspeaker_driver/loudspeaker_driver.html) model. A spherical pattern does not assume rotational symmetry.
 
+The axis can point anywhere: a phone lying on a table faces up, one in a hand is tilted, a Bluetooth speaker faces wherever its owner put it. The simulator uses a simple family of patterns to generate such cases, with $\theta$ the angle between the axis $R_i\hat{\mathbf{e}}$ and the direction of interest, $k=2\pi f/c$, $a$ the radiating size, and $n$ the high-frequency order:
+
+$$
+|D_i(\theta,f)|^2=\max\left(D_{\min},\ (1-m)+m\left(\frac{1+\cos\theta}{2}\right)^{2n}\right),
+\qquad m=\frac{(ka)^2}{1+(ka)^2}.
+$$
+
+A box small against the wavelength radiates evenly ($m\to0$); above $ka\approx1$ it beams ($m\to1$). With a phone-sized $a\approx3.5$ cm and $n=1$, a phone lying face up is still omnidirectional in the bass but loses about 6 dB of treble towards every listener around it ($\theta=90^\circ$), and up to its floor (−15 dB) behind it. These are test-case generators, not measured patterns; §52 describes what devices measure of them.
+
 ### 5.2 From radiation to propagation through the environment
 
 $D_i$ describes the source; $H_i(\mathbf{x},f)$ describes what reaches the point. One possible path-based approximation is:
@@ -287,6 +300,8 @@ $F_i$ is the reference electroacoustic response, excluding the common hardware l
 Terrain, buildings, and obstacles alter the paths and their coefficients in a frequency-dependent way. A reflection can reach the audience even when the speaker points upward; an obstacle can create very different coverage at low and high frequencies. A single distance or coverage cone cannot represent these cases.
 
 The path sum is an approximation, not a complete wave solver: near the speaker or in complex fields, measured transfer functions are preferred. Local samples of $H_i$, confidence, and measurement time are stored on an adaptive grid (§35). Measurements between peers constrain only the observed points; interpolation and modeling do not automatically reveal the entire 3D map. Movement, rotation, or environmental changes require a new estimate.
+
+**Measured points instead of a fitted map.** Describing $H_i$ as a function of space, by interpolating between measurements or fitting a parametric pattern, is tempting but fragile: paths change behind every obstacle, the pattern depends on an orientation nobody entered, and an interpolated value cannot be verified. The model therefore treats the map as samples at the points that matter, the microphones of the devices themselves (which is where listeners are), and verifies by brute force at every one of them. Each device checks what it hears, $O(K)$ work for its $K$ audible neighbors; the planner accepts only constraints it can verify there (the coherence check of §46.7 and PROTOCOL §9.4); nothing is aligned on the strength of an interpolation. Between microphones the field stays unknown. §51 shows how to keep it safe without a map (a speaker that follows the flow is never early anywhere), and §46.6 why widening a coherent region is a matter of geometry and level, not of a better fit. Interpolation remains useful for display, and for proposing where the next measurement would help.
 
 An energy map is derived for each band:
 
@@ -688,6 +703,8 @@ $$
 
 and is generally more robust in the presence of noise.
 
+Every receiver must know each pilot exactly: the pilots' parameters are shared over the network and each device synthesizes them at its own sample rate (§53.1). A pilot from a moving or drifting source arrives stretched in time, and the recording must be read at the matching rate before this estimate (§53.3).
+
 ---
 
 ## 13. Measurement channels and control channels are different
@@ -871,6 +888,8 @@ High frequencies also undergo much stronger absorption and directionality.
 
 This is not only a problem, however: it is precisely one of the phenomena the system aims to measure.
 
+Simulator figures: air absorbs about 0.38 dB/m at 19 kHz (18 °C, 60 % humidity), so a phone's 72 dB near-ultrasonic announce carries about 50–60 m. A phone lying face up sounds about 6 dB weaker towards its neighbors in this band (§5.1, §52.1). A Bluetooth codec can remove the band entirely: SBC often cuts near 16 kHz (§52.2).
+
 ---
 
 ## 16. Assigning pilots using discrete algebra
@@ -922,6 +941,8 @@ $$
 $$
 
 allowing spatial reuse similar to wireless networks.
+
+The simulator's colors are (time slot, code), with 16 frequency-hopping codes in 17.6–20 kHz ([PROTOCOL.md §7](PROTOCOL.md#7-automatic-calibration--planned)). Two further rules came out of it: devices more than 12 dB apart in level never share a slot (the louder one's cross-talk would bury the other's code), and devices sharing a slot start 250 ms apart, because a device cannot hear its neighbors while it sounds. The colors themselves travel over the network with the rest of the pilot's description (§53.1).
 
 Pseudocode:
 
@@ -985,6 +1006,8 @@ $$
 $$
 
 or if the peer is among the $K$ most important contributors.
+
+The threshold that matters is relative, not absolute: a peer more than 12 dB under the loudest contributor at a point (relevance below 0.25) is masked there and constrains nothing (PROTOCOL §9.4, step 1). §51 turns this into roles: a speaker that is masked everywhere except next to itself needs no edges in the planner's graph at all.
 
 Complexity therefore changes from:
 
@@ -1213,7 +1236,7 @@ J_i^{\mathrm{time}}=
 w_{ikb}\,r_{i,k,b}^2.
 $$
 
-The nonnegative weights reflect acoustic relevance, confidence, and listening priority. Muted bands, unreliable measurements, and uncovered zones have zero weight. With zones, weights, and $\epsilon$ corrections fixed, the optimal unconstrained **common** delay is:
+The nonnegative weights reflect acoustic relevance (§51.1 derives it per band from the power each speaker contributes at the point), confidence, and listening priority. Muted bands, unreliable measurements, and uncovered zones have zero weight. With zones, weights, and $\epsilon$ corrections fixed, the optimal unconstrained **common** delay is:
 
 $$
 \boxed{V_{d,i}^*=
@@ -1422,7 +1445,7 @@ R_i
 \frac{1}{1+\rho_i}.
 $$
 
-This discipline prevents two DACs, both nominally running at 48 kHz, from progressively drifting apart. The formula concerns drift; changing the acoustic delay requires the trajectory in §47, which combines the two factors without cursor jumps.
+This discipline prevents two DACs, both nominally running at 48 kHz, from progressively drifting apart. The formula concerns drift; changing the acoustic delay requires the trajectory in §47, which combines the two factors without cursor jumps. The same ratio matters on the receiving side: a pilot from a drifting or moving source must be read at the matching rate before correlation (§53.3).
 
 ---
 
@@ -1434,8 +1457,10 @@ struct SpeakerState {
     id
 
     position[3]
-    orientationQuaternion[4]
+    orientationQuaternion[4]         // any direction, up included; estimated, §52.3
     directivityModel                 // D_i(direction, frequency)
+    outputRoute                      // own loudspeaker or Bluetooth: codec cut, link latency, §52.2
+    bandResponseDb[6]                // what the output check heard, §52.3
     capabilities                    // supported bands, limits, DSP support
     localTransferMap                // H_i(position, frequency), confidence
     coverageZonesByBand[6]
@@ -1452,6 +1477,10 @@ struct SpeakerState {
 
     clockOffsetNs
     audioClockDrift
+    motion                          // accelerometer flag, shared GNSS velocity, §53.1
+
+    role                            // leader | follower | island | group, §51
+    followState                     // flow arrival and level, gain cap, when following
 
     neighbours[MAX_K]
 
@@ -2054,11 +2083,15 @@ initialize():
 
     estimateSpeakerCapabilities()
 
+    runOutputCheckInEveryBand()        // own microphone and neighbours, §52.3
+
     discoverAcousticNeighbours()
 
     assignPilotResources()
 
     buildInitialAcousticGraph()
+
+    classifyLeadersFollowersIslandsAndGroups()   // §51
 
     constructAdaptiveSpatialGrid()
 
@@ -2095,6 +2128,9 @@ while running:
         recomputeResetSurfaces()
 
         updateEmissionOffsets()
+
+    if role == follower:
+        followLeadersFlowInTimeAndLevel()        // §51.3; no plan, no clock authority
 
     calculateLocalResiduals()
 
@@ -2754,5 +2790,252 @@ To reduce the delay by 12 ms using the quintic ramp, $r_{\max}=0.001$ and $H=22.
 | Realignment of overlapping speakers | Content offset at delayed reception times, with beating and phase evaluated throughout the transition. |
 | Nearly empty/full buffer, lost message, absent server | No sudden seek; valid plan retained or contribution attenuated and reintroduced. |
 | Slow device or interrupted solver | Audio deadline met; last feasible plan, bounded memory, and zero waits in the callback. |
+| Loudspeaker facing up, tilted, or away | Per-band relevance and the axis from the output check; ranging coverage lost to the pattern (§52.1, §52.3). |
+| Bluetooth route whose codec removes the pilot band | Pilots lost; the output check times the route; one-way ranging from the route (§52.2). |
+| Moving device | Rate-matched detection; no silent wrong ranges; radial speed as a by-product (§53.3). |
+| Speaker far from every leader | Island rule: it does not follow a flow it can barely hear (§51.4). |
+| Dense crowd of phones | Group detection; the smear-versus-level trade-off (§51.5). |
 
-This table is a future verification plan. The arithmetic examples can be checked separately; they do not demonstrate perceptual stability, distributed convergence, or operation on real hardware.
+This table is a future verification plan; §50 records which cases the simulator has already run. The arithmetic examples can be checked separately; they do not demonstrate perceptual stability, distributed convergence, or operation on real hardware.
+
+---
+
+<a id="simulator-findings"></a>
+
+## 50. What the simulator has shown
+
+The venue simulator ([`simulator/`](../simulator/AGENTS.md)) runs the model on a 400 × 300 m hill with a PA, ten phones, a listening-point microphone, terrain, buildings, walls, ground, air, noise and music. Every recording is rendered with its exact paths and detected with the real `dsp` kernels, and every estimate is scored against the truth. Its acoustics are first order (no reverberation tail, wind, or crowd absorption), so its numbers guide design; they do not certify it. The findings, and the parts of this model they change:
+
+| Finding | Numbers (simulator) | Consequence here |
+| --- | --- | --- |
+| Near-ultrasonic pilots are short-range. | 0.38 dB/m at 19 kHz; a phone's 72 dB announce carries 50–60 m. | §15; reach beyond that needs audible bands or relays. |
+| Outdoors, a matched filter beats GCC-PHAT. | PHAT discards the ≈20 dB time-bandwidth gain of 50 ms × 2 kHz. | §12: detect with a matched filter and a noise-floor threshold. |
+| A microphone away from its loudspeaker breaks two-way ranging. | The DJ app's microphone next to the PA; a phone playing through a Bluetooth speaker metres away. | One-way ranging from that loudspeaker (§52.2). |
+| Coded pilots name speakers without confusion. | 16 hopping codes in 3 slots instead of 12; 0 speakers misnamed on the hill; 12 dB near-far rule; 250 ms stagger. | §16; the colors travel with the pilot descriptions (§53.1). |
+| A device cannot hear neighbors while it sounds. | Linear cancellation of its own pilot reaches 26 dB; about 50 dB would be needed. | §16: neighbors sound at different times. |
+| Clock sync, not acoustics, limits planned alignment. | §9 aligns phones with the PA to 0.14–0.41 ms at ±0.4 ms sync; at ±1.4 ms it can verify nothing and phones stay silent. | §51.3: followers align acoustically, without clock sync. |
+| Aligning for one point echoes elsewhere. | Delays chosen for the dance floor make copies > 50 ms apart over half the hill. | §8, §46.6: only speakers audible together are aligned together. |
+| Next to the phones, the phones do the waiting. | Each phone is nearer its own listeners than the PA; the PA plays at 0 ms. | §51: the PA leads, phones follow. |
+| Orientation costs calibration coverage. | Phones all facing the dance floor: 18 % of detections, 4 two-way pairs; all lying face up: 14 %, none. | §5.1, §52.1. |
+| A Bluetooth codec can remove the pilot band. | SBC (≈16 kHz cut): nobody hears the announce, not even the phone itself. | §52.2–§52.3: the per-band output check times it. |
+| Movement hides pilots, or worse, misplaces them. | 300 ppm (0.1 m/s) loses the matched-filter peak; at 1.2 m/s: 6 speakers misnamed, ranges up to 3.8 m wrong. | §53.3: read recordings at the matching rate. |
+| On the hill only the PA leads. | Every phone holds under 1 % of the power at any point but its own. | §51: the planner's graph shrinks from 132 rows to 40. |
+| Following the flow, in time and level, is safe. | 0.04–0.16 ms at every microphone at ±1.4 ms sync; echoes within 10 dB on 26 % of the hill against 21 % for the PA alone (44 % at full level). | §51.3. |
+| A dense crowd is a group. | 12 phones within 10 m: the planner finds them incoherent; following smears 3.1 ms next to each phone for +5 dB of level. | §51.5: an open design choice. |
+
+---
+
+<a id="speaker-weights"></a>
+
+## 51. Speaker weights: leaders, followers, islands and groups
+
+§24 and §46.2 weight each measurement by relevance, precision, and age, and solve one delay per speaker. That treats a phone murmuring next to its owner like the PA that covers the whole field: both are unknowns of the same graph, both need a measurement verifiable against the others, and both need clock sync good enough for that measurement. The simulator shows that most speakers do not need this. This section proposes roles derived from how much each speaker matters where it is heard.
+
+### 51.1 Shares of a point
+
+Let $a_{ikb}$ be speaker $i$'s program amplitude at point $k$ in band $b$, relative to the loudest contributor there (the relevance of PROTOCOL §9.3, measured per band by the output check of §52.3). Its **share** of the power there is:
+
+$$
+s_{ikb}=\frac{a_{ikb}^2}{\sum_j a_{jkb}^2},\qquad \sum_i s_{ikb}=1.
+$$
+
+A point is a device's microphone: the place where listeners are, and the only place anything is verified (§5.2). Every speaker dominates its own microphone, so a speaker's **weight** is its largest share anywhere else:
+
+$$
+W_i=\max_{k\ne i,\ b}\ s_{ikb}.
+$$
+
+### 51.2 Why a low weight can leave the equations
+
+A contributor with relative amplitude $g$ that arrives $\Delta t$ off the others makes the combined response ripple between $1-g$ and $1+g$ along frequency (a comb filter with teeth $1/\Delta t$ apart):
+
+$$
+\text{ripple}_{\mathrm{pp}}=20\log_{10}\frac{1+g}{1-g}\ \mathrm{dB}.
+$$
+
+At $g=0.25$ (−12 dB, the §9 masking threshold) it is 4.4 dB; at $g=0.1$ (−20 dB), 1.7 dB; at $g=0.03$ (−30 dB), 0.5 dB. A speaker whose weight is small everywhere except next to itself changes little wherever others dominate, whatever its delay. Its delay matters only where it dominates, and there it can simply play in step with what arrives. Hence the roles:
+
+| Role | Rule | What it does |
+| --- | --- | --- |
+| **Leader** | $W_i\ge\theta_L$ (0.5 in the simulator), or the host's PA, or a fixed member | An unknown of the planner's graph (§46.4). |
+| **Follower** | $W_i<\theta_L$ | Follows the leaders' flow at its microphone, in time and level (§51.3). No plan, no clock sync. |
+| **Island** | A follower whose flow is too weak to follow (§51.4) | Leads its own zone: planned with its neighbors. |
+| **Group** | Followers that together outweigh the leaders at some point (§51.5) | Planned together, or trimmed in level. |
+
+On the hill every phone holds under 1 % of the power at any point but its own, so only the PA leads. The planner's input shrinks from 132 observation rows to 40, and its unknowns from 11 to 1. Classification costs one pass over the reports; a follower's own work is a correlation it already runs for continuous refinement (PROTOCOL §7).
+
+### 51.3 Following the flow
+
+The leaders' **flow** at a point is the first arrival of their program there, the realized counterpart of the desired field $\Psi$ of §4: $\Phi(\mathbf{x})=\min_j\,[E_j+\tau_j(\mathbf{x})]$ over leaders $j$ audible there, with $E_j$ their emission of an event and $\tau_j$ the shortest acoustic travel time. A follower $i$ hears the flow at its microphone, $A_i=\Phi(\mathbf{m}_i)$, by correlating what it hears with the program it knows (every device has it in advance, §3). It hears its own emission there after its loudspeaker-to-microphone path $d_i$. It makes the two coincide, aiming its own emission at the flow's arrival:
+
+$$
+\boxed{E_i=A_i+\frac{\hat d_i-d_i}{c}+b_{\mathrm{late}}},
+$$
+
+with $\hat d_i$ the nominal self path it assumes (10 cm for a phone) and $b_{\mathrm{late}}$ a deliberate lateness a few measurement deviations wide (100 µs in the simulator, for 50 µs). Both instants are read in the device's own capture, so neither clock sync nor a plan is involved, and neither is its output latency, which appears on both sides. It tracks changes with the ramps of §47. At $r_{\max}=0.001$ it can follow a flow whose arrival drifts up to 1 ms per second, which covers its own movement up to 0.34 m/s radially; faster, it attenuates.
+
+**A follower is never early.** Travel times obey the triangle inequality along any path, $\tau_j(\mathbf{x})\le\tau_j(\mathbf{y})+\gamma(\mathbf{y},\mathbf{x})/c$, with $\gamma$ the length of the shortest path from $\mathbf{y}$ to $\mathbf{x}$, so $\Phi(\mathbf{x})\le\Phi(\mathbf{y})+\gamma(\mathbf{y},\mathbf{x})/c$. A follower at $\mathbf{s}_i$ emitting at $\Phi(\mathbf{s}_i)$ reaches $\mathbf{x}$ at $\Phi(\mathbf{s}_i)+\gamma(\mathbf{s}_i,\mathbf{x})/c\ge\Phi(\mathbf{x})$. Its lateness there is
+
+$$
+e_i(\mathbf{x})=\Phi(\mathbf{s}_i)+\frac{\gamma(\mathbf{s}_i,\mathbf{x})}{c}-\Phi(\mathbf{x})\in\left[0,\ \frac{2\gamma(\mathbf{s}_i,\mathbf{x})}{c}\right].
+$$
+
+For one leader in the open, $e_i=0$ straight downstream (on the ray from the leader through the follower, beyond the follower), grows sideways and upstream, and is constant on the hyperboloids with foci at the leader and the follower (§6). The follower's sound travels on *with* the wavefront; upstream it is a late copy, never a pre-echo.
+
+**It follows in level too.** Upstream at distance $r$ its copy arrives $2r/c$ late, at $L_i-20\log_{10}r$ against the flow's level $F_i$ (roughly constant over a few metres). The precedence effect fuses copies up to about 30 ms late, which is $r_e=5.1$ m. A copy at least 10 dB under the flow from there on requires
+
+$$
+\boxed{L_i\le F_i+4\ \mathrm{dB}},
+$$
+
+with $L_i$ its level at 1 m. The follower measures $F_i$ with the same correlation, and knows $L_i$ from its output check (§52.3). The cap only ever attenuates; the hearing-safety floor of −24 dB still applies.
+
+Simulator results on the hill:
+
+- **At ±1.4 ms clock sync,** where §9 can verify no one-way time and leaves the phones silent, the followers play and arrive within 0.04–0.16 ms of the PA at every microphone that hears both. With ±0.4 ms sync, §9's plans reach 0.14–0.41 ms there.
+- **Caps:** the followers' gains come out at 0, 0, −6.9, −7.3 and −13.7 dB.
+- **Echoes:** copies within 10 dB of the loudest sound and more than 50 ms late cover 26 % of the hill, against 21 % for the PA alone and 25.5 % for §3's single-point alignment. Every phone at full level, following in time only, gives 44 % (85 % within 20 dB).
+
+**Remote loudspeakers.** A phone playing through a Bluetooth speaker hears the flow where the phone is, but its sound starts metres away, at an unknown distance up to $D$. Aimed as above, it could be up to $2d/c$ early downstream. Unless it knows the distance, it aims $2D/c$ late (17.5 ms for $D=3$ m, inside the fusion window) or is planned as a leader. The Bluetooth phones on the hill are islands anyway.
+
+### 51.4 Islands
+
+A follower that cannot keep under $F_i+4$ dB even at −24 dB hears a flow too weak to matter: it is its zone's only real source. Following that faint flow would put its late copies over its neighbors' zones instead. It is an **island**: it leads its zone and is planned with the speakers heard together with it, or stays silent when there are none (§9's `unmeasured`). On the hill, 5 of 10 phones are islands: the bar's Bluetooth speaker (96 dB against a PA flow reduced by the container row and the horns' pattern), the phone behind the hill, and the three far ones. Letting islands follow the flow at full level brings the echo coverage back to 43 %.
+
+### 51.5 Groups
+
+Many quiet speakers add up. At point $k$, followers audible there (other than $k$'s own) are promoted together when their shares outweigh the leaders' in what $k$ hears from others:
+
+$$
+\sum_{f\ne k\ \text{audible}} s_{fkb}\ \ge\ \theta_G\,(1-s_{kkb}),\qquad \theta_G=0.5.
+$$
+
+In the simulator's dense crowd (12 phones lying face up within 10 m, 90 m in front of the PA), 9 of 12 are promoted. Neither remedy is satisfying yet:
+
+- **Planning every phone:** the planner finds them incoherent, since each microphone hears neighbors on all sides, and excludes most.
+- **Following:** the phones smear 3.1 ms at a listener 1 m from each, for +5 dB of level over the PA alone.
+- **Masking the neighbors:** each follower 12 dB under the flow removes the smear and adds nothing.
+
+A group needs a group decision, which is the level and EQ optimizer's job (§19–§22), not only the timing solver's. Three candidates:
+
+- one node per group in the graph, with a common offset over "follow" (aggregating rows as algebraic multigrid coarsens a Laplacian);
+- a margin tuned per group between smear and level;
+- thinning, where one member per masking radius plays.
+
+### 51.6 Stability and the contract
+
+Roles must not flap. A share must cross its threshold by at least 3 dB and stay there for a dwell time (tens of seconds) before a role changes. A change is a plan change, executed as a ramp (§47).
+
+PROTOCOL §9 already has the first two steps: masked observations (relevance below 0.25) carry no weight, and a speaker heard together with nobody is `unmeasured`. Roles would become planner output: a "follow" entry with a level cap instead of a delay. That is a future contract change, not part of protocol v0.
+
+---
+
+<a id="orientation-and-routes"></a>
+
+## 52. Orientation, output routes, and the output check
+
+### 52.1 Loudspeakers point anywhere
+
+A device's axis is part of its state (§1, §29), not an assumption. With the pattern of §5.1:
+
+- **In the simulator:** phones held towards the dance floor, lying face up on a table, tilted down a slope, or aimed at a rock face; the PA's horns; two Bluetooth speakers.
+- **Coverage lost to orientation:** all phones lying face up leave the hill calibration with 14 % of pilot detections and no two-way pair; all facing the dance floor, 18 % and 4 pairs; omnidirectional phones, 21 %.
+- **Relevance is per band:** a face-up phone keeps its bass sideways but not its treble. Relevance is therefore measured per band (§52.3), never inferred from one frequency.
+
+### 52.2 Output routes
+
+A phone may play through its own loudspeaker or through a Bluetooth speaker (or another external output). The route changes nearly everything:
+
+| Property | Own loudspeaker | Bluetooth speaker |
+| --- | --- | --- |
+| Where the sound starts | At the phone, 5–15 cm from its microphone | Metres away, at an unknown distance and orientation |
+| Latency | Tens of ms, stable | 150–250 ms more (codec, buffers, radio), varying by device and codec |
+| Response | Factory data, known to the device | Unknown: often more bass, and a codec low-pass (SBC often ≈16 kHz) |
+| Pilots | Through the loudspeaker | The OS usually routes all of the app's audio there (on iOS, one route for the whole app), pilots included |
+
+Consequences, all seen in the simulator:
+
+- **Pilots can vanish.** Through SBC, the 17.6–20 kHz announce reaches nobody, the phone itself included. Through AAC it passes.
+- **Two-way ranging breaks.** It assumes the microphone sits at the loudspeaker. For a remote route, a device ranges one-way from the route instead, as the PA does.
+- **The latency bias cancels in one-way ranging.** The device's own latency estimate, from hearing itself, carries the unknown route distance: $\hat L_i=L_i+(d_i-\hat d_i)/c$ (5.4 ms and 7.6 ms high for speakers 1.9 m and 2.5 m away). A one-way time measured with that estimate is $\hat\tau=\tau-(d_i-\hat d_i)/c$. Playback scheduled with the same estimate emits $(d_i-\hat d_i)/c$ early. The two cancel at every listener, so a remote route aligns correctly as long as it uses the same estimate for both.
+- **A declared capability is a measurement.** The phone must not claim bands its route cannot play: the output check measures them.
+
+### 52.3 The output check
+
+When a device joins, before it plays, it sounds one soft chirp per band through the route it will play through, 0.1 s each and 15 dB under its program level. Its own microphone and its neighbors' record them. In the simulator:
+
+- **Its own microphone** gives the route latency (within 0.1 ms for a phone's own loudspeaker; high by the route distance over $c$ for a Bluetooth speaker, as above). It also gives the route's response per band, relative to its loudest band. Phones show no band 0 (40–120 Hz); the SBC speaker plays all six bands, band 5 (5–16 kHz) included.
+- **A phone behind its own speaker** hears its treble 6–20 dB down, so a band also counts as reproduced when a neighbor hears it within 9 dB of that neighbor's best band.
+- **Its neighbors** give its level per band towards each of them. That is a per-band relevance, and the planner's weights (§51.1) use it. At a floor phone the PA carries the bass alone (band 1: PA 1.0, phone 0.43) while the phone is loudest in the mid band. The hill's plans come out the same as from the announce-based estimate.
+- **A route the pilots cannot use** (the SBC speaker) is timed from the neighbors' audible arrivals, one-way, and joins the reports.
+- **The axis** is fitted to how bands 4 and 5 fall against band 3 at three or more neighbors, with the device's own pattern model; its own response is known for its own loudspeaker. Around a ring of six listeners 15 m away: a face-up phone exactly; phones facing sideways within 15–30°; a phone pointing 30° down 57° off. Neighbors in a plane cannot tell up from down, and elevated neighbors or the ground reflection would be needed. On the hill too few neighbors hear a phone's treble for a fit, and obstacles bias the PA's.
+
+Low bands get little time-bandwidth gain in 0.1 s (8 in band 0), so only the device itself hears them reliably. Measuring bass at the neighbors needs chirps of about 1 s, or analysis decimated to the band. The check is a short, soft jingle at join. Continuous refinement from the program itself (PROTOCOL §7) can take over afterwards.
+
+### 52.4 Privacy
+
+The check, like every calibration, sends only derived values: latencies, per-band levels and their relative response, one-way times, and an axis estimate. Recordings stay on the device that made them.
+
+---
+
+<a id="shared-pilots"></a>
+
+## 53. Shared pilots and rate-matched detection
+
+### 53.1 Pilots described over the network
+
+A receiver can only correlate what it knows exactly. Pilots are therefore described, not recorded: the planner or host publishes a small **descriptor** per device, through the helper (LAN or internet) or, without a network, in Bluetooth Low Energy advertisements. Each device synthesizes its own pilot and every reference from the descriptors at its own sample rate. A table of samples made at 48 kHz and played at 44.1 kHz would move a 19 kHz pilot to 17.5 kHz.
+
+| Descriptor field | Example |
+| --- | --- |
+| Descriptor and code-family version | Frequency hopping, 17.6–20 kHz, 17 sub-bands, 7.08 ms chips |
+| Code and chip-phase seed | Code 1–16; the phase hash of PROTOCOL §7 |
+| Slot, start on the reference clock, stagger | Slot 2, +250 ms |
+| Level and route | 72 dB; own loudspeaker, or Bluetooth with its codec cut |
+| Motion | Accelerometer flag; GNSS velocity when moving (±0.1 m/s) |
+
+Codes and slots are colors of §16. The payload fits a 31-byte legacy advertisement once the band plan and seed are fixed per session: 4 bits of code, 3 of slot, and 2 × 8 bits of velocity. Descriptors carry no audio and no coordinates; a velocity is a derived value.
+
+### 53.2 What an FFT can and cannot absorb
+
+Correlating by FFT is exact for any frequency on the reference's time scale. Its limit is time scale. A copy compressed by a factor $s$ has its frequencies moved by $f(s-1)$ and its $T$-second length changed by $T(s-1)$. Against a fixed reference, the peak falls apart once the phase error across the signal approaches π, roughly $|s-1|\gtrsim1/(fT)$. For the 120 ms announce at 18.8 kHz:
+
+| Rate error | Loss at the true lag | What the detector reports |
+| --- | --- | --- |
+| 50 ppm (0.02 m/s, or cheap clocks) | 0.16 dB | The right lag |
+| 100 ppm | 0.65 dB | The right lag |
+| 200 ppm | 2.7 dB | The right lag, 81 µs early |
+| 300 ppm (0.1 m/s) | 5 dB | A sidelobe 2.5 ms away |
+| 3500 ppm (1.2 m/s) | Lost | A sidelobe up to 49 ms away |
+
+Movement shifts 19 kHz by 55 Hz per m/s, about nine 5.86 Hz bins of an 8192-point FFT at 48 kHz, and stretches the announce by 350 µs per m/s. The resulting detections are not missing but wrong. In the simulator a phone dancing at 1.2 m/s was named 6 times for another speaker; ranges came out 0.9 and 3.8 m wrong, and one 131 m wrong (caught only by the location gate). Clock drift is the same effect, much smaller for one announce (20 ppm) but not for long integrations: correlating 10 s of program at 20 ppm slips 200 µs.
+
+A cheaper detector that reads FFT bins directly (energy per sub-band and chip, without correlating) meets the other FFT limit: a tone between two bins spreads over both and loses up to 3.9 dB (1.4 dB with a Hann window), and a shift of a few bins moves it into a neighboring code's sub-band. There the same cure applies: a tone arriving at $f$ lands exactly on bin $k$ of an $N$-point FFT once the recording is read at rate $r=k f_s/(N f)$.
+
+### 53.3 Reading the recording at the right rate
+
+The fix is to **accelerate or decelerate the recording** before correlating, so the copy's frequencies and duration land back on the reference's. A path growing at $L'$ m/s, with the emitter's DAC drifting by $\rho_e$, delivers the pilot compressed by
+
+$$
+s=\frac{1+\rho_e}{1+L'/c}.
+$$
+
+Reading the recording at positions $n\,r$ with $r=1/s$ (band-limited, fractional) restores it; a copy found at lag $\ell'$ of the warped recording started at $\ell'r$ of the original. Since $r-1\simeq L'/c-\rho_e$, **the matching rate is a radial speed**: $L'\simeq c\,(r-1+\rho_e)$.
+
+- **The resampler:** `dsp`'s kernel is a 64-tap Kaiser-windowed sinc tabulated at 128 phases, 64 multiply-adds per output sample. Its error on a 19 kHz tone is 82 dB down, and it restores a Doppler-compressed chirp across chunk edges.
+- **The grid:** rates no more than 200 ppm apart, refined at a quarter and a half step. Up-chirp chips on a linear hop pattern trade delay against Doppler along a ridge: code 1 still correlates at 0.97 of its peak 400 ppm off, code 5 at 0.85 some 2200 ppm off. On a 400 ppm grid such a ghost outscored a true copy lying between two rates.
+- **The window:** searching ±1.5 m/s takes 45 rates. The shared GNSS velocities (§53.1) and coarse positions predict each path's $L'=(\mathbf{v}_r-\mathbf{v}_e)\cdot\hat{\mathbf{u}}_{er}$. Searching ±3σ around it takes 11 rates, and the ghosts far off the prediction are excluded by construction. Devices that are still, by their accelerometers, need no search.
+
+Results for a phone dancing at 1.2 m/s in the simulator's quiet field:
+
+- No speaker misnamed.
+- Every pair ranged; the two-way ranges within 9 cm.
+- The radial speed of most paths within 0.03 m/s.
+- On the ridge, a speed can land at the window's edge (0.3 m/s off) while its range stays right.
+- The cost: 2.7 s of simulation instead of 0.43 s for the round, for the slots with a moving device.
+
+### 53.4 Design choices still open
+
+- **Doppler-robust codes.** A cubic hop pattern ($k i^3 \bmod 17$, still one pass over every sub-band per code) cuts the worst ghost from 0.97 to 0.60 at the same sidelobes (0.21). Its cross-talk rises from 0.15 to 0.18 and codes may coincide three times instead of once. A quadratic pattern cuts the ghost to 0.45 but doubles the sidelobes.
+- **A frequency pilot.** A short tone per code, at its own sub-band's centre, lets the receiver measure the frequency offset directly: FFT, peak interpolation, one resampling to the exact frequency, then one correlation. It avoids searching at the cost of 14 ms per announce.
+- **What speed is for.** A device's radial speeds tell the planner who is moving. A moving device's times describe no fixed point, so it should follow (§51.3), not be ranged.

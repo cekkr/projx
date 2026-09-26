@@ -3,7 +3,7 @@
 // an echo, the overall level, where the loudest sound comes from, and how the tone is distorted
 // (treble against bass, after loudspeakers, air, ground, walls and diffraction have filtered it).
 
-import { isPrimary, propagate, speakerResponseDb } from './propagation.ts';
+import { isPrimary, propagate, sourceOf, speakerResponseDb } from './propagation.ts';
 import type { Path } from './propagation.ts';
 import { LISTENER_HEIGHT_M, sumDb, type Scene } from './scene.ts';
 import { onGround, type Vec3 } from './terrain.ts';
@@ -45,7 +45,10 @@ const ECHO_THRESHOLD_S = 0.05;
 const SPREAD_WINDOW_DB = 10;
 const SIGNIFICANT_DB = 20;
 
-/** Every copy of the program each playing speaker delivers to `point`, at `frequencyHz`. */
+/**
+ * Every copy of the program each playing speaker delivers to `point`, at `frequencyHz`, from the
+ * loudspeaker it actually plays through (an external Bluetooth speaker when it has one).
+ */
 export function arrivalsAt(
   scene: Scene,
   playback: ReadonlyMap<string, Playback>,
@@ -57,13 +60,14 @@ export function arrivalsAt(
   for (const device of scene.devices) {
     const play = playback.get(device.id);
     if (!play) continue;
-    const response = speakerResponseDb(device, frequencyHz);
-    for (const path of propagate(scene, device, point, frequencyHz, options)) {
+    const source = sourceOf(device);
+    const response = speakerResponseDb(source, frequencyHz);
+    for (const path of propagate(scene, source, point, frequencyHz, options)) {
       arrivals.push({
         deviceId: device.id,
         kind: path.kind,
         timeS: play.delayS + play.timingErrorS + path.delayS,
-        levelDb: device.programLevelDb + play.gainDb + response + path.gainDb,
+        levelDb: source.programLevelDb + play.gainDb + response + path.gainDb,
         azimuthDeg: path.azimuthDeg,
       });
     }

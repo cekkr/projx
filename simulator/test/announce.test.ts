@@ -9,9 +9,10 @@ import { Dsp } from 'appx-dsp';
 import {
   ANNOUNCE, ANNOUNCE_CODES, announceWaveform, assignAnnounceColors, hopPattern, NEAR_FAR_DB, STAGGER_S,
 } from '../src/calibration/announce.ts';
-import { AnnounceDetector, SELF_ECHO_S, SELF_LEAK_RATIO, subtractCopy } from '../src/calibration/detect.ts';
+import { AnnounceDetector, dopplerRates, SELF_ECHO_S, SELF_LEAK_RATIO, subtractCopy } from '../src/calibration/detect.ts';
 import { waveformSamples } from '../src/calibration/probe.ts';
 import { renderMix, signalPaths } from '../src/calibration/render.ts';
+import { OMNIDIRECTIONAL } from '../src/world/propagation.ts';
 import { mulberry32 } from '../src/world/random.ts';
 import { hillScene, type Device, type Scene } from '../src/world/scene.ts';
 
@@ -30,8 +31,11 @@ function field(places: Record<string, [number, number]>): { scene: Scene; at: (i
   scene.structures = [];
   scene.noise = [];
   scene.musicDuringCalibration = false;
-  const template = scene.devices.find((device) => device.id === 'p1')!;
-  scene.devices = Object.entries(places).map(([id, [x, y]], index) => ({ ...template, id, name: id, x, y, clockDriftPpm: index * 3 }));
+  // Phones on their own, omnidirectional loudspeakers: these tests are about codes, not patterns.
+  const { external: _external, ...template } = scene.devices.find((device) => device.id === 'p1')!;
+  scene.devices = Object.entries(places).map(([id, [x, y]], index) => ({
+    ...template, id, name: id, x, y, directivity: OMNIDIRECTIONAL, clockDriftPpm: index * 3,
+  }));
   return { scene, at: (id) => scene.devices.find((device) => device.id === id)! };
 }
 
@@ -166,6 +170,43 @@ describe('telling speakers apart', () => {
     const after = listen(0.5).peer;
     assert.ok(after, 'neighbour not heard');
     assert.ok(Math.abs(after.lagSamples - trueLag(scene, at('peer'), self, 0.5)) < 1, `${after.lagSamples}`);
+  });
+});
+
+describe('moving speakers (Doppler)', () => {
+  test('a dancer\'s announce is lost at 1.2 m/s unless the recording is read back at the right rate', () => {
+    const { scene, at } = field({ listener: [0, 0], dancer: [12, 0] });
+    at('dancer').velocity = { x: -1.2, y: 0 };
+    const detector = new AnnounceDetector(dsp, FS);
+    const recording = renderMix(scene, {
+      receiver: at('listener'), windowStartS: 0, length: FS, random: mulberry32(3),
+      emissions: [{ emitter: at('dancer'), waveform: announceWaveform(5), emissionS: 0.2 }],
+    });
+    const lag = trueLag(scene, at('dancer'), at('listener'), 0.2);
+    // At rest-rate the copy is 3500 ppm off its reference: its frequencies sit 66 Hz high and its
+    // chips drift 0.4 ms out of step, so it no longer correlates at its arrival.
+    const still = detector.detect(recording, [5]).detections.get(5);
+    assert.ok(!still || Math.abs(still.lagSamples - lag) > 24, `found at rest rate: ${still?.lagSamples} vs ${lag}`);
+    const moving = detector.detectMoving(recording, [5], [], () => dopplerRates(2));
+    const found = moving.detections.get(5)!;
+    assert.ok(Math.abs(found.lagSamples - lag) < 2, `${found.lagSamples} vs ${lag}`);
+    // The matching rate is the path's growth over c: the dancer approaches at 1.2 m/s.
+    const speed = 343 * (moving.rates.get(5)! - 1);
+    assert.ok(Math.abs(speed + 1.2) < 0.05, `radial speed ${speed} m/s`);
+    // Standing still, the search keeps rate 1.
+    at('dancer').velocity = { x: 0, y: 0 };
+    const rest = renderMix(scene, {
+      receiver: at('listener'), windowStartS: 0, length: FS, random: mulberry32(3),
+      emissions: [{ emitter: at('dancer'), waveform: announceWaveform(5), emissionS: 0.2 }],
+    });
+    assert.ok(Math.abs(detector.detectMoving(rest, [5], [], () => dopplerRates(2)).rates.get(5)! - 1) < 1e-4);
+  });
+
+  test('the rate grid spans the speed bound in 200 ppm steps', () => {
+    const rates = dopplerRates(2, 343);
+    assert.equal(rates.length, 61);
+    assert.ok(Math.abs(rates[30]! - 1) < 1e-12);
+    assert.ok(rates[0]! <= 1 - 2 / 343 && rates.at(-1)! >= 1 + 2 / 343);
   });
 });
 

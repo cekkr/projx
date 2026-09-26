@@ -5,16 +5,18 @@ Scope: everything under `simulator/`. Read the root [`AGENTS.md`](../AGENTS.md) 
 The **simulator** is a development tool, never shipped. It stands in for the parts of a real party that are not built yet or cannot be tested at a desk:
 
 - **A venue:** a 400 × 300 m hill with a few metres of relief, the DJ booth's PA, ten speaker phones, a floor reference device, reflecting surfaces (echo sources), buildings and walls (a club house, a container row, a tent), noise sources, and air (temperature, humidity).
-- **Acoustics:** propagation delay, spreading, ISO 9613-1 air absorption, knife-edge diffraction over the hill, a ground bounce with frequency-dependent ground impedance (Delany–Bazley), first-order reflections off reflectors and facades, and PA directivity. Buildings and walls pass sound through their walls (mass law), over their roofs and around their corners (ISO 9613-2 barrier attenuation). Every path has its delay, level, phase, and arrival direction, all depending on frequency.
-- **Devices:** each loudspeaker has a band-pass response and soft clipping (phones play no bass, some barely reach 17–20 kHz, and they distort); each microphone has a high-frequency roll-off.
+- **Acoustics:** propagation delay, spreading, ISO 9613-1 air absorption, knife-edge diffraction over the hill, a ground bounce with frequency-dependent ground impedance (Delany–Bazley), first-order reflections off reflectors and facades, and loudspeaker directivity. Buildings and walls pass sound through their walls (mass law), over their roofs and around their corners (ISO 9613-2 barrier attenuation). Every path has its delay, level, phase, and departure and arrival directions, all depending on frequency. Moving devices stretch what they send and hear (Doppler).
+- **Devices:** each loudspeaker has a band-pass response, soft clipping (phones play no bass, some barely reach 17–20 kHz, and they distort), an axis that can point anywhere (up included), and a pattern that narrows with frequency (P2P model §5.1). Two phones play through Bluetooth speakers a couple of metres away, with the link's latency and codec cut (one SBC, whose cut removes the announce band). Each microphone has a high-frequency roll-off.
 - **Calibration:** a prototype of [`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned), in two modes:
   - `probe`: every device emits the same chirp in its own time slot.
   - `announce` (default): devices sound **coded announces** in a few shared slots, and each microphone tells them apart by code (P2P model §12 and §16). Codes and slots come from a graph colouring. A sounding device cancels its own announce before listening.
-  - Every recording is rendered with noise, and signals are detected with the `appx-dsp` cross-correlation kernels (its reference bank for announces). The estimators recover distances, output latencies, source levels, positions and directions, the §3 alignment, and the §9 observations. Everything is scored against the ground truth, including which speaker each detection was attributed to.
+  - Every recording is rendered with noise, and signals are detected with the `appx-dsp` cross-correlation kernels (its reference bank for announces). A microphone that moves, or hears a moving device, reads its recording at candidate rates with the `dsp` resampler first (P2P model §53). The estimators recover distances, output latencies, source levels, positions and directions, the §3 alignment, and the §9 observations. Everything is scored against the ground truth, including which speaker each detection was attributed to.
+- **Output check (P2P model §52):** each device sounds one soft chirp per §9 band through the route it plays through. Its own microphone and its neighbours measure the route's latency, the bands it plays, per-band levels (per-band relevance for §9), audible-band timing for routes the announces cannot use, and the loudspeaker's axis.
 - **Spatial alignment end to end ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)):** after each round every booth device reports to the party's planner (the embedded helper by default), verifies and acknowledges its plan, and ramps to the accepted delay. The `planned` playback and the "Where §9 aligned" table show the result against the truth.
+- **Speaker weights (P2P model §51):** with `weighting: 'follow'` only leaders are planned. Followers play in step with the leaders' flow at their own microphones, in time and in level, with no plan and no clock sync. Islands (too far from any flow) and groups (crowds) are planned.
 - **Phones running the real mobile UI:** `mobile-ui/www` is served unchanged, with a simulated native bridge that answers the planned `party.*` methods ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)) for a chosen scene phone.
 - **The DJ app:** an embedded helper from [`node/`](../node). The DJ app connects in **Remote helper** mode, and its party takes over the booth PA. Simulated phones then discover it and join it through the reach rule ([`PROTOCOL.md` §8](../docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)).
-- **A dashboard:** a map with terrain contours and structures; sync-spread, echo-risk, level, tone, and sound-direction overlays; party reach circles; draggable devices; the selected phone's screen; calibration, air, and clock-sync settings; the calibration report with each device's plan; and the alignment at every measuring microphone.
+- **A dashboard:** a map with terrain contours, structures, and every loudspeaker's axis (a ring for one facing up, dashed for down) and Bluetooth speaker; sync-spread, echo-risk, level, tone, and sound-direction overlays; party reach circles; draggable devices; the selected phone's screen; calibration, weighting, output-check, Doppler, air, and clock-sync settings; the calibration report with each device's plan and weight; the output check per device; and the alignment at every measuring microphone.
 
 **Status:** implemented and tested (`npm run check -w appx-simulator`), and verified in a browser preview. The acoustic model is a first-order engineering model, not a room-acoustics solver. Its results guide design decisions; they do not certify an installation.
 
@@ -44,6 +46,20 @@ Spatial alignment (§9):
 - **Next to the phones, the phones do the waiting.** Each is nearer its own listeners than the PA is, so it only ever adds delay, and on the hill the PA plays at 0 ms even with today's DJ app (the mixer drives the PA; look-ahead 0). Only a phone farther than the PA from a listener who hears both needs the PA to wait, which takes AppX feeding the PA with a look-ahead; with look-ahead 0 the planner excludes such a phone (see the helper's planner tests). The simulated DJ assumes 1 s.
 - **Buildings make the sound dull behind them** (the tone map): bass comes through the walls and around, the treble does not.
 
+Orientation, routes, and movement (P2P model §52–§53):
+
+- **Orientation costs calibration coverage.** Near-ultrasonic announces are directional: a phone lying face up is 6 dB quieter towards its neighbours. With all phones face up the hill round detects 14 % of emitter–receiver combinations and ranges no pair two-way; with all facing the dance floor, 18 % and 4 pairs; omnidirectional, 21 %.
+- **A Bluetooth route needs one-way ranging and an output check.** Its microphone (the phone) is metres from its loudspeaker, so two-way ranging would average in a different path; it ranges one-way from the route, and its latency estimate's bias (route distance over `c`: 5.4 and 7.6 ms here) cancels against its playback. The SBC speaker's announce reaches nobody; its output check times it in audible bands. Its own phone, behind the other speaker, hears that speaker's treble 6–20 dB down, so a band also counts when a neighbour hears it.
+- **The output check** gives phones' latencies within 0.1 ms and the bands they play (none below 120 Hz). The axis fit from band balance at the neighbours is exact for a face-up phone and within 15–30° for phones facing sideways in a ring of six listeners; it cannot tell up from down, and on the hill too few neighbours hear a phone's treble. Per-band relevance gives the same plans as the announce-based estimate, and shows the PA carrying the bass alone at the phones.
+- **Movement makes detections wrong, not just missing.** An announce 300 ppm off its reference (0.1 m/s) no longer peaks at its lag. With a phone dancing at 1.2 m/s, 6 detections named the wrong speaker and ranges came out 0.9 m, 3.8 m, and 131 m wrong. Reading recordings at candidate rates (200 ppm apart, within ±3σ of the speed the shared GNSS velocities predict) brings that to 0 wrong names and two-way ranges within 9 cm, with radial speeds mostly within 0.03 m/s. The announce's up-chirp chips on a linear hop pattern trade delay against Doppler along a ridge (0.97 of the peak 400 ppm off for code 1), so a 400 ppm grid picked ghosts.
+
+Speaker weights (P2P model §51):
+
+- **On the hill only the PA leads.** Every phone holds under 1 % of the power at any point but its own, so the planner needs only the PA: 40 observation rows instead of 132.
+- **Following the flow needs no clock sync.** At the scene's ±1.4 ms residuals, where §9 can verify nothing and phones stay silent, followers arrive within 0.04–0.16 ms of the PA at every microphone that hears both.
+- **Followers must follow in level too.** Every phone at full level puts late copies upstream of itself: echoes within 10 dB over 44 % of the hill. Capped at 4 dB over the flow they hear (gains 0 to −13.7 dB), with islands left out, the map stays at 26 %, against 21 % for the PA alone. Five of ten phones are islands (the bar's Bluetooth speaker, the phone behind the hill, and the three far ones).
+- **A dense crowd is a group, and still an open problem.** Twelve face-up phones within 10 m: 9 are promoted as a group; planning them finds them incoherent; following smears 3.1 ms next to each phone for +5 dB; masking the neighbours takes followers 12 dB under the flow, where they add nothing.
+
 ## Local Rules
 
 - **Tool, not product.** Nothing here ships, and product code must not import from `simulator/`. The estimators in [`src/calibration/estimate.ts`](src/calibration/estimate.ts) are a prototype of §7. The product versions belong in the native cores and in `dsp`, with shared test vectors; move them there when §7 is implemented, and then make the simulator call or match them.
@@ -51,7 +67,7 @@ Spatial alignment (§9):
   - Signal processing (correlation, peak picking) comes from `appx-dsp`, never a second implementation here.
   - The speed of sound and the alignment rule are oracle copies of PROTOCOL §3, tested against the native cores' vectors ([`test/estimate.test.ts`](test/estimate.test.ts)).
   - Auto-join decisions reuse `describePlayer` from `appx-mobile-ui/party`.
-- **Ground truth and estimate are separate.** `Device` fields such as `outputLatencyS`, `syncErrorS`, `selfDistanceM`, `mic`, and `clockDriftPpm` are the truth, and estimators must not read them. Estimators use only recordings, `scene.estimator` (what devices would assume or know), the device kind, `probeLevelDb`, `clockUncertaintyS` (what its §2 estimator reports), and its own `speaker` response (factory data, for the bands it reports). Scoring code compares the two.
+- **Ground truth and estimate are separate.** `Device` fields such as `outputLatencyS`, `syncErrorS`, `selfDistanceM`, `mic`, `clockDriftPpm`, `facingDeg`/`tiltDeg`, `velocity`, and everything in `external` are the truth, and estimators must not read them. Estimators use only recordings, `scene.estimator` (what devices would assume or know), the device kind, `probeLevelDb`, `clockUncertaintyS` (what its §2 estimator reports), its own `speaker` response and pattern model (factory data), whether its route is Bluetooth (the OS says so, not where the speaker is or what it does), whether it moves (its accelerometer), and a GNSS velocity with `scene.estimator.velocitySigmaMps` of noise. Scoring code compares the two. The simulation (not the estimators) uses true levels and positions to play followers, as the acoustics would.
 - **Deterministic.** All randomness comes from `mulberry32` seeded by `scene.seed` and a per-capture hash. The same scene gives the same report.
 - **TypeScript without a build step,** as in [`node/`](../node/AGENTS.md): erasable syntax only, `.ts` extensions in imports, and `allowJs` for the mobile UI's plain-JavaScript `party.js`.
 - **I/O boundaries:**
@@ -89,12 +105,12 @@ Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_P
 | `GET /` and `/web/*` | Dashboard files from [`web/`](web). |
 | `GET /phone/?device=<id>` | `mobile-ui/www/index.html`, with `/web/phone-bridge.js` injected before `js/main.js`. |
 | `GET /phone/*` | Other `mobile-ui/www` files. |
-| `GET /api/state` | Scene (with structures and the calibration, look-ahead and clock-sync settings), parties, phones, settings, the last report, the alignment (`Simulation.alignment()`), and `version`. |
+| `GET /api/state` | Scene (with structures and the calibration, look-ahead, clock-sync and Doppler settings), parties, phones, settings, the last report, the output checks (`soundings`), the alignment (`Simulation.alignment()`, with roles and the planner's input size), and `version`. |
 | `GET /api/terrain` | A 160 × 120 height grid. |
 | `GET /api/field?mode=planned\|estimated\|ideal\|none` | An 80 × 60 grid of sync spread, echo, level, direction, and tone. |
 | `POST /api/bridge?device=<id>` | Android-style bridge envelope `{ id, method, params }` → `{ id, ok, result \| error }`. |
 | `POST /api/device` | `{ id, x?, y?, locationOff? }`. |
-| `POST /api/settings` | Air, probe, detector, music, cancellation, auto players, playback mode, `calibrationMode`, `announceSlots` (1–6), `paLookaheadS` (0–2), and `clockSyncScale` (0.05–2). |
+| `POST /api/settings` | Air, probe, detector, music, cancellation, auto players, playback mode, `calibrationMode`, `announceSlots` (1–6), `paLookaheadS` (0–2), `clockSyncScale` (0.05–2), `weighting` (`every` or `follow`), `outputCheck`, and `dopplerSearch`. |
 | `POST /api/calibrate` | Runs a calibration round now and returns the report. |
 
 ### [`src/party/simulation.ts`](src/party/simulation.ts)
@@ -115,12 +131,15 @@ Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_P
 - **Calibration:**
   - Members are the PA, the reference device, and the booth's phones.
   - A membership or scene change schedules a round (debounced).
+  - With `outputCheck` (default on), the members' output checks (`runSoundings`) run first; they are cached until the members or the scene change.
   - `field(mode)` is cached until the next change, and `version` tells the dashboard to refetch.
 - **Alignment (§9):**
   - The floor reference joins the booth party as a listener (`#reconcileListener`). The simulated booth DJ reports its PA as soon as it creates the party, like the DJ app, and keeps the helper planner's `acoustic.status`.
   - After each round, `#sendReports` sends every booth device's `report.observations` through its `AlignmentClient`, mapping scene ids to peer ids (the PA to the booth host, the DJ app's included).
-  - `#plannedPlayback` plays every device at the delay it accepted (a DJ-app PA at 0), with its real clock and latency errors. `alignment()` returns each device's plan, the planner status, the listening-point spread, and `measuredPoints`: at each reporting microphone, the true spread of the speakers audible together there (relevance ≥ 0.25), planned and unaligned.
+  - `#plannedPlayback` plays every device at the delay it accepted (a DJ-app PA at 0), with its real clock and latency errors. `alignment()` returns each device's plan, the planner status, the listening-point spread, and `measuredPoints`: at each reporting microphone, the true spread of the speakers audible together there (relevance ≥ 0.25), as played and unaligned.
   - `clockSyncScale` scales every device's sync residual and reported uncertainty (default 0.3).
+  - **Weighting** (P2P model §51): after each round `classifySpeakers` gives every speaker a role, and `followFlow` finds which followers can follow (the others are islands). With `weighting: 'follow'` nobody reports a follower as an emitter, so only leaders, islands and groups are planned; followers play in step with the leaders' flow (in `#plannedPlayback`) and are "in sync" without a plan. `alignment()` adds `roles` (with how each follower follows) and `graph` (members and observations the planner was given). The default is `every` (§9 as specified).
+  - Bluetooth phones declare the bands their output check measured, not their built-in loudspeaker's.
 - **Bridge:** `bridge(deviceId, method, params)` implements `app.info` and `party.nearby`/`join`/`leave`, with `invalid_params`, helper error codes, and `unknown_method`.
 
 ### [`src/party/helper-peer.ts`](src/party/helper-peer.ts)
@@ -129,7 +148,14 @@ Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_P
 
 ### [`src/party/alignment.ts`](src/party/alignment.ts)
 
-A simulated device's side of §9. `AlignmentClient.report(observations, peerIdOf)` sends `acoustic.report` (observations in band 5, the announce band's nearest §9 band). On `acoustic.plan` it verifies with `acceptPlan` (the TypeScript twin of the cores' `PlanAcceptance`), acknowledges, and retargets its `DelayTrajectory`. `capabilitiesOf(device, paLookaheadS)`: phones buffer 2 s, the PA its look-ahead, the floor reference plays nothing; `supportedBands` from the loudspeaker response.
+A simulated device's side of §9. `AlignmentClient.report(observations, peerIdOf)` sends `acoustic.report`, each observation in its own band. On `acoustic.plan` it verifies with `acceptPlan` (the TypeScript twin of the cores' `PlanAcceptance`), acknowledges, and retargets its `DelayTrajectory`. `capabilitiesOf(device, paLookaheadS, measuredBands?)`: phones buffer 2 s, the PA its look-ahead, the floor reference plays nothing; bands from the built-in loudspeaker's response, or, for a Bluetooth route, from its output check (all six before one).
+
+### [`src/party/weights.ts`](src/party/weights.ts)
+
+Speaker weights (P2P model §51), pure.
+
+- `classifySpeakers(observations, hosts, options)`: power shares per point and band; a speaker's weight is its largest share at a point other than its own. `leader` at `leaderShare` (0.5) or a host; `follower` below; followers audible at a point that together hold `groupShare` (0.5) of what it hears from others become a `group`. (`island` is assigned by the simulation, from `followFlow`.)
+- `followFlow(scene, leaders, followers, noiseDbAt, selfNominalM, options)`: each follower's playback in step with the earliest significant leader arrival at its microphone (within 10 dB of the loudest leader), aiming 100 µs late, with 50 µs of measurement noise; a Bluetooth follower aims 2·`maxRemoteM`/c late. Its gain is capped at `levelMarginDb` (4 dB) over the flow it hears; a follower that would need less than −24 dB is an island (left out, or playing at full level with `islands: 'play'`). No clock sync enters.
 
 ### [`src/party/trajectory.ts`](src/party/trajectory.ts)
 
@@ -142,19 +168,21 @@ Oracle copy of the cores' `DelayTransition` and `DelayTrajectory` (§9.6), teste
 ### [`src/world/`](src/world)
 
 - [`scene.ts`](src/world/scene.ts):
-  - Types: `Device` (with `speaker` response and drive, `micHighCutHz`, `clockUncertaintyS`), `Reflector`, `NoiseSource`, `ProbeSpec`, `VirtualParty`, `EstimatorAssumptions`, and `Scene` (with `structures`, `paLookaheadS`, `announce.slots`, `calibrationMode`).
+  - Types: `Device` (with `speaker` response and drive, `facingDeg` and `tiltDeg` of its axis, `directivity`, `external` (a Bluetooth `ExternalSpeaker`: offset, axis, link latency, codec cut, response, levels), `velocity`, `micHighCutHz`, `clockUncertaintyS`), `Directivity`, `Reflector`, `NoiseSource`, `ProbeSpec`, `VirtualParty`, `EstimatorAssumptions` (with `dopplerSearch`, `velocitySigmaMps`, `maxSpeedMps`), and `Scene` (with `structures`, `paLookaheadS`, `announce.slots`, `calibrationMode`).
   - `PROBES`: `ultrasonic` 18–20 kHz, `high` 14–16 kHz, and `audible` 2–6 kHz, all 50 ms.
-  - `hillScene()`: the default venue. The PA's microphone is 3 m in front of it; phones have varied latencies (45–240 ms), sync residuals (±1.4 ms), loudspeakers (250–330 Hz up to 16.5–21.5 kHz, drive 0.4–1.3); a club house, a container row and a tent.
+  - `hillScene()`: the default venue. The PA's microphone is 3 m in front of it; phones have varied latencies (45–240 ms), sync residuals (±1.4 ms), loudspeakers (250–330 Hz up to 16.5–21.5 kHz, drive 0.4–1.3) and axes (towards the dance floor, face up on tables and grass, down a slope, at the rock face); the bar phone plays through an AAC Bluetooth speaker and the meadow phone through an SBC one; a club house, a container row and a tent.
   - `bandLevelDb` and `sumDb`.
 - [`terrain.ts`](src/world/terrain.ts): `heightAt` (a tilted plane plus Gaussian hills), `obstruction` (worst Fresnel–Kirchhoff ν along the ray, with ITU-R P.526 knife-edge loss), `groundImage`, and `groundReflection` (Delany–Bazley impedance, plane-wave reflection coefficient; `flowResistivityKPa`, grass 200 by default).
 - [`structures.ts`](src/world/structures.ts): `Structure` (convex `building` or `wall` polyline, height, surface density, facade loss); `crossing`, `wallLossDb` (mass law, capped at 60 dB), `barrierAttenuationDb` (ISO 9613-2 eq. 14, 20 dB single / 25 dB double edge), `overPath`, `aroundPaths` (hull of the two ends and one side's corners), `convexHull`, and `facades` (outward-only for buildings).
 - [`atmosphere.ts`](src/world/atmosphere.ts): `speedOfSound` (§3) and `airAbsorptionDbPerMeter` (ISO 9613-1; tested against the ISO 9613-2 table).
 - [`propagation.ts`](src/world/propagation.ts):
-  - `propagate(scene, source, receiver, frequency, { ground, reflections })` returns paths with kind (`direct`, `diffracted`, `transmitted`, `over`, `around`, `ground`, `reflection`), length, delay, gain, phase, and arrival azimuth and elevation. Other structures on a detour add their over-the-top loss (series approximation); an echo whose leg another structure blocks is dropped.
-  - `isPrimary`, `directivityDb` (the PA's horns ((1 + cos θ)/2)², floored at −25 dB), `responseDb`, `speakerResponseDb`, and `micResponseDb`.
+  - `propagate(scene, source, receiver, frequency, { ground, reflections })` returns paths with kind (`direct`, `diffracted`, `transmitted`, `over`, `around`, `ground`, `reflection`), length, delay, gain, phase, and departure and arrival azimuth and elevation. Other structures on a detour add their over-the-top loss (series approximation); an echo whose leg another structure blocks is dropped.
+  - `sourceOf(device)`: the `SoundSource` that sounds for a device, its own loudspeaker or its `external` one (position, axis, pattern, response, codec, levels, total latency, velocity).
+  - `directivityDb(source, from, toward, frequency)`: 3D, power (1 − m) + m·((1 + cos θ)/2)^(2·order), m = (ka)²/(1 + (ka)²), floored; `PA_DIRECTIVITY` (0.3 m, order 2, −25 dB), `PHONE_DIRECTIVITY` (3.5 cm, order 1, −15 dB), `BLUETOOTH_DIRECTIVITY`, and `OMNIDIRECTIONAL` (tests). `axisOf`, `directivityOf`.
+  - `isPrimary`, `responseDb`, `codecResponseDb` (flat, then −60 dB over a 1 kHz transition), `speakerResponseDb` (with the codec), and `micResponseDb`.
   - `devicePosition` and `micPosition`.
 - [`field.ts`](src/world/field.ts):
-  - `arrivalsAt` (with the loudspeaker's response at the frequency) and `metricsFor`. The metrics are spread (primary arrivals within 10 dB of the loudest), echo (a copy more than 50 ms after the first, within 20 dB), level, and the direction of the loudest arrival.
+  - `arrivalsAt` (from the loudspeaker each device plays through, with its response at the frequency) and `metricsFor`. The metrics are spread (primary arrivals within 10 dB of the loudest), echo (a copy more than 50 ms after the first, within 20 dB), level, and the direction of the loudest arrival.
   - `toneAt`: treble (8 kHz) minus bass (100 Hz), for a program equal in both.
   - `computeField` evaluates the metrics on the grid at 1 kHz, plus the tone.
 - [`random.ts`](src/world/random.ts): `mulberry32`, `gaussian`, and `hashSeed`.
@@ -164,20 +192,24 @@ Oracle copy of the cores' `DelayTransition` and `DelayTrajectory` (§9.6), teste
 - [`probe.ts`](src/calibration/probe.ts): `Waveform` (a known signal, evaluable at any time and carrier phase, with per-segment centre frequencies), the analytic Hann-tapered chirp (`probeAt`, `probeWaveform`), `waveformSamples`, `probeSamples`, and `PROBE_RMS`. Signal levels are RMS over the signal.
 - [`announce.ts`](src/calibration/announce.ts): `ANNOUNCE` (17.6–20 kHz, 17 sub-bands and chips of 7.08 ms, 120 ms), `ANNOUNCE_CODES` (16), `hopPattern` (code·chip mod 17), `chipPhase` (seeded 32-bit hash), `announceWaveform`, `NEAR_FAR_DB`, `STAGGER_S`, and `assignAnnounceColors` (the §16 greedy colouring over slots and codes, with near-far slot separation, code reuse only between devices out of each other's range, and staggered offsets).
 - [`render.ts`](src/calibration/render.ts):
-  - `renderMix`: several emitters at once; every path at its exact fractional delay and phase, on the emitter's and the receiver's drifting clocks, through the emitter's loudspeaker (`softClip`, response, per-segment air absorption) and the receiver's microphone, plus white noise scaled to the in-band noise level, then clipping at ±1. `renderCapture` is one emitter's probe.
+  - `renderMix`: several emitters at once; every path at its exact fractional delay and phase, on the emitter's and the receiver's drifting clocks, stretched by the path's growth while the signal plays (`pathLengthRate`: Doppler from both devices' velocities), through the emitter's route (`softClip`, response, codec, per-segment air absorption) and the receiver's microphone, plus white noise scaled to the in-band noise level, then clipping at ±1. An `Emission` may set its own `levelDb`. `renderCapture` is one emitter's probe.
   - `bandNoiseDb` / `probeBandNoiseDb`: ambient noise, microphone self-noise, noise sources, and PA music minus `programCancellationDb`.
   - `localTime`, `splToDigital`, `signalPaths` / `probePaths` (with the self path and a device's own echoes).
 - [`detect.ts`](src/calibration/detect.ts): over `appx-dsp`, one detector per `Dsp` at a time.
   - `ProbeDetector`: overlap-save blocks of 8192 samples. `matched` finds the first peak at or above max(5 × median block floor, 0.3 × the strongest peak); `phat` at or above max(0.3, 0.2 × the strongest). A peak straddling two blocks is searched on into the next. It reports the lag, the margin in dB, and the matched-filter gain.
   - `AnnounceDetector`: one transform per block, every expected code from the kernel's bank. Every code's strongest copy is a leak source (`CROSS_TALK_RATIO` 0.25 of its gain within one announce length, added in power over sources); a code's strongest copy is sought among lags above that bound (`#maskedMaxima`), and its first arrival at ≥ 0.35 of it (`ANNOUNCE_FIRST_ARRIVAL_RATIO`, above the codes' 0.22 sidelobes), skipping leaks. `KnownSignal`s (a device's own cancelled announce: `SELF_LEAK_RATIO` 0.1, `SELF_ECHO_S` 0.1 s tail) mask the same way.
   - `subtractCopy`: a device cancels its own announce (linear, from its estimated lag and gain).
+  - `AnnounceDetector.detectMoving(recording, codes, known, ratesFor)`: reads the recording at each code's candidate rates (the `dsp` resampler's `warp`), detects at their union, keeps each code's best rate by gain, refines a quarter and a half step either side, and maps lags back. `dopplerRates(maxSpeed)` (a 200 ppm grid, `DOPPLER_STEP_PPM`) and `dopplerWindow(expected, uncertainty)`.
 - [`estimate.ts`](src/calibration/estimate.ts): `twoWayDistance`, `oneWayDistance`, `selfLatency`, `sourceLevel`, `localize` (SMACOF per connected group, then Procrustes onto GPS), `procrustes`, `bearingDeg`, `angleDifference`, and `alignment` (§3, clamped at −24 dB).
-- [`run.ts`](src/calibration/run.ts): `runCalibration(scene, dsp, { deviceIds })` returns a `CalibrationReport`:
+- [`sounding.ts`](src/calibration/sounding.ts): the output check. `runSoundings(scene, dsp, { deviceIds, coarse, rangedM })`: every playing device sounds one 0.1 s chirp per §9 band, 15 dB under its program level, through its route, in its own slot; its own microphone and neighbours within 120 m detect each band with `ProbeDetector`. Per device: route latency, per-band response and supported bands (own microphone, or any neighbour within 9 dB of its best band), each neighbour's received level, level referred to 1 m, SNR and one-way time per band, and an axis fitted to bands 4–5 against band 3 at three or more neighbours (with the true values for scoring).
+- [`run.ts`](src/calibration/run.ts): `runCalibration(scene, dsp, { deviceIds, soundings })` returns a `CalibrationReport`:
   - **Slots and recordings:** 1.7 s slots with 1.5 s recordings (announce slots grow by their last offset). Announce mode colours devices over `scene.announce.slots` (conflicts within the sum of `announceRangeM`), detects each slot's codes, cancels a sounding device's own announce first, resolves a shared code by coarse location, and scores `misidentified`, `ambiguous`, `crossTalkRejected`, and `selfCancellationDb` against the true paths.
-  - **Per pair:** the ranging method is two-way when all four detections exist, and one-way (PA pairs always one-way from the PA) otherwise. A pair can also be rejected by the GPS gate.
+  - **Doppler:** a microphone that moves, or hears a moving device in the slot (accelerometer flags), detects with `detectMoving`, within ±3σ of the path speed the devices' GNSS velocities (noise `velocitySigmaMps`) and coarse positions predict (the whole `maxSpeedMps` grid without a velocity). `announce.moving` scores each such detection's radial speed.
+  - **Per pair:** the ranging method is two-way when all four detections exist, and one-way otherwise; pairs with a remote loudspeaker (the PA, or a Bluetooth route) always range one-way from it. A pair can also be rejected by the GPS gate.
   - **Per device:** latency, level, position (GPS → estimated), bearing error, and alignment. Uncalibrated speakers stay silent.
   - **Overall:** the detection rate, the slots used, the listening-point spread, and the `estimated`, `ideal`, and `none` playback maps for `field`.
-  - **`observations`:** per receiving device, the §9 observations: propagation time from each ranged playing device and itself (never the floor reference), `sigmaS` (two-way: 60 µs floor plus matched-filter jitter; one-way: plus both devices' clock uncertainty), and `relevance` as a listener 1 m from the device would hear the program.
+  - **`observations`:** per receiving device, the §9 observations: propagation time from each ranged playing device and itself (never the floor reference), `sigmaS` (two-way: 60 µs floor plus matched-filter jitter; one-way: plus both devices' clock uncertainty), and `relevance` as a listener 1 m from the device would hear the program. Without output checks, every observation stands for band 5 (`OBSERVATION_BAND`) and relevance comes from the announce level. With them, there is one observation per band heard, with per-band relevance from the chirps' levels, and devices the announces missed are timed from their checks.
+  - `coarseLocation(scene, devices)`: the GPS positions and barometric altitudes a round uses.
   - `firstArrival(paths)`: the earliest path within 10 dB of the strongest, the truth for ranging.
 
 ### [`web/`](web)
@@ -185,18 +217,20 @@ Oracle copy of the cores' `DelayTransition` and `DelayTrajectory` (§9.6), teste
 - [`index.html`](web/index.html) and [`dashboard.css`](web/dashboard.css): the dashboard page (dark, CSP `'self'`).
 - [`dashboard.js`](web/dashboard.js):
   - Polls `/api/state` every second and refetches the field when `version` or the playback mode changes.
-  - Draws the terrain (hillshade and 1 m contours), the structures, and the overlays on a canvas. Shows each device's plan, the announce statistics, and "Where §9 aligned".
+  - Draws the terrain (hillshade and 1 m contours), the structures, every loudspeaker's axis (shortened by its tilt; a ring when it faces up, dashed when down), Bluetooth speakers linked to their phones, roles when following, and the overlays on a canvas. Shows each device's plan and weight, its output check (latency, measured and true bands, axis estimate), the announce statistics, and "Where §9 aligned".
   - Drag moves a device. The selected phone's screen sits in its own slot, so its iframe never reloads on refresh.
 - [`phone-bridge.js`](web/phone-bridge.js): defines `window.AppXNative` (the Android shape) and forwards each request to `/api/bridge?device=…`.
 
 ### [`test/`](test)
 
-- `world.test.ts`: speed of sound, ISO absorption, hill obstruction, path geometry, directivity, structures (crossings, mass law, barrier attenuation, detours, the treble shadow behind a house, facade echoes), ground reflection, and loudspeaker response.
+- `world.test.ts`: speed of sound, ISO absorption, hill obstruction, path geometry, 3D frequency-dependent directivity (face up, sideways, the PA's horns), structures (crossings, mass law, barrier attenuation, detours, the treble shadow behind a house, facade echoes), ground reflection, and loudspeaker response.
 - `estimate.test.ts`: two-way and one-way ranging, the native alignment vectors, localization, and Procrustes.
-- `announce.test.ts`: hop codes (each sub-band once, at most one coincidence), sidelobes < 0.22 and cross-talk < 0.15 through the kernel, four concurrent phones found with no ghost, a loud neighbour's leak never named, own-announce cancellation > 18 dB and no confusion while sounding, and the colouring.
-- `calibration.test.ts`: a quiet flat field with probes (all heard; phone pairs within 8 cm; PA pairs within 0.5 m; latency within 0.3 ms; delay within 0.5 ms) and with announces (every pair, 3 slots, PA alone, 0 misidentified), the §9 observations, the hill in both modes, the planner at poor and good clock sync, the ultrasonic range limit, and no detections in pure noise.
+- `announce.test.ts`: hop codes (each sub-band once, at most one coincidence), sidelobes < 0.22 and cross-talk < 0.15 through the kernel, four concurrent phones found with no ghost, a loud neighbour's leak never named, own-announce cancellation > 18 dB and no confusion while sounding, a dancer's announce lost at rest rate and found with the rate search (lag within 2 samples, speed within 0.05 m/s), the rate grid, and the colouring.
+- `calibration.test.ts`: a quiet flat field with probes (all heard; phone pairs within 8 cm; PA pairs within 0.5 m; latency within 0.3 ms; delay within 0.5 ms) and with announces (every pair, 3 slots, PA alone, 0 misidentified), a dancing phone (wrong ranges without the Doppler search; with it, 0 misnamed and every pair right), the §9 observations, the hill in both modes, the planner at poor and good clock sync, the ultrasonic range limit, and no detections in pure noise.
+- `sounding.test.ts`: phones' latency and bands from their own microphones; the SBC Bluetooth speaker no announce reaches, timed by its output check; per-band relevance (the PA carries the bass at a floor phone); the axis from band balance in a ring.
+- `weights.test.ts`: roles from shares (leaders, followers, groups); following the flow at ±1.4 ms sync (every microphone within 0.25 ms, the graph halved); the level cap and islands keeping echoes near the PA's own; a dense crowd promoted as a group.
 - `trajectory.test.ts`: the oracle transitions against the cores' vectors.
-- `alignment.test.ts`: end to end on the hill: reports, helper plans, acknowledgements, spreads under 1 ms at every measuring microphone (over 50 ms unaligned), phone sync states, and the planned field.
+- `alignment.test.ts`: end to end on the hill: reports, helper plans, acknowledgements, spreads under 1 ms at every measuring microphone (over 50 ms unaligned), phone sync states, and the planned field; then `weighting: 'follow'`: only the PA planned, followers in sync without plans, under 1 ms at every microphone, fewer observations for the planner.
 - `reach.test.ts`: reach growing with speakers, ordering, and self-exclusion.
 - `server.test.ts`: the bridge methods and errors, DJ-app booth takeover with auto-joining phones, the injected phone page, path traversal, and settings validation.
 
@@ -205,7 +239,7 @@ Oracle copy of the cores' `DelayTransition` and `DelayTrajectory` (§9.6), teste
 Run from the repository root.
 
 ```sh
-npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-25)
+npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-26)
 npm start -w appx-simulator       # dashboard on http://127.0.0.1:8790, helper on ws://127.0.0.1:8788/ws
 ```
 
@@ -224,12 +258,16 @@ The DJ app's party takes the booth PA, and simulated phones join it and appear i
   - Terrain diffraction uses a single knife edge. Buildings are convex with flat roofs; several structures on one path combine as a series of over-the-top losses; noise sources ignore structures.
   - Path levels and phases use the signal's band centre, corrected per announce chip for air and device response only.
 - **Devices:**
-  - Phones are omnidirectional. Distortion is memoryless soft clipping of the device's own signal; a loudspeaker playing music and an announce at once (intermodulation) is not modelled.
-  - The DJ microphone's position is a fixed offset.
+  - Patterns are one analytic family (P2P model §5.1), not measured ones. Distortion is memoryless soft clipping of the device's own signal; a loudspeaker playing music and an announce at once (intermodulation) is not modelled.
+  - The DJ microphone's position is a fixed offset. A Bluetooth link's latency is constant (no jitter) and its codec a fixed low-pass.
+  - Movement only stretches signals (Doppler): positions stay put during a round, so a moving device's ranges are those of its starting point.
 - **Calibration:**
   - One round at a time; the colouring uses coarse location, not what the previous round heard.
   - The own-announce canceller is linear, so devices cannot listen while they sound; no continuous refinement from program material, or recalibration on movement.
-  - Announce timing (17.6–20 kHz) is reported as §9 band 5; the lower bands' own paths (bass through walls) are not measured.
+  - Without output checks, announce timing (17.6–20 kHz) is reported as §9 band 5. With them, per-band relevance comes from 0.1 s chirps, which neighbours rarely hear in the two lowest bands; timing stays broadband.
+  - Output checks rerun in full whenever the members or the scene change (seconds of computation on the hill).
+  - The Doppler search is brute force over rates; a frequency pilot or Doppler-robust codes (P2P model §53.4) are not implemented.
 - **Parties:** only the booth party is simulated acoustically, and the DJ app's own audio is not transmitted (transmission is not implemented).
 - **Alignment:** plans set delays only (neutral gains). The planner's status is visible only for the simulated DJ; the DJ app receives its own. A DJ-app PA plays at 0 ms, since today's DJ app accepts nothing else.
+- **Weights:** roles are recomputed each round without hysteresis. Followers' playback is computed from the true flow plus noise, not from a simulated correlation of the program. Groups are planned like leaders; the group decision (P2P model §51.5) is open.
 - **Tests:** no browser tests of the dashboard.

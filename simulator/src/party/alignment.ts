@@ -21,24 +21,30 @@ import { DelayTrajectory } from './trajectory.ts';
 
 /** How far ahead a phone buffers the program: the latest common delay it can execute. */
 export const PHONE_BUFFER_S = 2;
-/**
- * The band observations are reported in. Announces sit at 17.6–20 kHz, above the §9 bands, so their
- * timing stands for band 5 (5–16 kHz), whose paths behave most like theirs.
- */
-export const OBSERVATION_BAND = 5;
 
-/** Bands a device reproduces: its loudspeaker is within 6 dB of nominal at the band's centre. */
+/**
+ * Bands a device reproduces through its own loudspeaker (factory data): within 6 dB of nominal at the
+ * band's centre.
+ */
 export function supportedBands(device: Pick<Device, 'speaker'>): boolean[] {
   return Array.from({ length: BAND_COUNT }, (_, band) =>
     speakerResponseDb(device, Math.sqrt(BAND_EDGES_HZ[band]! * BAND_EDGES_HZ[band + 1]!)) >= -6);
 }
 
-/** What a device can execute. The floor reference plays nothing; the PA's window is its look-ahead. */
-export function capabilitiesOf(device: Device, paLookaheadS: number): SpeakerCapabilities {
+/**
+ * What a device can execute. The floor reference plays nothing; the PA's window is its look-ahead. A
+ * phone playing through a Bluetooth speaker knows nothing of that speaker's response, so it declares
+ * the bands its output check measured (`measuredBands`), or all six before one.
+ */
+export function capabilitiesOf(device: Device, paLookaheadS: number, measuredBands?: readonly boolean[]): SpeakerCapabilities {
   const seconds = device.kind === 'reference' ? 0 : device.kind === 'pa' ? paLookaheadS : PHONE_BUFFER_S;
+  const bands = device.kind === 'reference' ? new Array<boolean>(BAND_COUNT).fill(false)
+    : measuredBands ? [...measuredBands]
+    : device.external ? new Array<boolean>(BAND_COUNT).fill(true)
+    : supportedBands(device);
   return {
     delayWindow: { minNanos: 0, maxNanos: Math.round(seconds * 1e9) },
-    bands: device.kind === 'reference' ? new Array<boolean>(BAND_COUNT).fill(false) : supportedBands(device),
+    bands,
     maxBandSpreadNanos: 0,
   };
 }
@@ -94,7 +100,7 @@ export class AlignmentClient {
       if (!peerId || arrivals.length >= MAX_OBSERVATIONS) continue;
       arrivals.push({
         peerId,
-        band: OBSERVATION_BAND,
+        band: observation.band,
         propagationNanos: Math.round(observation.propagationS * 1e9),
         sigmaNanos: Math.max(1, Math.round(observation.sigmaS * 1e9)),
         ageNanos: 0,

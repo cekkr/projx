@@ -292,15 +292,23 @@ function draw() {
       context.closePath();
     } else context.arc(cx, cy, size * 0.85, 0, 2 * Math.PI);
     context.fill();
-    if (device.kind === 'pa') {
-      // Facing direction of the PA's horns.
-      const angle = (device.facingDeg * Math.PI) / 180;
-      context.strokeStyle = '#a78bfa';
-      context.lineWidth = 2 * ratio;
+    if (device.kind !== 'reference') {
+      drawAxis(cx, cy, device, device.kind === 'pa' ? '#a78bfa' : '#e2e8f0', device.kind === 'pa' ? 22 : 13, ratio);
+    }
+    if (device.external) {
+      // The Bluetooth speaker the phone plays through, and its own axis.
+      const [bx, by] = toCanvas(device.x + device.external.dx, device.y + device.external.dy);
+      context.strokeStyle = '#38bdf8';
+      context.lineWidth = 1 * ratio;
+      context.setLineDash([2 * ratio, 2 * ratio]);
       context.beginPath();
       context.moveTo(cx, cy);
-      context.lineTo(cx + Math.sin(angle) * 22 * ratio, cy - Math.cos(angle) * 22 * ratio);
+      context.lineTo(bx, by);
       context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = '#38bdf8';
+      context.fillRect(bx - 4 * ratio, by - 4 * ratio, 8 * ratio, 8 * ratio);
+      drawAxis(bx, by, device.external, '#38bdf8', 13, ratio);
     }
     if (device.locationOff) {
       context.setLineDash([3 * ratio, 3 * ratio]);
@@ -319,9 +327,47 @@ function draw() {
       context.stroke();
     }
     context.fillStyle = '#ffffff';
-    context.fillText(device.name, cx + 11 * ratio, cy - 8 * ratio);
+    const role = state.alignment.weighting === 'follow' ? state.alignment.roles[device.id]?.role : undefined;
+    context.fillText(role ? `${device.name} · ${role}` : device.name, cx + 11 * ratio, cy - 8 * ratio);
   }
 }
+
+/**
+ * A loudspeaker's axis: a line in its facing direction, shortened by how far it tilts; a ring when it
+ * points up (solid) or down (dashed).
+ */
+function drawAxis(cx, cy, speaker, color, length, ratio) {
+  const tilt = speaker.tiltDeg ?? 0;
+  const angle = (speaker.facingDeg * Math.PI) / 180;
+  const reach = Math.cos((tilt * Math.PI) / 180) * length * ratio;
+  context.strokeStyle = color;
+  context.lineWidth = 2 * ratio;
+  if (reach > 3 * ratio) {
+    context.beginPath();
+    context.moveTo(cx, cy);
+    context.lineTo(cx + Math.sin(angle) * reach, cy - Math.cos(angle) * reach);
+    context.stroke();
+  }
+  if (Math.abs(tilt) >= 45) {
+    context.lineWidth = 1.2 * ratio;
+    if (tilt < 0) context.setLineDash([2 * ratio, 2 * ratio]);
+    context.beginPath();
+    context.arc(cx, cy, 11 * ratio, 0, 2 * Math.PI);
+    context.stroke();
+    context.setLineDash([]);
+  }
+}
+
+/** Where a loudspeaker points, in words. */
+function orientation(speaker) {
+  const tilt = speaker.tiltDeg ?? 0;
+  if (tilt >= 80) return 'face up';
+  if (tilt <= -80) return 'face down';
+  return `faces ${Math.round(speaker.facingDeg)}°${tilt ? `, ${Math.abs(tilt)}° ${tilt > 0 ? 'up' : 'down'}` : ''}`;
+}
+
+/** Six bands as filled or empty marks. */
+const bandMarks = (bands) => bands.map((on) => (on ? '▮' : '▯')).join('');
 
 // ---- panels --------------------------------------------------------------------------------
 
@@ -357,7 +403,11 @@ function renderSummary() {
     [errors.length ? `${(errors[errors.length >> 1] * 100).toFixed(0)} cm` : '—', 'Median range error'],
     [planner ? `v${planner.planVersion}${planner.coherent ? ' ✓' : ''}` : '—', planner ? 'Helper plan (coherent ✓)' : 'Plan (DJ app plans)'],
     [String(aligned), 'Devices playing a plan'],
+    ...(state.alignment.weighting === 'follow'
+      ? [[String(Object.values(state.alignment.roles).filter((role) => role.following).length), 'Speakers following the flow']] : []),
+    [`${state.alignment.graph.observations} / ${state.alignment.graph.members}`, 'Planner input: observations / members'],
     [worst === null ? '—' : `${worst.toFixed(2)} ms`, 'Worst spread where aligned'],
+    ...(report.announce?.moving.length ? [[`${report.announce.moving.length}`, 'Detections with a Doppler search']] : []),
     [`${report.temperatureC} / ${report.assumedTemperatureC} °C`, 'Air / assumed temperature'],
     [`${report.computeMs} ms`, 'Simulation time'],
   ];
@@ -367,18 +417,20 @@ function renderSummary() {
 function renderResults() {
   const report = state.report;
   if (!report) return $('results').replaceChildren();
-  const head = h('tr', {}, ...['Device', 'Party', 'Plan (§9)', 'Latency err', 'Level est / true', 'GPS → est pos err', 'Bearing err',
+  const head = h('tr', {}, ...['Device', 'Party', 'Plan (§9)', 'Weight', 'Latency err', 'Level est / true', 'GPS → est pos err', 'Bearing err',
     'To floor true / est', 'Delay err', 'Timing err', 'Arrival'].map((label) => h('th', {}, label)));
   const rows = report.devices.map((device) => {
     const phone = state.phones[device.id];
     const party = device.kind === 'phone' ? (phone?.sessionCode ? `${phone.sessionCode} · ${phone.sync.replace('_', ' ')}` : 'not joined') : device.kind;
     const align = device.alignment;
     const plan = state.alignment.devices[device.id];
-    const planText = !plan ? '—' : plan.state === 'accepted' ? `+${plan.targetDelayMs.toFixed(2)} ms` : plan.state === 'rejected' ? `refused: ${plan.reason}` : (plan.plannerState ?? 'no plan');
+    const following = state.alignment.roles[device.id]?.following;
+    const planText = following ? 'none needed' : !plan ? '—' : plan.state === 'accepted' ? `+${plan.targetDelayMs.toFixed(2)} ms` : plan.state === 'rejected' ? `refused: ${plan.reason}` : (plan.plannerState ?? 'no plan');
     const row = h('tr', { 'data-selected': String(device.id === selected) },
       h('td', {}, device.name),
       h('td', {}, party),
       h('td', { class: plan?.state === 'accepted' ? 'good' : plan?.state === 'rejected' ? 'bad' : '' }, planText),
+      h('td', { class: state.alignment.roles[device.id]?.following ? 'good' : '' }, weightText(device.id)),
       h('td', { class: grade(device.latency.errorMs, 0.2, 1) }, fmt(device.latency.errorMs, 2, ' ms')),
       h('td', { class: grade(device.level.errorDb, 2, 5) }, `${fmt(device.level.estimatedDb)} / ${device.level.trueDb} dB`),
       h('td', { class: device.position.estimatedErrorM < device.position.gpsErrorM ? 'good' : '' },
@@ -394,13 +446,21 @@ function renderResults() {
   $('results').replaceChildren(h('thead', {}, head), h('tbody', {}, rows));
 }
 
+/** A speaker's role and largest share elsewhere; how a follower follows. */
+function weightText(id) {
+  const role = state.alignment.roles[id];
+  if (!role) return '—';
+  if (role.following) return `follows ${role.following.flowFrom}, ${role.following.gainDb.toFixed(1)} dB`;
+  return `${role.role} (${Math.round(role.share * 100)} %${role.at ? ` at ${role.at}` : ''})`;
+}
+
 function renderPoints() {
   const points = state.alignment.measuredPoints;
   const name = (id) => state.scene.devices.find((device) => device.id === id)?.name ?? id;
   if (!points.length) {
     return $('points').replaceChildren(h('tbody', {}, h('tr', {}, h('td', { class: 'muted' }, 'No microphone hears two planned speakers at comparable levels yet.'))));
   }
-  const head = h('tr', {}, ...['Microphone', 'Speakers audible together', 'Planned', 'Unaligned'].map((label) => h('th', {}, label)));
+  const head = h('tr', {}, ...['Microphone', 'Speakers audible together', state.alignment.weighting === 'follow' ? 'Planned or following' : 'Planned', 'Unaligned'].map((label) => h('th', {}, label)));
   const rows = points.map((point) => h('tr', {},
     h('td', {}, name(point.deviceId)),
     h('td', {}, point.speakers.map(name).join(', ')),
@@ -456,7 +516,21 @@ function renderDevicePanel() {
   }
   const color = state.report?.announce?.colors[device.id];
   if (color) items.push(['Announce', `slot ${color.slot + 1}, code ${color.code}, +${(color.offsetS * 1000).toFixed(0)} ms`]);
-  items.push(['Loudspeaker', `${device.speaker.lowCutHz} Hz – ${(device.speaker.highCutHz / 1000).toFixed(1)} kHz, drive ${device.speaker.drive}`]);
+  items.push(['Loudspeaker', `${device.speaker.lowCutHz} Hz – ${(device.speaker.highCutHz / 1000).toFixed(1)} kHz, drive ${device.speaker.drive}, ${orientation(device)}`]);
+  if (device.external) {
+    const route = device.external;
+    items.push(['Plays through', `${route.name}: ${route.speaker.lowCutHz} Hz – ${(route.speaker.highCutHz / 1000).toFixed(1)} kHz, codec cut ${(route.codecCutHz / 1000).toFixed(1)} kHz, +${(route.latencyS * 1000).toFixed(0)} ms, ${orientation(route)}`]);
+  }
+  const check = state.soundings?.devices.find((entry) => entry.deviceId === device.id);
+  if (check) {
+    items.push(
+      ['Output check latency', `${fmt(check.latency.estimatedMs, 2)} / ${check.latency.trueMs.toFixed(2)} ms (est / true)`],
+      ['Bands (40 Hz → 16 kHz)', `${bandMarks(check.supportedBands.estimated)} measured · ${bandMarks(check.supportedBands.true)} true`],
+      ['Axis from neighbours', check.axis ? `${orientation({ facingDeg: check.axis.azimuthDeg, tiltDeg: check.axis.elevationDeg })} (${check.axis.errorDeg}° off, ${check.axis.neighbours} neighbours)` : 'fewer than 3 neighbours heard its treble'],
+    );
+  }
+  const role = state.alignment.roles[device.id];
+  if (role) items.push(['Weight (P2P §51)', weightText(device.id)]);
   const children = [
     h('h2', {}, device.name),
     h('dl', {}, items.flatMap(([term, value]) => [h('dt', {}, term), h('dd', {}, value)])),
@@ -505,7 +579,10 @@ function buildSettings() {
     return element;
   };
   $('settings').replaceChildren(
+    h('label', {}, 'Speaker weights', select('weighting', { every: 'Plan every speaker (§9)', follow: 'Plan leaders; others follow the flow (P2P §51)' }, state.settings.weighting)),
+    h('label', { class: 'check' }, check('outputCheck', state.settings.outputCheck), 'Output check per band when a device joins'),
     h('label', {}, 'Calibration signal', select('calibrationMode', { announce: 'Coded announces (shared slots)', probe: 'One probe per slot' }, scene.calibrationMode)),
+    h('label', { class: 'check' }, check('dopplerSearch', scene.dopplerSearch), 'Doppler search for moving devices'),
     h('label', {}, 'Announce slots', number('announceSlots', scene.announceSlots, 1, 6)),
     h('label', {}, 'Clock-sync residual × scene', number('clockSyncScale', scene.clockSyncScale, 0.05, 2, 0.05)),
     h('label', {}, 'PA look-ahead s (0 = today\'s DJ app)', number('paLookaheadS', scene.paLookaheadS, 0, 2, 0.1)),

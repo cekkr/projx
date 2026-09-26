@@ -12,6 +12,14 @@ export {
 } from './fft';
 export { meterAnalyze, meterBlockPtr, meterMaxFrames, meterPeak, meterSumSquares } from './meter';
 export {
+  resampleHalfTaps,
+  resampleInputPtr,
+  resampleMaxInput,
+  resampleMaxOutput,
+  resampleOutputPtr,
+  resampleRun,
+} from './resample';
+export {
   xcorrBankAdd,
   xcorrBankCompute,
   xcorrBankCount,

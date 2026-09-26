@@ -68,3 +68,24 @@ test('the booth aligns through the helper planner: plans verified, acknowledged,
   assert.equal(field.status, 200);
   assert.equal(((await field.json()) as { toneDb: number[] }).toneDb.length, 80 * 60);
 });
+
+test('following the flow: only the PA is planned, and the phones play in step with it at every microphone', async () => {
+  const simulation = simulator.simulation;
+  await eventually(() => simulation.report, (report) => Boolean(report && report.deviceIds.length >= 7));
+  const every = simulation.alignment().graph;
+  simulation.updateSettings({ weighting: 'follow' });
+  const view = await eventually(() => simulation.alignment(), (alignment) =>
+    alignment.weighting === 'follow' && Object.values(alignment.roles).some((role) => role.following !== null)
+    && alignment.measuredPoints.length >= 3);
+  assert.equal(view.roles.pa?.role, 'leader');
+  const followers = Object.entries(view.roles).filter(([, role]) => role.following !== null).map(([id]) => id);
+  assert.ok(followers.length >= 4, JSON.stringify(view.roles));
+  // Followers are not planned: nobody reports them as emitters, so the planner's input shrinks.
+  assert.ok(view.graph.observations < every.observations, `${view.graph.observations} vs ${every.observations}`);
+  for (const point of view.measuredPoints) assert.ok(point.plannedMs < 1, `${point.deviceId}: ${point.plannedMs} ms`);
+  // A follower plays as soon as it follows the flow; it needs no plan.
+  for (const id of followers) {
+    await eventually(() => simulation.state().phones as Record<string, { sync: string }>, (phones) => phones[id]?.sync === 'in_sync');
+  }
+  simulation.updateSettings({ weighting: 'every' });
+});

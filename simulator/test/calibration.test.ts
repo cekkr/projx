@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
 import { Dsp } from 'appx-dsp';
 import { AcousticPlanner } from 'appx-node-helper/spatial';
-import { capabilitiesOf, OBSERVATION_BAND } from '../src/party/alignment.ts';
+import { capabilitiesOf } from '../src/party/alignment.ts';
 import { runCalibration, type CalibrationReport } from '../src/calibration/run.ts';
+import { OMNIDIRECTIONAL } from '../src/world/propagation.ts';
 import { hillScene, PROBES, type Scene } from '../src/world/scene.ts';
 
 let dsp: Dsp;
@@ -26,7 +27,13 @@ function quietField(mode: Scene['calibrationMode'] = 'probe'): Scene {
   scene.probe = PROBES.audible!;
   scene.estimator.temperatureC = scene.air.temperatureC;
   const keep = new Map<string, [number, number]>([['pa', [0, -22]], ['ref', [0, 0]], ['p1', [-18, 8]], ['p2', [20, 12]], ['p3', [-10, -15]]]);
-  scene.devices = scene.devices.filter((device) => keep.has(device.id));
+  // Output latencies decide when devices sharing an announce slot actually sound.
+  const latencies = new Map([['ref', 0.04], ['p1', 0.21], ['p2', 0.06], ['p3', 0.18]]);
+  // Phones play through their own, omnidirectional loudspeakers: these tests measure ranging, not
+  // radiation patterns.
+  scene.devices = scene.devices.filter((device) => keep.has(device.id))
+    .map(({ external: _external, ...device }) => device.kind === 'pa' ? device
+      : { ...device, directivity: OMNIDIRECTIONAL, outputLatencyS: latencies.get(device.id)! });
   for (const device of scene.devices) [device.x, device.y] = keep.get(device.id)!;
   return scene;
 }
@@ -72,6 +79,34 @@ test('coded announces range every pair as well as one probe per slot, in 3 slots
       assert.ok(Math.abs(pair.errorM!) < 0.08, `${pair.a}–${pair.b}: ${pair.errorM} m`);
     }
   }
+});
+
+test('a dancing phone: Doppler hides its announces unless microphones search reading rates', () => {
+  const run = (search: boolean) => {
+    const scene = quietField('announce');
+    scene.estimator.dopplerSearch = search;
+    scene.devices.find((device) => device.id === 'p1')!.velocity = { x: 1.2, y: 0 };
+    return runCalibration(scene, dsp);
+  };
+  const ranged = (report: CalibrationReport) => report.pairs.filter((pair) => (pair.a === 'p1' || pair.b === 'p1') && pair.estimatedM !== null);
+  // At 0.4 to 1.2 m/s of closing speed the copies are 1000 to 3500 ppm off their references. The
+  // matched filter then peaks at the wrong lag: ranges come out metres wrong rather than missing.
+  const blind = run(false);
+  assert.ok(ranged(blind).some((pair) => pair.rejected || Math.abs(pair.errorM!) > 0.5), JSON.stringify(ranged(blind)));
+  const searching = run(true);
+  assert.equal(searching.announce?.misidentified, 0);
+  assert.equal(ranged(searching).length, 4, JSON.stringify(searching.pairs));
+  for (const pair of ranged(searching)) {
+    assert.ok(!pair.rejected && Math.abs(pair.errorM!) < (pair.method === 'two-way' ? 0.1 : 0.5), JSON.stringify(pair));
+  }
+  // The matching rate gives most paths' closing speed to a few centimetres per second. Up-chirp chips on
+  // a linear hop pattern trade delay for Doppler along a ridge, so a rate can also land up to the edge
+  // of the window the shared velocities predict (±0.3 m/s here).
+  const moving = searching.announce!.moving.filter((entry) => entry.emitterId === 'p1' || entry.receiverId === 'p1');
+  assert.ok(moving.length >= 6, JSON.stringify(moving));
+  const errors = moving.map((entry) => Math.abs(entry.estimatedRadialMps - entry.trueRadialMps)).sort((a, b) => a - b);
+  assert.ok(errors[errors.length >> 1]! < 0.05, JSON.stringify(moving));
+  assert.ok(errors.at(-1)! < 0.35, JSON.stringify(moving));
 });
 
 test('§9 observations: propagation times from ranging, the floor reference never an emitter', () => {
@@ -126,7 +161,7 @@ test('the planner aligns only what it can verify: poor clock sync leaves phones 
         ...capabilitiesOf(device, scene.paLookaheadS),
         observations: (report.observations[device.id] ?? []).map((observation) => ({
           peerId: observation.emitterId,
-          band: OBSERVATION_BAND,
+          band: observation.band,
           propagationNanos: Math.round(observation.propagationS * 1e9),
           sigmaNanos: Math.round(observation.sigmaS * 1e9),
           ageNanos: 0,
@@ -134,11 +169,14 @@ test('the planner aligns only what it can verify: poor clock sync leaves phones 
         })),
       }, 0);
     }
-    return { plans: planner.solve(0), status: planner.status() };
+    return { plans: planner.solve(0), status: planner.status(), scene };
   };
-  // ±1.4 ms of sync residual: no one-way PA time can be checked to 1 ms, and phones hear only
-  // themselves loudly enough, so nobody is aligned.
-  assert.equal(planFor(1).plans.size, 0);
+  // ±1.4 ms of sync residual: a one-way PA time can be checked to 1 ms (κσ ≤ ε_t) only for a phone
+  // whose own sync happens to be good, so the phones with poor sync are all left out.
+  const poor = planFor(1);
+  const verifiable = (id: string) => 2 * poor.scene.devices.find((device) => device.id === id)!.clockUncertaintyS <= 0.001;
+  assert.ok([...poor.plans.keys()].every((id) => id === 'pa' || verifiable(id)), [...poor.plans.keys()].join());
+  assert.ok(poor.plans.size <= 2, [...poor.plans.keys()].join());
   const good = planFor(0.3);
   assert.equal(good.status.coherent, true);
   assert.ok(good.plans.has('pa') && good.plans.size >= 4, [...good.plans.keys()].join());
