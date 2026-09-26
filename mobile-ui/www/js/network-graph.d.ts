@@ -4,10 +4,13 @@ export interface NetworkNode {
   description?: string;
   tone?: 'neutral' | 'live' | 'busy' | 'danger' | 'muted';
   selectable?: boolean;
+  ring?: 'inner' | 'outer';
+  aggregate?: boolean;
 }
 export interface NetworkLink { source: string; target: string; kind?: 'connected' | 'reachable' }
 export interface NetworkModel { nodes: NetworkNode[]; links: NetworkLink[]; centerId: string; label: string }
 export function layoutNetwork(nodes: NetworkNode[], links: NetworkLink[], centerId: string): {
+  size: number;
   nodes: (NetworkNode & { x: number; y: number; connections: number })[];
   links: NetworkLink[];
 };

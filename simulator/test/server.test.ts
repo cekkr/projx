@@ -64,6 +64,14 @@ test('the DJ app takes over the booth and simulated phones join it automatically
   const peers = messages.filter((message) => message.type === 'session.peers').at(-1)!;
   assert.ok(peers.peers.filter((peer: any) => peer.role === 'speaker').length >= 1);
 
+  assert.equal((await bridge('p1', 'party.join', { sessionCode: created.sessionCode })).ok, true);
+  const connected = (await bridge('p1', 'party.nearby')).result;
+  const map = connected.joined.peerMap;
+  assert.deepEqual(Object.keys(map).sort(), ['fartherCount', 'nearby', 'unlocatedCount']);
+  for (const peer of map.nearby) assert.deepEqual(Object.keys(peer).sort(), ['name', 'peerId', 'sync']);
+  assert.equal(map.nearby.length + map.fartherCount + map.unlocatedCount, connected.joined.speakerCount - 1);
+  assert.ok(connected.sets.every((set: any) => !('peerMap' in set)));
+
   // A phone driven by its screen can leave, and is then not pulled back in automatically.
   assert.equal((await bridge('p1', 'party.leave')).ok, true);
   const snapshot = (await bridge('p1', 'party.nearby')).result;

@@ -35,6 +35,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     ok &&= passed;
     details.push(`${passed ? 'ok  ' : 'FAIL'} ${message}`);
   };
+  check(document.title === 'AppX DJ Set', 'window document title is AppX DJ Set');
 
   try {
     let selected = '';
@@ -63,6 +64,9 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     ] };
     panel.update(fixture);
     check(!panel.element.hidden && panel.element.querySelectorAll('.graph-node').length === 2, 'network panel renders live membership');
+    panel.update({ ...fixture, peers: Array.from({ length: 200 }, (_, i) => ({ peerId: `p${i}`, role: 'speaker' as const, name: `Phone ${i}` })) });
+    check(panel.element.querySelectorAll('.graph-node').length === 201 && panel.element.querySelectorAll('.graph-edge').length === 200,
+      'complete DJ map renders all 200 speakers without truncation');
     panel.update({ ...fixture, peers: [] });
     check(panel.element.querySelectorAll('.graph-edge').length === 0, 'network panel removes a departed speaker');
     panel.update(idleStatus());
@@ -87,12 +91,26 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     } });
     await Promise.resolve();
     const connect = mobileRoot.querySelector<HTMLButtonElement>('.connect-party')!;
-    check(mobileRoot.querySelectorAll('.graph-node').length === 2 && !connect.disabled, 'mobile map uses the native snapshot');
+    check(mobileRoot.querySelectorAll('.graph-node').length === 4 && !connect.disabled, 'mobile map uses the native snapshot');
     connect.click();
     connect.click();
     check(joins === 1 && connect.disabled, 'mobile connect prevents duplicate joins');
     cleanupMobile();
     releaseJoin();
+    mobileRoot.replaceChildren();
+    cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: false, declined: new Set() }, party: {
+      preview: false,
+      nearby: async () => ({ location: 'ready', sets: [], joined: { ...set, sync: 'in_sync', peerMap: {
+        nearby: [{ peerId: 'near-person', name: 'Near person', sync: 'in_sync' },
+          { peerId: 'private-far', name: 'Hidden far person', proximity: 'farther' }], fartherCount: 10, unlocatedCount: 0,
+      } } }), join: async () => {}, leave: async () => {},
+    } });
+    await Promise.resolve();
+    check(mobileRoot.textContent!.includes('Near person') && !mobileRoot.textContent!.includes('Hidden far person'),
+      'joined mobile map shows nearby detail and hides farther identities');
+    mobileRoot.querySelector<HTMLButtonElement>('button.secondary.connect-party')!.click();
+    check(!mobileRoot.textContent!.includes('Near person'), 'leaving removes nearby peer details immediately');
+    cleanupMobile();
     mobileRoot.replaceChildren();
     cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: true, declined: new Set() }, party: {
       preview: false,

@@ -126,6 +126,7 @@ export function renderPlayer(root, { party, player }) {
       return;
     }
     leaving = false;
+    if (snapshot) snapshot = { ...snapshot, joined: null };
     if (!stopped) await poll();
   }
 
@@ -144,10 +145,11 @@ export function renderPlayer(root, { party, player }) {
       heroBody.replaceChildren(...heroContent(phase, pendingName));
     }
     const target = selectedParty(snapshot, selectedCode);
-    graph.update(mobileNetwork(unsupported ? null : snapshot, target?.sessionCode), target && !snapshot?.joined ? `party:${target.sessionCode}` : null);
+    const mapSnapshot = snapshot && (leaving || pendingCode) ? { ...snapshot, joined: null } : snapshot;
+    graph.update(mobileNetwork(unsupported ? null : mapSnapshot, target?.sessionCode), target && !snapshot?.joined ? `party:${target.sessionCode}` : null);
     mapNote.textContent = snapshot?.joined
-      ? 'Your party connection · member positions unavailable'
-      : (snapshot?.sets.length > 8 ? '8 parties shown · ' : '') + 'Schematic view · directions and positions unavailable';
+      ? (snapshot.joined.peerMap ? 'Nearby peers shown · farther peers grouped for privacy' : 'Peer details unavailable · anonymous count only')
+      : (snapshot?.sets.length > 4 ? '4 parties shown · ' : '') + 'Anonymous peer preview · schematic positions';
     selection.textContent = snapshot?.joined || unsupported ? '' : target
       ? `${target.name} · ${target.reachable ? 'In reach' : 'Out of reach'}` : 'Find your people. Join their sound.';
     connectButton.hidden = !!snapshot?.joined;

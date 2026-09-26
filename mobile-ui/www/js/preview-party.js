@@ -28,7 +28,10 @@ export function createPreviewParty({ now = () => performance.now() } = {}) {
       const sets = PREVIEW_SETS.map((set) => (set === joined.set ? { ...set, speakerCount: set.speakerCount + 1 } : set));
       const elapsed = now() - joined.at;
       const sync = elapsed < CALIBRATING_AFTER_MS ? 'joining' : elapsed < IN_SYNC_AFTER_MS ? 'calibrating' : 'in_sync';
-      return { location: 'ready', sets, joined: { ...sets.find((set) => set.sessionCode === joined.set.sessionCode), sync } };
+      return { location: 'ready', sets, joined: { ...sets.find((set) => set.sessionCode === joined.set.sessionCode), sync, peerMap: { nearby: [
+        { peerId: 'preview-near-1', name: 'Alex', sync },
+        { peerId: 'preview-near-2', name: 'Sam', sync },
+      ], fartherCount: Math.max(0, joined.set.speakerCount - 2), unlocatedCount: 0 } } };
     },
     async join(sessionCode) {
       const code = String(sessionCode).trim().toUpperCase();

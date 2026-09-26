@@ -27,7 +27,7 @@ document.getElementById('app')!.append(
     h('details', { class: 'step folded' },
       h('summary', {}, h('span', {}, 'Network'), party.networkSummary), party.network),
     h('details', { class: 'step folded' }, h('summary', {}, h('span', {}, 'Spectrum')), music.spectrum),
-    h('footer', { class: 'muted' }, `AppX DJ ${info.version} · Electron ${info.electron} · ${info.platform}`)),
+    h('footer', { class: 'muted' }, `AppX DJ Set ${info.version} · Electron ${info.electron} · ${info.platform}`)),
 );
 
 if (info.smokeTest) {

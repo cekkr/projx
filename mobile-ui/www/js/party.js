@@ -34,8 +34,25 @@ export function normalizeSnapshot(value) {
   return {
     location,
     sets,
-    joined: joined && { ...joined, sync: SYNC_STATES.has(value.joined.sync) ? value.joined.sync : 'joining' },
+    joined: joined && { ...joined, ...(value.joined.peerMap ? { peerMap: normalizePeerMap(value.joined.peerMap, location) } : {}), sync: SYNC_STATES.has(value.joined.sync) ? value.joined.sync : 'joining' },
   };
+}
+
+/** Allowlist only privacy-filtered nearby peers. No geometry enters the UI model. */
+export function normalizePeerMap(value, location = 'unavailable') {
+  const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const raw = Array.isArray(value?.nearby) ? value.nearby : [];
+  const nearby = new Map();
+  let hidden = 0;
+  for (const peer of raw) {
+    if (!peer || typeof peer.peerId !== 'string' || !peer.peerId || peer.peerId.length > 128) continue;
+    // A far/unknown entry must never be promoted by an accidental producer extension.
+    if (location !== 'ready' || (peer.proximity !== undefined && peer.proximity !== 'nearby')) { hidden++; continue; }
+    nearby.set(peer.peerId, { peerId: peer.peerId,
+      name: typeof peer.name === 'string' ? peer.name.trim().slice(0, 40) : '',
+      sync: SYNC_STATES.has(peer.sync) ? peer.sync : 'joining' });
+  }
+  return { nearby: [...nearby.values()], fartherCount: count(value?.fartherCount), unlocatedCount: count(value?.unlocatedCount) + hidden };
 }
 
 function normalizeSet(value) {
@@ -45,7 +62,7 @@ function normalizeSet(value) {
   return {
     sessionCode: value.sessionCode,
     name: typeof value.name === 'string' && value.name.trim() ? value.name.trim() : 'Unnamed party',
-    speakerCount: Number.isFinite(value.speakerCount) ? value.speakerCount : 0,
+    speakerCount: Number.isSafeInteger(value.speakerCount) && value.speakerCount >= 0 ? value.speakerCount : 0,
     distanceMeters: Number.isFinite(value.distanceMeters) ? value.distanceMeters : null,
     reachable: value.reachable === true,
   };

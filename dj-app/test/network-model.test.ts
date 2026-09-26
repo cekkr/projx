@@ -35,11 +35,11 @@ test('leaves, helper loss and stop remove stale peers and links', () => {
   assert.deepEqual(partyNetwork(idleStatus()).links, []);
 });
 
-test('large sessions keep the selected member visible with a bounded diagram', () => {
+test('large sessions show every member with no truncation', () => {
   const status = live();
   status.peers = Array.from({ length: 200 }, (_, i) => ({ peerId: String(i), role: 'speaker', name: `Phone ${i}` }));
-  const model = partyNetwork(status, 'peer:199');
-  assert.equal(model.nodes.length, 13);
-  assert.equal(model.links.length, 12);
+  const model = partyNetwork(status);
+  assert.equal(model.nodes.length, 201);
+  assert.equal(model.links.length, 200);
   assert.ok(model.nodes.some((node) => node.id === 'peer:199'));
 });

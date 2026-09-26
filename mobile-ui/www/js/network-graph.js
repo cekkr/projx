@@ -11,13 +11,27 @@ export function layoutNetwork(nodes, links, centerId) {
       graph.addEdge(link.source, link.target);
     }
   }
-  const outer = [...graph.nodes].filter((id) => id !== centerId).sort();
-  const positions = new Map([[centerId, { x: 180, y: 180 }]]);
-  outer.forEach((id, index) => {
-    const angle = -Math.PI / 2 + index * 2 * Math.PI / outer.length;
-    positions.set(id, { x: 180 + 116 * Math.cos(angle), y: 180 + 116 * Math.sin(angle) });
-  });
+  const inner = [...unique.values()].filter((node) => node.id !== centerId && node.ring === 'inner').map((node) => node.id).sort();
+  const outer = [...unique.values()].filter((node) => node.id !== centerId && node.ring !== 'inner').map((node) => node.id).sort();
+  // Expand the canvas rather than dropping peers. Each additional ring has room for its labels.
+  const rings = [];
+  for (let offset = 0, radius = 116; offset < outer.length; radius += 100) {
+    const capacity = Math.max(8, Math.floor(2 * Math.PI * radius / 100));
+    const ids = outer.slice(offset, offset + capacity);
+    rings.push({ ids, radius });
+    offset += ids.length;
+  }
+  const size = Math.max(360, 2 * ((rings.at(-1)?.radius ?? 116) + 64));
+  const center = size / 2;
+  const positions = new Map([[centerId, { x: center, y: center }]]);
+  for (const { ids, radius } of [{ ids: inner, radius: 64 }, ...rings]) {
+    ids.forEach((id, index) => {
+      const angle = -Math.PI / 2 + index * 2 * Math.PI / ids.length;
+      positions.set(id, { x: center + radius * Math.cos(angle), y: center + radius * Math.sin(angle) });
+    });
+  }
   return {
+    size,
     nodes: [...unique.values()].map((node) => ({ ...node, ...positions.get(node.id), connections: graph.getNeighbors(node.id).length })),
     links: graph.edges.map(({ u, v }) => ({
       source: u, target: v,
@@ -46,10 +60,14 @@ export function createNetworkGraph(onSelect = () => {}) {
       key = nextKey;
       const focused = element.contains(document.activeElement) ? document.activeElement?.getAttribute('data-node-id') : null;
       const laid = layoutNetwork(model.nodes, model.links, model.centerId);
+      element.setAttribute('viewBox', `0 0 ${laid.size} ${laid.size}`);
+      element.setAttribute('width', String(laid.size));
+      element.setAttribute('height', String(laid.size));
+      const center = laid.size / 2;
       const byId = new Map(laid.nodes.map((node) => [node.id, node]));
       const children = [svg('title', {}, model.label),
-        svg('circle', { cx: 180, cy: 180, r: 116, class: 'graph-ring' }),
-        svg('circle', { cx: 180, cy: 180, r: 64, class: 'graph-ring graph-ring-inner' })];
+        svg('circle', { cx: center, cy: center, r: 116, class: 'graph-ring' }),
+        svg('circle', { cx: center, cy: center, r: 64, class: 'graph-ring graph-ring-inner' })];
       for (const link of laid.links) {
         const from = byId.get(link.source);
         const to = byId.get(link.target);
@@ -59,6 +77,7 @@ export function createNetworkGraph(onSelect = () => {}) {
         const group = svg('g', {
           transform: `translate(${node.x} ${node.y})`, class: 'graph-node',
           'data-node-id': node.id, 'data-tone': node.tone ?? 'neutral',
+          'data-aggregate': String(node.aggregate === true),
           'data-selected': String(node.id === selectedId),
           role: node.selectable ? 'button' : 'img',
           'aria-label': node.description ?? node.label,

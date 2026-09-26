@@ -183,3 +183,10 @@ footer { font-size: 13px; text-align: center; padding-bottom: 8px; }
   .stat-value { font-size: 28px; }
   .main-action { min-width: 180px; }
 }
+
+.network-map-column { min-width: 0; }
+.network-viewport { overflow: auto; max-height: 560px; border: 1px solid var(--border); border-radius: 12px; }
+.party-network .network-viewport .network-graph { width: 100%; height: auto; max-width: none; margin: 0; }
+.party-network .network-viewport[data-zoom='detail'] .network-graph { width: auto; }
+.network-map-column > button { margin-top: 8px; min-height: 44px; }
+.network-viewport:focus-visible { outline: 2px solid var(--accent); }

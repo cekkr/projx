@@ -1,4 +1,4 @@
-.network-graph { display: block; width: 100%; max-width: 480px; margin: auto; overflow: visible; }
+.network-graph { display: block; width: 100%; height: auto; max-width: 480px; margin: auto; overflow: visible; }
 .graph-ring { fill: none; stroke: var(--border); stroke-width: 1; }
 .graph-ring-inner { stroke-dasharray: 3 6; }
 .graph-edge { stroke: var(--live); stroke-width: 2; opacity: .65; }
@@ -13,3 +13,5 @@
 .graph-node[role='button'] { cursor: pointer; outline: none; }
 .graph-node[data-selected='true'] .graph-hit { stroke: var(--accent); }
 .graph-node:focus-visible .graph-hit { stroke: var(--text); stroke-width: 3; }
+
+.graph-node[data-aggregate='true'] .graph-dot { fill: var(--surface); stroke: var(--muted); stroke-dasharray: 3 2; }

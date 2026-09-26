@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { layoutNetwork } from '../www/js/network-graph.js';
 import { mobileNetwork, selectedParty } from '../www/js/party-map.js';
+import { normalizeSnapshot } from '../www/js/party.js';
 
 const near = { sessionCode: 'NEAR22', name: 'Nearby', speakerCount: 4, reachable: true };
 const far = { sessionCode: 'FAR222', name: 'Far', speakerCount: 20, reachable: false };
 
 test('discovery displays only reported parties, with reach distinct from connections', () => {
   const model = mobileNetwork({ sets: [near, far] });
-  assert.equal(model.nodes.length, 3);
-  assert.deepEqual(model.links, [{ source: 'you', target: 'party:NEAR22', kind: 'reachable' }]);
+  assert.equal(model.nodes.length, 6);
+  assert.deepEqual(model.links.filter((link) => link.source === 'you'), [{ source: 'you', target: 'party:NEAR22', kind: 'reachable' }]);
   assert.equal(model.nodes[2].tone, 'muted');
   assert.equal(selectedParty({ sets: [far, near] }, null), near);
   assert.equal(selectedParty({ sets: [far, near] }, far.sessionCode), far);
@@ -18,7 +19,7 @@ test('discovery displays only reported parties, with reach distinct from connect
 
 test('joined view includes this phone and its party, without fabricating member locations', () => {
   const model = mobileNetwork({ sets: [near, far], joined: { ...near, sync: 'in_sync' } });
-  assert.deepEqual(model.nodes.map((node) => node.id), ['you', 'party:NEAR22']);
+  assert.deepEqual(model.nodes.map((node) => node.id), ['you', 'party:NEAR22', 'other-speakers']);
   assert.equal(model.nodes[1].tone, 'live');
   assert.equal(model.nodes[1].selectable, false);
   assert.equal(model.links[0].kind, 'connected');
@@ -46,7 +47,7 @@ test('graph-js deduplicates nodes and adjacency; missing endpoints and self-link
 
 test('discovery graph stays bounded and coordinates are stable when reports reorder', () => {
   const sets = Array.from({ length: 100 }, (_, i) => ({ ...near, sessionCode: `code${i}` }));
-  assert.equal(mobileNetwork({ sets }).nodes.length, 9);
+  assert.equal(mobileNetwork({ sets }).nodes.length, 8);
   assert.ok(mobileNetwork({ sets }, 'code99').nodes.some((node) => node.id === 'party:code99'));
   const model = mobileNetwork({ sets: [near, far] });
   const a = layoutNetwork(model.nodes, model.links, model.centerId);
@@ -56,4 +57,44 @@ test('discovery graph stays bounded and coordinates are stable when reports reor
     assert.equal(node.x, other.x);
     assert.equal(node.y, other.y);
   }
+});
+
+test('before joining even supplied peer identities and geometry cannot enter the graph', () => {
+  const snapshot = normalizeSnapshot({ location: 'ready', sets: [{ ...near, peerMap: {
+    nearby: [{ peerId: 'secret', name: 'Private name', x: 123.456, y: 876.543 }], fartherCount: 2,
+  } }] });
+  const model = mobileNetwork(snapshot);
+  const json = JSON.stringify(model);
+  for (const forbidden of ['secret', 'Private name', '123.456', '876.543']) assert.ok(!json.includes(forbidden));
+  assert.equal(model.nodes.filter((node) => node.id.startsWith('preview:')).length, 3);
+});
+
+test('joined graphs retain nearby sync detail but never far identities or geometry', () => {
+  const snapshot = normalizeSnapshot({ location: 'ready', joined: { ...near, sync: 'in_sync', peerMap: {
+    nearby: [
+      { peerId: 'near1', name: 'Alex', sync: 'in_sync', x: 123.456, bearing: 23.6 },
+      { peerId: 'far-secret', name: 'Private far name', proximity: 'farther', sync: 'in_sync', x: 789 },
+    ], fartherCount: 20, unlocatedCount: 1, farPeers: [{ name: 'Secret list' }],
+  } } });
+  assert.deepEqual(snapshot.joined.peerMap, {
+    nearby: [{ peerId: 'near1', name: 'Alex', sync: 'in_sync' }], fartherCount: 20, unlocatedCount: 2,
+  });
+  const model = mobileNetwork(snapshot);
+  assert.equal(model.nodes.find((node) => node.id === 'nearby:near1').tone, 'live');
+  assert.equal(model.nodes.find((node) => node.id === 'farther').label, '20 farther');
+  const json = JSON.stringify(model);
+  for (const secret of ['123.456', '23.6', 'far-secret', 'Private far name', 'Secret list']) assert.ok(!json.includes(secret));
+  snapshot.location = 'denied';
+  assert.ok(!JSON.stringify(mobileNetwork(snapshot)).includes('Alex'));
+  assert.ok(!JSON.stringify(mobileNetwork({ location: 'ready', sets: [near], joined: null })).includes('near1'));
+});
+
+test('large complete graphs expand the canvas and keep every node and edge in bounds', () => {
+  const nodes = [{ id: 'host', label: 'Host' }, ...Array.from({ length: 200 }, (_, i) => ({ id: `p${i}`, label: `Peer ${i}` }))];
+  const layout = layoutNetwork(nodes, nodes.slice(1).map((node) => ({ source: 'host', target: node.id })), 'host');
+  assert.equal(layout.nodes.length, 201);
+  assert.equal(layout.links.length, 200);
+  assert.ok(layout.size > 360);
+  assert.ok(layout.nodes.every((node) => node.x >= 40 && node.y >= 40 && node.x <= layout.size - 40 && node.y <= layout.size - 40));
+  assert.equal(new Set(layout.nodes.map((node) => `${node.x},${node.y}`)).size, 201);
 });

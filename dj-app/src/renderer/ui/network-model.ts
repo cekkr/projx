@@ -2,13 +2,9 @@ import type { NetworkModel, NetworkNode } from 'appx-mobile-ui/network-graph';
 import type { PartyStatus } from '../../shared/ipc.ts';
 
 /** The helper's membership topology. These links do not claim acoustic or direct P2P paths. */
-export function partyNetwork(status: PartyStatus, selectedId = 'helper'): NetworkModel {
+export function partyNetwork(status: PartyStatus): NetworkModel {
   if (status.state !== 'live') return { nodes: [], links: [], centerId: 'helper', label: 'No live party' };
-  const speakers = status.peers.filter((peer) => peer.role === 'speaker');
-  const visible = speakers.slice(0, 12);
-  const selected = speakers.find((peer) => `peer:${peer.peerId}` === selectedId);
-  if (selected && !visible.includes(selected)) visible[visible.length - 1] = selected;
-  const peers = [...status.peers.filter((peer) => peer.role === 'host'), ...visible];
+  const peers = status.peers;
   const nodes: NetworkNode[] = [{ id: 'helper', label: status.mode?.kind === 'remote' ? 'Remote helper' : 'LAN helper', tone: 'live', selectable: true }];
   for (const peer of peers) {
     const alignment = status.alignment?.speakers.find((entry) => entry.peerId === peer.peerId);

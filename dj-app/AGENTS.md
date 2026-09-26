@@ -2,7 +2,7 @@
 
 Scope: everything under `dj-app/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-The **DJ app** is the cross-platform desktop application (Electron: macOS, Windows, Linux) that the DJ uses to create the party (the "rave party instance") and transmit the music to the speaker phones. It is the session **host**.
+The **DJ app** is the cross-platform desktop application (Electron: macOS, Windows, Linux) that the DJ uses to create the party (the "rave party instance") and transmit the music to the speaker phones. It is the session **host**. The application and window title are **AppX DJ Set**.
 
 **Status:**
 
@@ -192,15 +192,15 @@ Registers the `appx-analyzer` processor.
 
 ### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)
 
-`partyNetwork` maps live `PartyStatus` to the shared graph-js presentation model. The helper is central; edges represent real session membership through the helper, never P2P or acoustic links. At most twelve speakers are drawn, including the selected speaker; the inspector lists every peer. Plan acknowledgements control node tones. Non-live states clear the graph.
+`partyNetwork` maps live `PartyStatus` to the shared graph-js presentation model. The helper is central; edges represent real session membership through the helper, never P2P or acoustic links. Every peer is drawn and available in the inspector; there is no speaker cap. Plan acknowledgements control node tones. Non-live states clear the graph.
 
 ### [`src/renderer/ui/network-panel.ts`](src/renderer/ui/network-panel.ts)
 
-`renderNetwork` draws the current network within Speakers, from the existing party subscription. Node and dropdown selection inspect peer IDs, helper connection and alignment state. Selection survives updates and resets when a peer leaves. No new IPC, disconnect command, or protocol is introduced.
+`renderNetwork` draws the current network within Speakers, from the existing party subscription. Node and dropdown selection inspect peer IDs, helper connection and alignment state. Selection survives updates and resets when a peer leaves. The complete map fits its viewport by default; Enlarge map enables scrolling at readable node size, and selecting a peer brings it into view. No new IPC, disconnect command, or protocol is introduced.
 
 ### [`test/network-model.test.ts`](test/network-model.test.ts)
 
-Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss, idle state, and large-session selection. The Electron smoke test also covers shared SVG rendering, safe text, keyboard selection, focus retention, and panel lifecycle.
+Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss, idle state, and complete 200-speaker membership. The Electron smoke test also covers shared SVG rendering, safe text, keyboard selection, focus retention, and panel lifecycle.
 
 ### [`src/renderer/ui/inputs-panel.ts`](src/renderer/ui/inputs-panel.ts)
 
@@ -226,8 +226,8 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 1. A tone at bin 43 (`43·fs/2048` Hz, amplitude 0.5) peaks at bin 43 with a −6.02 dBFS spectrum and peak, and a −9.03 dBFS RMS (±0.5 dB).
 2. A LAN party goes live with a valid code, with the embedded helper as its planner, and stops.
 3. `crossOriginIsolated` is true.
-4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel updates membership and hides when stopped.
-5. The shared mobile view renders native-shaped snapshots, blocks duplicate joins, and handles unavailable discovery without simulated data.
+4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel retains all 200 test speakers, updates membership and hides when stopped. The title is AppX DJ Set.
+5. The shared mobile view renders native-shaped snapshots, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
 

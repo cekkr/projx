@@ -7,22 +7,42 @@ export function renderNetwork() {
   let current: PartyStatus | undefined;
   let selected = 'helper';
   let rosterKey = '';
-  const graph = createNetworkGraph((id) => { selected = id; if (current) update(current); });
+  const graph = createNetworkGraph(inspect);
+  const viewport = h('div', { class: 'network-viewport', tabindex: 0, 'aria-label': 'Complete peer map; scroll when enlarged' }, graph.element);
+  const zoom = h('button', { type: 'button', class: 'secondary', 'aria-pressed': 'false' }, 'Enlarge map');
   const caption = h('p', { class: 'muted' });
   const picker = h('select', { 'aria-label': 'Inspect network member' });
   const details = h('p', { class: 'network-detail', role: 'status' });
   const element = h('section', { class: 'party-network', 'aria-label': 'Current network' },
-    h('div', {}, h('h3', {}, 'Current network'), caption, graph.element),
+    h('div', { class: 'network-map-column' }, h('h3', {}, 'Current network'), caption, viewport, zoom),
     h('div', { class: 'network-inspector' }, h('label', {}, 'Inspect connection', picker), details,
       h('p', { class: 'muted' }, 'Lines show helper connections. Positions are schematic.'),
       h('p', { class: 'muted' }, 'Speakers: green = plan accepted · Amber: waiting or out of sync · Red: plan refused')));
-  picker.addEventListener('change', () => { selected = picker.value; if (current) update(current); });
+  function revealSelected() {
+    if (viewport.dataset.zoom === 'detail') {
+      [...graph.element.querySelectorAll('[data-node-id]')].find((node) => node.getAttribute('data-node-id') === selected)
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+  function inspect(id: string) {
+    selected = id;
+    if (current) update(current);
+    revealSelected();
+  }
+  picker.addEventListener('change', () => inspect(picker.value));
+  zoom.addEventListener('click', () => {
+    const detailed = viewport.dataset.zoom !== 'detail';
+    viewport.dataset.zoom = detailed ? 'detail' : 'fit';
+    zoom.textContent = detailed ? 'Fit entire map' : 'Enlarge map';
+    zoom.setAttribute('aria-pressed', String(detailed));
+    revealSelected();
+  });
 
   function update(status: PartyStatus) {
     current = status;
     element.hidden = status.state !== 'live';
     if (!status.peers.some((peer) => `peer:${peer.peerId}` === selected)) selected = 'helper';
-    const model = partyNetwork(status, selected);
+    const model = partyNetwork(status);
     graph.update(model, selected);
     const key = JSON.stringify(status.peers);
     if (key !== rosterKey) {
@@ -32,7 +52,7 @@ export function renderNetwork() {
     }
     picker.value = selected;
     const count = status.peers.filter((peer) => peer.role === 'speaker').length;
-    caption.textContent = count > 12 ? `12 of ${count} speakers shown · select any member to inspect it` : `${count} ${count === 1 ? 'speaker' : 'speakers'} connected`;
+    caption.textContent = `${count} ${count === 1 ? 'speaker' : 'speakers'} connected · all peers shown`;
     const peer = status.peers.find((entry) => `peer:${entry.peerId}` === selected);
     const alignment = status.alignment?.speakers.find((entry) => entry.peerId === peer?.peerId);
     details.textContent = peer

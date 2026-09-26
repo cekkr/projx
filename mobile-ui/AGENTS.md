@@ -100,21 +100,21 @@ Discovery logic for the player screen, with no DOM access.
 
 - **Key symbols:**
   - `createPartySource(bridge)`: returns `{ preview, nearby(), join(sessionCode), leave() }`. In the apps it calls `party.nearby`, `party.join`, and `party.leave` ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)); in a browser it returns the preview source.
-  - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot.
+  - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot. Optional joined `peerMap` passes through `normalizePeerMap`: nearby identities and sync only, with farther/unlocated counts; geometry and discovery-time peer identities are discarded. Location unavailable hides individual peers.
   - `describePlayer(snapshot, { autoJoin, declined })`: returns `{ phase, autoJoinCode }`. The phase is `joined`, `location_off`, `locating`, `nearby`, `out_of_reach`, or `none`. `autoJoinCode` is the first set in reach that was not declined. It does no distance math: order and `reachable` come from native.
   - `POLL_INTERVAL_MS = 2000`: UI refresh only.
 - **Tests:** [`test/party.test.js`](test/party.test.js).
 
 ### [`www/js/preview-party.js`](www/js/preview-party.js)
 
-`createPreviewParty({ now })`: simulated parties for desktop-browser previews. It locates for 1.5 s, lists three canned sets (two in reach, one too far), and moves a joined set from `joining` through `calibrating` to `in_sync`. All values are canned, not computed.
+`createPreviewParty({ now })`: simulated parties for desktop-browser previews. It locates for 1.5 s, lists three canned sets (two in reach, one too far), and moves a joined set from `joining` through `calibrating` to `in_sync`. After joining it includes two nearby peers and an anonymous farther count. All values are canned, not computed.
 
 ### [`www/js/views/player.js`](www/js/views/player.js), [`www/js/views/player.d.ts`](www/js/views/player.d.ts)
 
 `renderPlayer`: the home screen. It returns a cleanup function; the declaration lets the Electron smoke test exercise this exact shared view.
 
 - **Parts:** a status header and schematic party map, a stable Connect to party / Leave party action, a nearby selection list, and the "Have a party code?" form. Settings uses the sketch’s top-right ellipsis.
-- The discovery map shows at most eight returned parties, including the selected one; the list retains all. Dashed edges mean in reach, solid edges mean joined. The joined view shows only this phone and its party: the bridge provides no peer topology, coordinates, bearings, or public/private flags. Never invent these.
+- The discovery map shows at most four returned parties, including the selected one; the list retains all. The selected party has up to two anonymous speaker markers and a remainder count. After joining, optional privacy-filtered `peerMap` shows up to six nearby peers with sync status, plus aggregated remaining nearby, farther and unlocated peers. Missing details fall back to an anonymous count. Leaving clears identities immediately. Dashed edges mean in reach; other edges show party membership, never measured P2P links. All positions are schematic. The planned bridge contract is in BRIDGE §4; native discovery remains unavailable.
 - Selecting a node or list item only selects; Connect performs the join. Existing auto-join still follows §8. Out-of-reach selections cannot connect. Empty discovery offers the code fallback.
 - Graph selection supports touch and keyboard, uses text nodes for untrusted names, and preserves focus across updates. Join/leave operations invalidate outstanding polls, disable duplicate actions, and ignore replies after route cleanup.
 - **Behavior:**
@@ -127,11 +127,11 @@ Discovery logic for the player screen, with no DOM access.
 
 ### [`www/js/network-graph.js`](www/js/network-graph.js), [`www/js/network-graph.d.ts`](www/js/network-graph.d.ts)
 
-Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on a stable schematic ring around the center. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
+Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on stable schematic concentric rings around the center, expanding the SVG for large sessions without dropping members. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
 
 ### [`www/js/party-map.js`](www/js/party-map.js)
 
-Pure `mobileNetwork` and `selectedParty` presentation models for discovery and joined states. Only existing snapshot fields are used; no bridge changes.
+Pure `mobileNetwork` and `selectedParty` presentation models for discovery and joined states. Uses discovered counts before joining and the optional privacy-filtered joined peer map afterward. Never derives physical positions; farther and unknown peers have no individual nodes.
 
 ### [`www/css/network-graph.css`](www/css/network-graph.css)
 
@@ -147,7 +147,7 @@ Generated local bundle exporting graph-js’s `Graph`, plus upstream MIT and Apa
 
 ### [`test/network-graph.test.js`](test/network-graph.test.js)
 
-Tests discovery versus joined edges, empty states, selection, bounded diagrams, stable layout, invalid edges and graph-js adjacency. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with mobile snapshot rendering, duplicate-join prevention, route cleanup and the unsupported-native state.
+Tests discovery versus joined edges, anonymous previews, privacy filtering, location denial, leave cleanup, empty states, selection, bounded mobile diagrams, complete 200-peer layouts, invalid edges and graph-js adjacency. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with mobile snapshot rendering, duplicate-join prevention, route cleanup and the unsupported-native state.
 
 ### [`www/js/views/settings.js`](www/js/views/settings.js)
 

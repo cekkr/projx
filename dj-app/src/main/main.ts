@@ -7,6 +7,8 @@ import { IPC, type AppInfo, type SmokeReport } from '../shared/ipc.ts';
 import { APP_ORIGIN, APP_SCHEME, mimeType, resolveAppFile, SECURITY_HEADERS, START_URL } from './app-files.ts';
 import { parsePartyMode, PartyService } from './party.ts';
 
+app.setName('AppX DJ Set');
+
 const smokeTest = process.argv.includes('--smoke-test');
 const rendererRoot = join(__dirname, 'renderer');
 
@@ -120,7 +122,7 @@ function createWindow(): void {
     minHeight: 600,
     show: false,
     backgroundColor: '#050507',
-    title: 'AppX DJ',
+    title: 'AppX DJ Set',
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,

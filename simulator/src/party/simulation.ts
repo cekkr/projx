@@ -20,6 +20,7 @@ import { heightAt, onGround } from '../world/terrain.ts';
 import { AlignmentClient, capabilitiesOf, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
 import { nearbySets, type PartyFootprint } from './reach.ts';
+import { privatePeerMap, type LocatedPeer } from './peer-map.ts';
 import { classifySpeakers, followFlow, type Following, type SpeakerWeight } from './weights.ts';
 
 export type SyncState = 'joining' | 'calibrating' | 'in_sync';
@@ -595,10 +596,19 @@ export class Simulation {
     const joinedParty = phone.sessionCode ? this.parties().find((party) => party.sessionCode === phone.sessionCode) : undefined;
     const joinedSet = joinedParty && (sets.find((set) => set.sessionCode === joinedParty.sessionCode)
       ?? { sessionCode: joinedParty.sessionCode, name: joinedParty.name, speakerCount: joinedParty.speakerCount, distanceMeters: null, reachable: true });
+    const peers: LocatedPeer[] = [];
+    for (const id of joinedParty?.phoneIds ?? []) {
+      if (id === deviceId) continue;
+      const member = this.scene.devices.find((entry) => entry.id === id);
+      const state = this.#phones.get(id);
+      if (member && state?.peer) peers.push({ peerId: state.peer.peerId, name: member.name,
+        sync: state.sync, x: member.x, y: member.y });
+    }
     return {
       location: device.locationOff ? 'denied' : 'ready',
       sets,
-      joined: joinedSet ? { ...joinedSet, sync: phone.sync } : null,
+      joined: joinedSet ? { ...joinedSet, sync: phone.sync,
+        peerMap: privatePeerMap(device, peers, Math.max(0, joinedSet.speakerCount - 1)) } : null,
     };
   }
 

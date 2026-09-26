@@ -142,6 +142,10 @@ Entry point. `SIM_PORT` (default 8790) sets the dashboard port and `SIM_HELPER_P
   - Bluetooth phones declare the bands their output check measured, not their built-in loudspeaker's.
 - **Bridge:** `bridge(deviceId, method, params)` implements `app.info` and `party.nearby`/`join`/`leave`, with `invalid_params`, helper error codes, and `unknown_method`.
 
+### [`src/party/peer-map.ts`](src/party/peer-map.ts)
+
+`privatePeerMap` filters joined peers before a phone bridge response. Only peers within the prototype horizontal 25 m threshold retain connection-random IDs, names and sync; farther peers become a count, and missing position or denied location becomes an unlocated count. No coordinates, bearings, distances or farther identities cross this boundary. The viewer is excluded. This is a simulator prototype of BRIDGE §4, not native discovery or an acoustic reach rule.
+
 ### [`src/party/helper-peer.ts`](src/party/helper-peer.ts)
 
 `HelperPeer.connect(url)` waits for `welcome`. It also provides `request(message, replyType)`, which rejects on `error` with a `HelperError`, `send`, `onMessage`, and `close`.
@@ -232,7 +236,8 @@ Oracle copy of the cores' `DelayTransition` and `DelayTrajectory` (§9.6), teste
 - `trajectory.test.ts`: the oracle transitions against the cores' vectors.
 - `alignment.test.ts`: end to end on the hill: reports, helper plans, acknowledgements, spreads under 1 ms at every measuring microphone (over 50 ms unaligned), phone sync states, and the planned field; then `weighting: 'follow'`: only the PA planned, followers in sync without plans, under 1 ms at every microphone, fewer observations for the planner.
 - `reach.test.ts`: reach growing with speakers, ordering, and self-exclusion.
-- `server.test.ts`: the bridge methods and errors, DJ-app booth takeover with auto-joining phones, the injected phone page, path traversal, and settings validation.
+- `peer-map.test.ts`: nearby boundary, farther identity/geometry removal, movement privacy, missing coordinates and location denial.
+- `server.test.ts`: the bridge methods and errors, DJ-app booth takeover with auto-joining phones and privacy-filtered joined peer snapshots, the injected phone page, path traversal, and settings validation.
 
 ## Commands
 

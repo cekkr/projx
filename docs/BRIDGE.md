@@ -75,6 +75,19 @@ Status: **Planned**, not part of bridge version 1. The player screen ([`mobile-u
 
 A **set** is `{ "sessionCode": string, "name": string, "speakerCount": number, "distanceMeters": number | null, "reachable": boolean }`. It contains no coordinates: location stays on the device.
 
+#### Peer previews and privacy (UI / simulator prototype)
+
+Before joining, the graph uses only `speakerCount` to draw anonymous speaker markers and an aggregate remainder. These are a count illustration, not individual identities or positions. Discovery must return only parties the viewer may discover.
+
+A joined set may additionally contain `peerMap: { "nearby": [{ "peerId": string, "name": string, "sync": "joining" | "calibrating" | "in_sync" }], "fartherCount": number, "unlocatedCount": number }`. All counts and entries exclude the viewing phone; they describe speaker peers only. `peerId` is random per connection. Names are optional, at most 40 characters. Missing `peerMap` means peer detail is unavailable, not that the party is empty.
+
+- The producing device must filter **before** returning the bridge result: only confirmed nearby speakers may have individual entries. Farther or unlocated speakers expose counts only: no identifiers, names, coordinates, bearings, distances, or per-peer links. Uncertain proximity defaults to unlocated. Turning location/proximity off removes individual entries on the next snapshot.
+- The simulator prototype uses a conservative horizontal distance of at most 25 m to classify nearby speakers; real-device proximity still needs the planned native calibration/discovery work. This threshold is a UI disclosure rule, independent of party reach and audio scheduling.
+- The UI copies known fields only and repeats the minimization. Graph placement is schematic, including for nearby peers; it must never derive geography from peer IDs or hidden fields. Leaving removes peer details immediately.
+- The DJ sees the complete session membership graph, with every peer, role and alignment state. Completeness does not override the project rule that exact device coordinates remain on-device.
+
+This optional shape is implemented by the browser preview and simulator. Native bridge v1 still answers `unknown_method` to `party.*`; implementing native discovery remains a version-2 change across both platform hosts, routers and tests. This addition does not activate those methods or weaken that parity requirement.
+
 ### `party.nearby`
 
 - **Params:** none.
