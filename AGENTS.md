@@ -300,7 +300,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 
 - **Behavior:**
   - Start/stop a party in one of two modes: an embedded LAN helper on a chosen port, or a remote helper URL.
-  - Show the state, session code, speaker join URLs, and the live speaker list.
+  - Show the state, session code, speaker join URLs, live helper topology through graph-js, and the live speaker list. Graph nodes inspect existing connection and alignment state; they do not imply geographic placement or P2P links.
   - A one-column, always-dark "booth" layout for a busy DJ: a sticky status bar with one big start/stop button (a second click confirms the stop), then Music in and Speakers. Network setup and the spectrum are folded away ([`dj-app/AGENTS.md`](dj-app/AGENTS.md)).
 - **Owners:** [`party.ts`](dj-app/src/main/party.ts), [`party-panel.ts`](dj-app/src/renderer/ui/party-panel.ts).
 - **Tests:** [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts) and the smoke test.
@@ -361,7 +361,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 
 - **Owners:** [`mobile-ui/www/js/views/`](mobile-ui/www/js/views), [`party.js`](mobile-ui/www/js/party.js).
 - **Behavior:**
-  - Every phone is a player (speaker) by default. The home screen lists nearby parties with their reach, auto-joins the nearest one in reach, and offers a party-code fallback.
+  - Every phone is a player (speaker) by default. The home screen shows a graph-js schematic centered on "You", with nearby party selection, a large Connect to party action, top-right settings, auto-join, and a party-code fallback. Both shells bundle this same UI. The current bridge has no geographic bearings, coordinates, member topology, or public/private flags; only discovered sets and reach are drawn.
   - Settings holds auto-join and the phone DJ mode, marked "Coming later".
   - There are no manual distance or temperature screens.
 - **Tests:** [`mobile-ui/test/party.test.js`](mobile-ui/test/party.test.js).
@@ -454,7 +454,8 @@ Prerequisites:
 ```sh
 # JavaScript workspaces (from the repository root)
 npm ci
-npm run check                       # typecheck + tests: node, dsp, dj-app, mobile-ui
+npm run check                       # typecheck + tests across workspaces; verifies the graph-js browser bundle
+npm run build:graph -w appx-mobile-ui # regenerate checked-in graph vendor asset after a dependency change
 npm run smoke -w appx-dj-app        # headless Electron end-to-end
 npm start -w appx-dj-app            # run the DJ app
 npm start -w appx-node-helper       # standalone helper on 127.0.0.1:8787
@@ -470,6 +471,8 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 
 Verification record (2026-09-26):
 
+- **Graph UI integration:** mobile graph/discovery tests and DJ typechecks/tests pass; Electron smoke covers graph rendering, selection, focus, peer removal and shared mobile states. Browser review at 375 px (mobile) and 900 px (DJ) has no horizontal overflow. iOS/Android bridge fixtures show the unavailable discovery state without demo data. Native shells were not run for this UI change.
+
 - **JavaScript workspaces:** root `npm run check` passes (helper, dsp, dj-app, mobile-ui, simulator), including the §9 planner end to end over WebSocket in both planner modes.
 - **Simulator:** `npm run check -w appx-simulator` passes (53 tests, including §9 end to end in both weightings). Checked in a browser preview: the dashboard with structures, loudspeaker axes and Bluetooth speakers, plans, weights and output checks, following the flow live, the tone map and "Where §9 aligned", the simulated phones' real UI ("In sync" once a plan is accepted or while following), and auto-joining. The DJ app's booth takeover is covered by an automated test with a fake host; the Electron app itself was not driven against the simulator.
 - **DSP:** `npm run check -w appx-dsp` passes, including the resampler.
@@ -479,6 +482,8 @@ Verification record (2026-09-26):
 - **Android:** the Gradle build and tests pass.
 - **Not yet run:** neither phone app on a simulator, emulator, or device. The DJ app on Windows or Linux.
 
+Graph UI: `@guinetik/graph-js` 0.0.5 is bundled locally in `mobile-ui/www/js/vendor` with its licenses and shared with the DJ app via `appx-mobile-ui/network-graph`. The mobile `check` command verifies reproducibility. No CDN, new permissions or bridge changes are needed; upstream persistent logging is disabled.
+
 Network use: dependency installation (npm registry, Gradle and Maven repositories), and the Electron binary download from GitHub releases. There is no signing, packaging, or release pipeline yet.
 
 ## Test Ownership Map
@@ -487,16 +492,16 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | --- | --- |
 | Clock sync, acoustics, alignment, scheduling, bridge routing, band controls, delay transitions, plan acceptance | Swift [`AppXCoreTests/`](ios/Packages/AppXCore/Tests/AppXCoreTests) ⇄ Kotlin [`core/src/test/`](android/core/src/test/kotlin/com/appx/core) (mirrored names) |
 | Spatial alignment in TypeScript (§9 vectors, solver, planner, messages) | [`node/test/spatial.test.ts`](node/test/spatial.test.ts), with the same vectors as the Swift and Kotlin suites |
-| Phone bridge client, player discovery logic, formatting | [`mobile-ui/test/`](mobile-ui/test) |
+| Phone bridge client, player discovery logic, graph model, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
 | Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge | [`simulator/test/`](simulator/test) |
 | DJ party service (both planner modes), app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
-| DJ app end to end (worklet + WebAssembly + party + isolation) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
+| DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
 
 Known test gaps:
 
-- No UI tests.
+- No full UI regression suite; the Electron smoke test covers shared graph interactions and the DJ network panel.
 - No phone WebView-host tests.
 - No cross-language golden-vector file.
 - No CI.

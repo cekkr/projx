@@ -19,7 +19,8 @@
   "dependencies": {
     "appx-dsp": "^0.1.0",
     "appx-node-helper": "^0.1.0",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "appx-mobile-ui": "^0.1.0"
   },
   "devDependencies": {
     "@types/audioworklet": "^0.0.100",

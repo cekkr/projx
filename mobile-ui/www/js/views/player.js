@@ -1,3 +1,5 @@
+import { createNetworkGraph } from '../network-graph.js';
+import { mobileNetwork, selectedParty } from '../party-map.js';
 import { h } from '../dom.js';
 import { describeError, formatDistance } from '../format.js';
 import { describePlayer, POLL_INTERVAL_MS } from '../party.js';
@@ -14,7 +16,16 @@ const SYNC_LABELS = {
  */
 export function renderPlayer(root, { party, player }) {
   const heroBody = h('div', { class: 'hero-body' });
-  const hero = h('section', { class: 'hero' }, h('div', { class: 'radar', 'aria-hidden': 'true' }, h('span'), h('span')), heroBody);
+  const graph = createNetworkGraph((id) => select(id.slice('party:'.length)));
+  const mapNote = h('p', { class: 'map-note muted' });
+  const selection = h('p', { class: 'map-selection' });
+  const connectButton = h('button', { type: 'button', class: 'connect-party' }, 'Connect to party');
+  connectButton.addEventListener('click', () => {
+    const target = selectedParty(snapshot, selectedCode);
+    if (target?.reachable) void join(target.sessionCode);
+    else if (!unsupported) { codeSection.open = true; codeInput.focus(); }
+  });
+  const hero = h('section', { class: 'hero party-map' }, heroBody, graph.element, mapNote, selection, connectButton);
   const setList = h('ul', { class: 'sets' });
   const nearbySection = h('section', {}, h('h2', {}, 'Nearby parties'), setList,
     h('p', { class: 'muted' }, "Every phone that joins stretches its party's reach."));
@@ -25,12 +36,21 @@ export function renderPlayer(root, { party, player }) {
   const codeForm = h('form', { class: 'code-form' }, codeInput, h('button', { type: 'submit' }, 'Join'));
   const codeSection = h('details', { class: 'code' }, h('summary', {}, 'Have a party code?'), codeForm);
   const status = h('p', { class: 'error', role: 'status' });
-  const leaveButton = h('button', { type: 'button', class: 'secondary' }, 'Leave');
+  const leaveButton = h('button', { type: 'button', class: 'secondary connect-party' }, 'Leave party');
+  hero.append(leaveButton);
   leaveButton.addEventListener('click', () => void leave());
 
   let snapshot = null;
   let unsupported = false;
   let pendingCode = null;
+  let leaving = false;
+  let selectedCode = null;
+
+  function select(code) {
+    if (pendingCode || leaving || snapshot?.joined) return;
+    selectedCode = code;
+    draw();
+  }
   let generation = 0;
   let timer;
   let stopped = false;
@@ -62,20 +82,35 @@ export function renderPlayer(root, { party, player }) {
   }
 
   async function join(sessionCode) {
+    if (stopped || pendingCode || leaving || unsupported) return;
+    clearTimeout(timer);
+    ++generation;
     pendingCode = sessionCode;
+    status.textContent = '';
     draw();
     try {
       await party.join(sessionCode);
+      if (stopped) return;
     } catch (error) {
+      if (stopped) return;
+      pendingCode = null;
       // Do not retry the same party automatically; the user can still tap it.
       player.declined.add(sessionCode);
       status.textContent = describeError(error);
+      draw();
+      timer = setTimeout(poll, POLL_INTERVAL_MS);
+      return;
     }
     pendingCode = null;
     if (!stopped) await poll();
   }
 
   async function leave() {
+    if (stopped || pendingCode || leaving) return;
+    leaving = true;
+    clearTimeout(timer);
+    ++generation;
+    draw();
     // Leaving means "let me choose": do not auto-join any party already on screen, only new ones.
     for (const set of [snapshot?.joined, ...(snapshot?.sets ?? [])]) {
       if (set) player.declined.add(set.sessionCode);
@@ -83,8 +118,14 @@ export function renderPlayer(root, { party, player }) {
     try {
       await party.leave();
     } catch (error) {
+      if (stopped) return;
       status.textContent = describeError(error);
+      leaving = false;
+      draw();
+      timer = setTimeout(poll, POLL_INTERVAL_MS);
+      return;
     }
+    leaving = false;
     if (!stopped) await poll();
   }
 
@@ -102,9 +143,25 @@ export function renderPlayer(root, { party, player }) {
       hero.dataset.phase = pendingName ? 'pending' : phase;
       heroBody.replaceChildren(...heroContent(phase, pendingName));
     }
-    nearbySection.hidden = unsupported || !snapshot || snapshot.sets.length === 0;
+    const target = selectedParty(snapshot, selectedCode);
+    graph.update(mobileNetwork(unsupported ? null : snapshot, target?.sessionCode), target && !snapshot?.joined ? `party:${target.sessionCode}` : null);
+    mapNote.textContent = snapshot?.joined
+      ? 'Your party connection · member positions unavailable'
+      : (snapshot?.sets.length > 8 ? '8 parties shown · ' : '') + 'Schematic view · directions and positions unavailable';
+    selection.textContent = snapshot?.joined || unsupported ? '' : target
+      ? `${target.name} · ${target.reachable ? 'In reach' : 'Out of reach'}` : 'Find your people. Join their sound.';
+    connectButton.hidden = !!snapshot?.joined;
+    connectButton.disabled = unsupported || !!pendingCode || leaving || (!!target && !target.reachable);
+    connectButton.textContent = pendingCode ? 'Connecting…' : unsupported ? 'Discovery coming soon' : 'Connect to party';
+    connectButton.setAttribute('aria-label', target ? `Connect to party: ${target.name}` : 'Connect to party');
+    leaveButton.hidden = !snapshot?.joined;
+    leaveButton.disabled = leaving || !!pendingCode;
+    leaveButton.textContent = leaving ? 'Leaving…' : 'Leave party';
+    codeInput.disabled = !!pendingCode || leaving;
+    codeForm.querySelector('button').disabled = !!pendingCode || leaving;
+    nearbySection.hidden = !!snapshot?.joined || unsupported || !snapshot || snapshot.sets.length === 0;
     codeSection.hidden = unsupported;
-    const nextSetsKey = snapshot ? JSON.stringify([snapshot.sets, snapshot.joined?.sessionCode, pendingCode]) : '';
+    const nextSetsKey = snapshot ? JSON.stringify([snapshot.sets, snapshot.joined?.sessionCode, pendingCode, target?.sessionCode]) : '';
     if (nextSetsKey !== setsKey) {
       setsKey = nextSetsKey;
       drawSets();
@@ -126,7 +183,6 @@ export function renderPlayer(root, { party, player }) {
           h('p', { class: 'hero-title' }, joined.name),
           h('p', { class: 'sync', 'data-sync': joined.sync }, SYNC_LABELS[joined.sync]),
           h('p', { class: 'muted' }, speakerCount(joined.speakerCount)),
-          leaveButton,
         ];
       }
       case 'location_off':
@@ -137,7 +193,7 @@ export function renderPlayer(root, { party, player }) {
           h('p', { class: 'muted' }, 'AppX uses your location on this phone to find DJ sets around you.')];
       case 'nearby':
         return [h('p', { class: 'hero-title' }, 'Pick a party'),
-          h('p', { class: 'muted' }, 'Tap a party in reach to become one of its speakers.')];
+          h('p', { class: 'muted' }, 'Select a party, then connect to become one of its speakers.')];
       case 'out_of_reach':
         return [h('p', { class: 'hero-title' }, 'Parties nearby are out of reach'),
           h('p', { class: 'muted' }, 'Get closer to one of their speakers. As more phones join, a party reaches farther.')];
@@ -150,6 +206,7 @@ export function renderPlayer(root, { party, player }) {
   }
 
   function drawSets() {
+    const focusedCode = setList.contains(document.activeElement) ? document.activeElement?.getAttribute('data-session-code') : null;
     const joinedCode = snapshot.joined?.sessionCode;
     setList.replaceChildren(...snapshot.sets.map((set) => {
       const meta = [speakerCount(set.speakerCount), set.distanceMeters === null ? null : `${formatDistance(set.distanceMeters)} away`]
@@ -160,14 +217,16 @@ export function renderPlayer(root, { party, player }) {
       } else if (!set.reachable) {
         action = h('span', { class: 'badge' }, 'Too far');
       } else {
-        action = h('button', { type: 'button', 'aria-label': `Join ${set.name}` }, 'Join');
+        const selected = selectedParty(snapshot, selectedCode)?.sessionCode === set.sessionCode;
+        action = h('button', { type: 'button', class: 'secondary', 'aria-label': `Select ${set.name}`, 'aria-pressed': String(selected), 'data-session-code': set.sessionCode }, selected ? 'Selected' : 'Select');
         action.disabled = pendingCode !== null;
-        action.addEventListener('click', () => void join(set.sessionCode));
+        action.addEventListener('click', () => select(set.sessionCode));
       }
       return h('li', { class: 'set', 'data-reachable': String(set.reachable) },
         h('div', { class: 'set-main' }, h('span', { class: 'set-name' }, set.name), h('span', { class: 'muted' }, meta)),
         action);
     }));
+    if (focusedCode) [...setList.querySelectorAll('[data-session-code]')].find((button) => button.getAttribute('data-session-code') === focusedCode)?.focus();
   }
 
   codeForm.addEventListener('submit', (event) => {
@@ -182,18 +241,19 @@ export function renderPlayer(root, { party, player }) {
   root.append(
     h('header', { class: 'top' },
       h('h1', {}, 'AppX'),
-      h('a', { class: 'icon-link', href: '#/settings', 'aria-label': 'Settings' }, '⚙︎')),
+      h('a', { class: 'icon-link', href: '#/settings', 'aria-label': 'Settings' }, '•••')),
     hero,
     status,
     nearbySection,
     codeSection,
-    party.preview ? h('p', { class: 'preview-note' }, 'Browser preview · simulated parties') : null,
   );
+  if (party.preview) root.append(h('p', { class: 'preview-note' }, 'Browser preview · simulated parties'));
 
   draw();
   void poll();
   return () => {
     stopped = true;
+    ++generation;
     clearTimeout(timer);
   };
 }

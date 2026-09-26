@@ -4,6 +4,7 @@
 
 import type { DjApi, PartyMode, PartyStatus, PlannerChoice, SpeakerAlignment } from '../../shared/ipc.ts';
 import { h } from './dom.ts';
+import { renderNetwork } from './network-panel.ts';
 
 const STATE_LABELS: Record<PartyStatus['state'], string> = {
   idle: 'Offline',
@@ -65,7 +66,8 @@ export function renderParty(api: DjApi): PartyView {
 
   const speakerList = h('ul', { class: 'speaker-list' });
   const speakerHint = h('p', { class: 'muted' });
-  const speakers = h('div', {}, speakerHint, speakerList);
+  const topology = renderNetwork();
+  const speakers = h('div', {}, speakerHint, topology.element, speakerList);
 
   const lanRadio = h('input', { type: 'radio', name: 'mode', value: 'lan', checked: true });
   const remoteRadio = h('input', { type: 'radio', name: 'mode', value: 'remote' });
@@ -111,6 +113,7 @@ export function renderParty(api: DjApi): PartyView {
 
   function render(next: PartyStatus): void {
     status = next;
+    topology.update(next);
     const live = next.state === 'live';
     // Speaker joins push status too; they must not cancel a pending stop confirmation.
     if (!live) resetConfirm();

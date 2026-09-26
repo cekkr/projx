@@ -43,6 +43,9 @@ await Promise.all([
 await Promise.all([
   copyFile(`${root}/src/renderer/index.html`, `${root}/dist/renderer/index.html`),
   copyFile(`${root}/src/renderer/styles.css`, `${root}/dist/renderer/styles.css`),
+  copyFile(fileURLToPath(import.meta.resolve('appx-mobile-ui/www/css/network-graph.css')), `${root}/dist/renderer/network-graph.css`),
+  copyFile(fileURLToPath(import.meta.resolve('appx-mobile-ui/www/js/vendor/graph-LICENSE.txt')), `${root}/dist/renderer/graph-LICENSE.txt`),
+  copyFile(fileURLToPath(import.meta.resolve('appx-mobile-ui/www/js/vendor/logger-LICENSE.txt')), `${root}/dist/renderer/logger-LICENSE.txt`),
   copyFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm')), `${root}/dist/renderer/appx-dsp.wasm`),
 ]);
 

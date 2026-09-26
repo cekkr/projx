@@ -1,0 +1,17 @@
+export interface NetworkNode {
+  id: string;
+  label: string;
+  description?: string;
+  tone?: 'neutral' | 'live' | 'busy' | 'danger' | 'muted';
+  selectable?: boolean;
+}
+export interface NetworkLink { source: string; target: string; kind?: 'connected' | 'reachable' }
+export interface NetworkModel { nodes: NetworkNode[]; links: NetworkLink[]; centerId: string; label: string }
+export function layoutNetwork(nodes: NetworkNode[], links: NetworkLink[], centerId: string): {
+  nodes: (NetworkNode & { x: number; y: number; connections: number })[];
+  links: NetworkLink[];
+};
+export function createNetworkGraph(onSelect?: (id: string) => void): {
+  element: SVGSVGElement;
+  update(model: NetworkModel, selectedId?: string | null): void;
+};

@@ -8,7 +8,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
 
 - **Implemented and verified:**
   - Party start/stop in two modes: embedded LAN helper, or a remote helper.
-  - Live session code, join URLs, and the speaker list with each speaker's alignment.
+  - Live session code, join URLs, the graph-js network view and the speaker list with each speaker's alignment.
   - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay.
   - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `appx-dsp` WebAssembly kernels in an AudioWorklet.
@@ -76,11 +76,11 @@ Workspace `appx-dj-app`: `"type": "module"`, `main: dist/main.cjs`.
   - `test`: `node --test`.
   - `typecheck`: the three programs.
   - `check`: typecheck + test.
-- **Dependencies:** `appx-node-helper`, `appx-dsp`, `ws`. **Dev dependencies:** `electron` 44, `esbuild`, `typescript` 7, `@types/node`, `@types/ws`, `@types/audioworklet`.
+- **Dependencies:** `appx-node-helper`, `appx-dsp`, `appx-mobile-ui` (shared graph-js adapter), `ws`. **Dev dependencies:** `electron` 44, `esbuild`, `typescript` 7, `@types/node`, `@types/ws`, `@types/audioworklet`.
 
 ### [`scripts/build.mjs`](scripts/build.mjs)
 
-esbuild bundles four entries: main (CJS, `electron` external, plus `ws`'s optional native add-ons `bufferutil`/`utf-8-validate` external), preload (CJS), renderer (ESM), and worklet (ESM). It then copies `index.html`, `styles.css`, and `appx-dsp.wasm` (resolved via `import.meta.resolve('appx-dsp/appx-dsp.wasm')`) into `dist/renderer/`.
+esbuild bundles four entries: main (CJS, `electron` external, plus `ws`'s optional native add-ons `bufferutil`/`utf-8-validate` external), preload (CJS), renderer (ESM), and worklet (ESM). It then copies `index.html`, `styles.css`, the shared graph stylesheet and third-party licenses, and `appx-dsp.wasm` (resolved via `import.meta.resolve('appx-dsp/appx-dsp.wasm')`) into `dist/renderer/`.
 
 - **Common mistakes:** Emitting main as ESM. The bundled CommonJS `ws` would then fail on dynamic `require`.
 
@@ -187,8 +187,20 @@ Registers the `appx-analyzer` processor.
 `renderParty(api)` returns the pieces of the layout, all fed by one `party.onStatus` subscription:
 
 - `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
-- `speakers`: speaker chips, each with its alignment (`describeAlignment`: the planned delay in green once acknowledged, amber while pending or out of sync, red when the phone refused its plan), or a hint.
+- `speakers`: live helper topology with selectable nodes and a member inspector, followed by speaker chips, each with its alignment (`describeAlignment`: the planned delay in green once acknowledged, amber while pending or out of sync, red when the phone refused its plan), or a hint.
 - `network` and `networkSummary`: the mode radios (LAN port or remote URL) and the planner radios (helper or this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer.
+
+### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)
+
+`partyNetwork` maps live `PartyStatus` to the shared graph-js presentation model. The helper is central; edges represent real session membership through the helper, never P2P or acoustic links. At most twelve speakers are drawn, including the selected speaker; the inspector lists every peer. Plan acknowledgements control node tones. Non-live states clear the graph.
+
+### [`src/renderer/ui/network-panel.ts`](src/renderer/ui/network-panel.ts)
+
+`renderNetwork` draws the current network within Speakers, from the existing party subscription. Node and dropdown selection inspect peer IDs, helper connection and alignment state. Selection survives updates and resets when a peer leaves. No new IPC, disconnect command, or protocol is introduced.
+
+### [`test/network-model.test.ts`](test/network-model.test.ts)
+
+Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss, idle state, and large-session selection. The Electron smoke test also covers shared SVG rendering, safe text, keyboard selection, focus retention, and panel lifecycle.
 
 ### [`src/renderer/ui/inputs-panel.ts`](src/renderer/ui/inputs-panel.ts)
 
@@ -214,6 +226,8 @@ Registers the `appx-analyzer` processor.
 1. A tone at bin 43 (`43·fs/2048` Hz, amplitude 0.5) peaks at bin 43 with a −6.02 dBFS spectrum and peak, and a −9.03 dBFS RMS (±0.5 dB).
 2. A LAN party goes live with a valid code, with the embedded helper as its planner, and stops.
 3. `crossOriginIsolated` is true.
+4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel updates membership and hides when stopped.
+5. The shared mobile view renders native-shaped snapshots, blocks duplicate joins, and handles unavailable discovery without simulated data.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
 

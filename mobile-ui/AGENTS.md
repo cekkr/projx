@@ -2,7 +2,7 @@
 
 Scope: everything under `mobile-ui/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-This is the **single user interface** of AppX. It is plain HTML, CSS, and JavaScript ES modules, with no framework and no build step. Both native apps bundle [`www/`](www) and display it in a WebView:
+This is the **single user interface** of AppX. It is plain HTML, CSS, and JavaScript ES modules, with no framework. A checked-in graph-js browser bundle is rebuilt only when its dependency changes; native builds still copy `www/` directly. Both native apps bundle [`www/`](www) and display it in a WebView:
 
 - iOS serves it at `appx://app/`; see [`ios/AGENTS.md`](../ios/AGENTS.md).
 - Android serves it at `https://appassets.androidplatform.net/assets/www/`; see [`android/AGENTS.md`](../android/AGENTS.md).
@@ -11,7 +11,7 @@ Native capabilities are reached only through the bridge defined in [`docs/BRIDGE
 
 Phones are **players** (speakers) by default; the party host is the DJ desktop app ([`dj-app/`](../dj-app)).
 
-- **Player screen (`#/`):** finds DJ sets nearby and joins the nearest one in reach automatically, or lets the user pick one. A set's reach grows with its speakers ([`PROTOCOL.md` §8](../docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)). A party code is the fallback when location is off.
+- **Player screen (`#/`):** a schematic graph centered on "You", top-right settings, and a large Connect to party / Leave party button. It finds DJ sets nearby and joins the nearest one in reach automatically, or lets the user pick one. A set's reach grows with its speakers ([`PROTOCOL.md` §8](../docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)). A party code is the fallback when location is off.
 - **Settings (`#/settings`):** auto-join, and the phone **DJ mode**, which is shown as "Coming later" and kept out of the main flow.
 - There are **no manual distance, delay, or temperature inputs**. Placement comes from location, the helper, and inaudible acoustic tests ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
 - **Status:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the player screen shows "Coming soon"; in a desktop browser it runs on simulated parties.
@@ -33,9 +33,9 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 
 ### [`package.json`](package.json)
 
-Development-only manifest for npm workspace `appx-mobile-ui` `0.1.0` (`"type": "module"`, Node ≥ 24, no dependencies). It is not shipped. `npm run check` is the same as `npm test`.
+Development-only manifest for npm workspace `appx-mobile-ui` `0.1.0` (`"type": "module"`, Node ≥ 24, `@guinetik/graph-js` pinned at 0.0.5 and esbuild as a development dependency). It is not shipped. `npm run check` verifies the bundled graph code is reproducible, then runs tests.
 
-- `exports`: `./party` (the discovery logic, reused by the simulator's auto players) and `./www/*` (so the [simulator](../simulator/AGENTS.md) can serve `www/` with a simulated bridge).
+- `exports`: `./network-graph` (shared graph model/SVG view and TypeScript declarations, used by the DJ app), `./party` (the discovery logic, reused by the simulator's auto players) and `./www/*` (so the [simulator](../simulator/AGENTS.md) can serve `www/` with a simulated bridge).
 
 - `npm test`: `node --test "test/**/*.test.js"`.
 - `npm run serve`: static server on `127.0.0.1:8080` for browser previews. It is the same server as the root [`.claude/launch.json`](../.claude/launch.json) `mobile-ui` entry.
@@ -52,7 +52,7 @@ All styles.
 
 - **Tokens:** `--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--accent-text`, `--border`, `--danger`, `--live` (in sync, playing), `--warn` (connecting, calibrating), `--radius`, `--gap`, with a dark-mode override.
 - **Components:** `.card`, `.row`/`.value`, `.back`, `.muted`/`.error`, buttons (`.secondary`, 44 px minimum height), `.badge`.
-- **Player:** `.top` header with the `.icon-link` settings button, `.hero` (styled by `data-phase`) with the decorative `.radar` pulse (disabled by `prefers-reduced-motion`), `.sync` (`data-sync`), the `.sets` list of `.set` rows (`data-reachable`), and the `.code` fallback form.
+- **Player:** `.top` header with the `.icon-link` settings button, `.hero` (styled by `data-phase`) with the `.party-map` graph and connect/leave actions, `.sync` (`data-sync`), the `.sets` list of `.set` rows (`data-reachable`), and the `.code` fallback form.
 - **Settings:** `.switch-row`.
 
 ### [`www/js/main.js`](www/js/main.js)
@@ -109,11 +109,14 @@ Discovery logic for the player screen, with no DOM access.
 
 `createPreviewParty({ now })`: simulated parties for desktop-browser previews. It locates for 1.5 s, lists three canned sets (two in reach, one too far), and moves a joined set from `joining` through `calibrating` to `in_sync`. All values are canned, not computed.
 
-### [`www/js/views/player.js`](www/js/views/player.js)
+### [`www/js/views/player.js`](www/js/views/player.js), [`www/js/views/player.d.ts`](www/js/views/player.d.ts)
 
-`renderPlayer`: the home screen. It returns a cleanup function.
+`renderPlayer`: the home screen. It returns a cleanup function; the declaration lets the Electron smoke test exercise this exact shared view.
 
-- **Parts:** a hero card showing the current phase (or "Joining…"), the nearby list with Join / Playing / Too far, and the "Have a party code?" form.
+- **Parts:** a status header and schematic party map, a stable Connect to party / Leave party action, a nearby selection list, and the "Have a party code?" form. Settings uses the sketch’s top-right ellipsis.
+- The discovery map shows at most eight returned parties, including the selected one; the list retains all. Dashed edges mean in reach, solid edges mean joined. The joined view shows only this phone and its party: the bridge provides no peer topology, coordinates, bearings, or public/private flags. Never invent these.
+- Selecting a node or list item only selects; Connect performs the join. Existing auto-join still follows §8. Out-of-reach selections cannot connect. Empty discovery offers the code fallback.
+- Graph selection supports touch and keyboard, uses text nodes for untrusted names, and preserves focus across updates. Join/leave operations invalidate outstanding polls, disable duplicate actions, and ignore replies after route cleanup.
 - **Behavior:**
   - Polls `party.nearby`, and auto-joins `autoJoinCode`.
   - A failed join adds that set to `declined`, so it is not retried automatically.
@@ -121,6 +124,30 @@ Discovery logic for the player screen, with no DOM access.
   - `unknown_method` switches the screen to "Coming soon" and stops polling.
   - A `generation` counter drops stale replies.
   - The hero and the list redraw only when their content changes.
+
+### [`www/js/network-graph.js`](www/js/network-graph.js), [`www/js/network-graph.d.ts`](www/js/network-graph.d.ts)
+
+Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on a stable schematic ring around the center. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
+
+### [`www/js/party-map.js`](www/js/party-map.js)
+
+Pure `mobileNetwork` and `selectedParty` presentation models for discovery and joined states. Only existing snapshot fields are used; no bridge changes.
+
+### [`www/css/network-graph.css`](www/css/network-graph.css)
+
+Shared graph styles, using the host app’s theme tokens. Copied into the DJ build too.
+
+### [`scripts/build-graph.mjs`](scripts/build-graph.mjs)
+
+`npm run build:graph -w appx-mobile-ui` regenerates the checked-in vendor asset using the root lockfile. `--check` compares it without writing. esbuild targets ES2022 and disables upstream Node `require` branches and optional `localStorage`; the logger uses memory. Do not enable persistent logging or load remote scripts.
+
+### [`www/js/vendor/graph.js`](www/js/vendor/graph.js), [`graph-LICENSE.txt`](www/js/vendor/graph-LICENSE.txt), [`logger-LICENSE.txt`](www/js/vendor/logger-LICENSE.txt)
+
+Generated local bundle exporting graph-js’s `Graph`, plus upstream MIT and Apache-2.0 licenses. Deliberately checked in so Xcode, Gradle, and the simulator can consume `www/` offline without an npm build. Regenerate rather than hand-edit; commit dependency, lockfile and bundle together.
+
+### [`test/network-graph.test.js`](test/network-graph.test.js)
+
+Tests discovery versus joined edges, empty states, selection, bounded diagrams, stable layout, invalid edges and graph-js adjacency. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with mobile snapshot rendering, duplicate-join prevention, route cleanup and the unsupported-native state.
 
 ### [`www/js/views/settings.js`](www/js/views/settings.js)
 
@@ -139,7 +166,8 @@ Discovery logic for the player screen, with no DOM access.
 Run from the repository root. Requires Node ≥ 24.
 
 ```sh
-npm test -w appx-mobile-ui        # verified 2026-09-25
+npm run build:graph -w appx-mobile-ui # only after changing graph-js/esbuild; check in the vendor bundle
+npm run check -w appx-mobile-ui   # bundle parity + tests
 npm run serve -w appx-mobile-ui   # then open http://127.0.0.1:8080 (browser preview: simulated parties, no native bridge)
 npm start -w appx-simulator       # then open http://127.0.0.1:8790/phone/?device=p1 (a simulated native bridge on a simulated hill)
 ```

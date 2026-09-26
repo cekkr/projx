@@ -56,10 +56,10 @@ describe('normalizeSnapshot', () => {
 });
 
 describe('createPartySource', () => {
-  test('uses the bridge inside the apps', async () => {
+  for (const platform of ['ios', 'android']) test(`uses the bridge inside ${platform}`, async () => {
     const calls = [];
     const bridge = {
-      platform: 'ios',
+      platform,
       async call(method, params) {
         calls.push([method, params]);
         return method === 'party.nearby' ? { location: 'ready', sets: [near], joined: null } : {};
@@ -71,6 +71,12 @@ describe('createPartySource', () => {
     await source.join('K7M2QX');
     await source.leave();
     assert.deepEqual(calls, [['party.nearby', undefined], ['party.join', { sessionCode: 'K7M2QX' }], ['party.leave', undefined]]);
+  });
+
+  for (const platform of ['ios', 'android']) test(`${platform} discovery does not fall back to simulated data`, async () => {
+    const source = createPartySource({ platform, call: async () => { throw Object.assign(new Error('Coming soon'), { code: 'unknown_method' }); } });
+    assert.equal(source.preview, false);
+    await assert.rejects(source.nearby(), (error) => error.code === 'unknown_method');
   });
 
   test('uses simulated parties in a desktop browser', () => {

@@ -217,52 +217,6 @@ button:disabled {
   color: var(--live);
 }
 
-/* Decorative pulse behind the hero while searching. */
-.radar {
-  position: absolute;
-  inset: 0;
-  display: none;
-  pointer-events: none;
-}
-
-.hero[data-phase="locating"] .radar,
-.hero[data-phase="none"] .radar,
-.hero[data-phase="pending"] .radar,
-.hero[data-phase="joined"] .radar {
-  display: block;
-}
-
-.radar span {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 120px;
-  height: 120px;
-  margin: -60px 0 0 -60px;
-  border-radius: 50%;
-  border: 2px solid var(--accent);
-  opacity: 0;
-  animation: pulse 3s ease-out infinite;
-}
-
-.radar span + span {
-  animation-delay: 1.5s;
-}
-
-.hero[data-phase="joined"] .radar span {
-  border-color: var(--live);
-  animation-duration: 4s;
-}
-
-@keyframes pulse {
-  from { transform: scale(0.4); opacity: 0.5; }
-  to { transform: scale(3); opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .radar span { animation: none; }
-}
-
 .sets {
   list-style: none;
   margin: 0 0 8px;
@@ -342,6 +296,18 @@ button:disabled {
 }
 
 /* Settings */
+
+/* The phone's position anchors a schematic party map, following the player sketch. */
+.party-map { padding: 24px 12px 16px; min-height: 520px; }
+.party-map .hero-title { font-size: 1.3rem; }
+.party-map .hero-body { min-height: 84px; }
+.party-map .network-graph { max-width: 380px; }
+.map-note { font-size: .75rem; margin: 0 0 12px; }
+.map-selection { font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; }
+.connect-party { width: 100%; min-height: 58px; border-radius: 12px; }
+.connect-party[hidden] { display: none; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.set button[aria-pressed='true'] { border-color: var(--accent); }
 
 .switch-row {
   display: flex;

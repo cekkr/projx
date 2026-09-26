@@ -3,6 +3,10 @@
 
 import type { DjApi, SmokeReport } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
+import { createNetworkGraph } from 'appx-mobile-ui/network-graph';
+import { renderNetwork } from './ui/network-panel.ts';
+import { idleStatus } from '../shared/ipc.ts';
+import { renderPlayer } from 'appx-mobile-ui/www/js/views/player.js';
 
 const TEST_BIN = 43;
 const TONE_AMPLITUDE = 0.5;
@@ -31,6 +35,80 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     ok &&= passed;
     details.push(`${passed ? 'ok  ' : 'FAIL'} ${message}`);
   };
+
+  try {
+    let selected = '';
+    const graph = createNetworkGraph((id) => { selected = id; });
+    const model = { centerId: 'self', label: 'Test network', nodes: [
+      { id: 'self', label: 'You' }, { id: 'peer', label: '<img src=x onerror=alert(1)>', selectable: true },
+    ], links: [{ source: 'self', target: 'peer' }] };
+    document.body.append(graph.element);
+    graph.update(model);
+    const peer = graph.element.querySelector<SVGGElement>('[data-node-id="peer"]')!;
+    check(graph.element.querySelectorAll('.graph-edge').length === 1 && !graph.element.querySelector('img'), 'graph draws graph-js edges and treats peer labels as text');
+    peer.focus();
+    peer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    check(selected === 'peer', 'graph supports keyboard selection');
+    graph.update(model);
+    check(document.activeElement === peer, 'unchanged graph updates preserve focused controls');
+    graph.update(model, 'peer');
+    check(document.activeElement?.getAttribute('data-node-id') === 'peer', 'selection redraw restores keyboard focus');
+    graph.update({ centerId: 'self', label: 'Empty', nodes: [], links: [] });
+    check(graph.element.querySelectorAll('.graph-node, .graph-edge').length === 0, 'graph removes stale nodes and edges');
+    graph.element.remove();
+
+    const panel = renderNetwork();
+    const fixture = { ...idleStatus(), state: 'live' as const, peers: [
+      { peerId: 'p1', role: 'speaker' as const, name: 'Phone' },
+    ] };
+    panel.update(fixture);
+    check(!panel.element.hidden && panel.element.querySelectorAll('.graph-node').length === 2, 'network panel renders live membership');
+    panel.update({ ...fixture, peers: [] });
+    check(panel.element.querySelectorAll('.graph-edge').length === 0, 'network panel removes a departed speaker');
+    panel.update(idleStatus());
+    check(panel.element.hidden === true, 'network panel hides on stop');
+  } catch (error) {
+    check(false, `network UI: ${String(error)}`);
+  }
+
+  // The same mobile view ships in both WebViews; exercise it with native-shaped replies.
+  const mobileRoot = document.createElement('div');
+  document.body.append(mobileRoot);
+  let cleanupMobile: (() => void) | undefined;
+  try {
+    const set = { sessionCode: 'K7M2QX', name: 'Test party', speakerCount: 2, reachable: true };
+    let joins = 0;
+    let releaseJoin!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseJoin = resolve; });
+    cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: false, declined: new Set() }, party: {
+      preview: false,
+      nearby: async () => ({ location: 'ready', sets: [set], joined: null }),
+      join: async () => { joins++; await gate; }, leave: async () => {},
+    } });
+    await Promise.resolve();
+    const connect = mobileRoot.querySelector<HTMLButtonElement>('.connect-party')!;
+    check(mobileRoot.querySelectorAll('.graph-node').length === 2 && !connect.disabled, 'mobile map uses the native snapshot');
+    connect.click();
+    connect.click();
+    check(joins === 1 && connect.disabled, 'mobile connect prevents duplicate joins');
+    cleanupMobile();
+    releaseJoin();
+    mobileRoot.replaceChildren();
+    cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: true, declined: new Set() }, party: {
+      preview: false,
+      nearby: async () => { throw Object.assign(new Error('Not implemented'), { code: 'unknown_method' }); },
+      join: async () => {}, leave: async () => {},
+    } });
+    await Promise.resolve();
+    check(mobileRoot.textContent!.includes('Coming soon') && !mobileRoot.textContent!.includes('null')
+      && !mobileRoot.querySelector('.preview-note') && mobileRoot.querySelectorAll('.graph-node').length === 1,
+    'native discovery unavailable shows an honest empty map without preview data');
+  } catch (error) {
+    check(false, `mobile map UI: ${String(error)}`);
+  } finally {
+    cleanupMobile?.();
+    mobileRoot.remove();
+  }
 
   try {
     const context = await engine.ensureStarted();

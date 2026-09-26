@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     "./party": "./www/js/party.js",
-    "./www/*": "./www/*"
+    "./www/*": "./www/*",
+    "./network-graph": "./www/js/network-graph.js"
   },
   "engines": {
     "node": ">=24"
@@ -14,6 +15,13 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
     "serve": "python3 -m http.server 8080 --bind 127.0.0.1 --directory www",
-    "check": "npm test"
+    "check": "node scripts/build-graph.mjs --check && npm test",
+    "build:graph": "node scripts/build-graph.mjs"
+  },
+  "dependencies": {
+    "@guinetik/graph-js": "0.0.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
