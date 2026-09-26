@@ -9,7 +9,9 @@ export function partyNetwork(status: PartyStatus): NetworkModel {
   for (const peer of peers) {
     const alignment = status.alignment?.speakers.find((entry) => entry.peerId === peer.peerId);
     const tone = alignment?.state === 'rejected' ? 'danger'
-      : alignment?.state === 'aligned' && alignment.ackedVersion >= alignment.planVersion ? 'live' : 'busy';
+      : (alignment?.state === 'aligned' || alignment?.state === 'wavefront') && alignment.ackedVersion >= alignment.planVersion ? 'live'
+      // A late speaker is in the live zone around the PA: expected, not a fault (docs/PROTOCOL.md §10).
+      : alignment?.state === 'late' ? 'neutral' : 'busy';
     nodes.push({ id: `peer:${peer.peerId}`, label: peer.role === 'host' ? 'DJ computer' : peer.name || 'Speaker',
       description: `${peer.name || peer.role}, ${peer.peerId}, ${alignment?.state ?? 'waiting for measurement'}`,
       tone: peer.role === 'host' ? 'neutral' : tone, selectable: true });

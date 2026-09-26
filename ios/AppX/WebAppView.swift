@@ -5,7 +5,18 @@ import WebKit
 /// Hosts the shared web UI in a `WKWebView` and answers its bridge calls. See `docs/BRIDGE.md`.
 struct WebAppView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(simulator: Self.simulatorLink())
+    }
+
+    /// Debug builds only: launch arguments `-AppXSimulatorURL http://127.0.0.1:8790 -AppXSimulatorDevice f40`
+    /// make the app drive simulated phone f40 in the venue simulator (`docs/BRIDGE.md` §5).
+    private static func simulatorLink() -> SimulatorLink? {
+        #if DEBUG
+        let defaults = UserDefaults.standard
+        return SimulatorLink.parse(url: defaults.string(forKey: "AppXSimulatorURL"), device: defaults.string(forKey: "AppXSimulatorDevice"))
+        #else
+        return nil
+        #endif
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -41,6 +52,11 @@ struct WebAppView: UIViewRepresentable {
             platform: "ios",
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         )
+        private let simulator: SimulatorLink?
+
+        init(simulator: SimulatorLink?) {
+            self.simulator = simulator
+        }
 
         func userContentController(
             _ userContentController: WKUserContentController,
@@ -53,7 +69,28 @@ struct WebAppView: UIViewRepresentable {
             else {
                 return (nil, "Bridge is only available to the bundled app page")
             }
+            if let simulator, let request = message.body as? [String: Any], let method = request["method"] as? String,
+               SimulatorLink.forwards(method) {
+                return (await forward(method: method, params: request["params"], to: simulator).envelope, nil)
+            }
             return (router.handle(message.body).envelope, nil)
+        }
+
+        /// Asks the venue simulator (debug builds only) and checks its reply.
+        private func forward(method: String, params: Any?, to simulator: SimulatorLink) async -> BridgeResponse {
+            guard let url = URL(string: simulator.endpoint),
+                  let body = try? JSONSerialization.data(withJSONObject: ["method": method, "params": params as? [String: Any] ?? [:]])
+            else { return SimulatorLink.unreachable("bad request") }
+            var request = URLRequest(url: url, timeoutInterval: 5)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = body
+            do {
+                let (data, _) = try await URLSession.shared.data(for: request)
+                return SimulatorLink.response(fromReply: try? JSONSerialization.jsonObject(with: data))
+            } catch {
+                return SimulatorLink.unreachable(error.localizedDescription)
+            }
         }
 
         func webView(

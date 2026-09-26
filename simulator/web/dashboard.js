@@ -35,7 +35,7 @@ let terrainImage = null;
 let field = null;
 let fieldKey = '';
 let fieldImage = null;
-let selected = 'p1';
+let selected = '';
 let shownPhone = '';
 let drag = null;
 let settingsBuilt = false;
@@ -152,10 +152,16 @@ function buildFieldImage() {
 
 const PARTY_COLORS = ['#a78bfa', '#60a5fa', '#f472b6', '#34d399'];
 
+/** Colours of §10 delivery states on the map. */
+const DELIVERY_COLORS = { late: '#fb923c', wavefront: '#22d3ee', infeasible: '#f87171' };
+
 function phoneColor(device) {
   const phone = state.phones[device.id];
   if (!phone?.sessionCode) return '#9794a6';
   if (state.alignment.devices[device.id]?.state === 'rejected') return '#f87171';
+  const delivered = state.delivery?.devices[device.id];
+  if (delivered && DELIVERY_COLORS[delivered.state]) return DELIVERY_COLORS[delivered.state];
+  if (delivered && delivered.freezes > 0) return '#e879f9';
   const party = state.parties.find((entry) => entry.sessionCode === phone.sessionCode);
   if (!party?.booth) return '#60a5fa';
   return phone.sync === 'in_sync' ? '#4ade80' : '#fbbf24';
@@ -215,7 +221,37 @@ function draw() {
     }
   }
 
+  if ($('mesh').checked && state.delivery) {
+    // Bluetooth links between phones (and the DJ laptop by the PA): the §10.4 mesh.
+    const pa = state.scene.devices.find((device) => device.kind === 'pa');
+    const at = (id) => (id === 'host' ? pa && { x: pa.x + (pa.mic?.dx ?? 0), y: pa.y + (pa.mic?.dy ?? 0) } : state.scene.devices.find((device) => device.id === id));
+    context.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+    context.lineWidth = 1 * ratio;
+    context.beginPath();
+    for (const [a, b] of state.delivery.links) {
+      const from = at(a);
+      const to = at(b);
+      if (!from || !to) continue;
+      context.moveTo(...toCanvas(from.x, from.y));
+      context.lineTo(...toCanvas(to.x, to.y));
+    }
+    context.stroke();
+  }
+
   context.font = `${11 * ratio}px -apple-system, sans-serif`;
+  for (const cell of state.scene.network.cells) {
+    const [cx, cy] = toCanvas(cell.x, cell.y);
+    context.strokeStyle = '#fde68a';
+    context.lineWidth = 1.5 * ratio;
+    context.beginPath();
+    context.moveTo(cx, cy - 10 * ratio);
+    context.lineTo(cx - 6 * ratio, cy + 8 * ratio);
+    context.moveTo(cx, cy - 10 * ratio);
+    context.lineTo(cx + 6 * ratio, cy + 8 * ratio);
+    context.stroke();
+    context.fillStyle = '#fde68a';
+    context.fillText(cell.name, cx + 9 * ratio, cy + 4 * ratio);
+  }
   for (const structure of state.scene.structures) {
     const points = structure.footprint.map((point) => toCanvas(point.x, point.y));
     context.beginPath();
@@ -328,7 +364,9 @@ function draw() {
     }
     context.fillStyle = '#ffffff';
     const role = state.alignment.weighting === 'follow' ? state.alignment.roles[device.id]?.role : undefined;
-    context.fillText(role ? `${device.name} · ${role}` : device.name, cx + 11 * ratio, cy - 8 * ratio);
+    // A crowd of phones names only the selected one.
+    const crowded = state.scene.devices.length > 30 && device.kind === 'phone' && device.id !== selected;
+    if (!crowded) context.fillText(role ? `${device.name} · ${role}` : device.name, cx + 11 * ratio, cy - 8 * ratio);
   }
 }
 
@@ -392,8 +430,9 @@ function renderSummary() {
   const aligned = Object.values(state.alignment.devices).filter((device) => device.state === 'accepted').length;
   const points = state.alignment.measuredPoints;
   const worst = points.length ? Math.max(...points.map((point) => point.plannedMs)) : null;
+  const signal = report.mode === 'oracle' ? 'Oracle round' : report.mode === 'announce' ? `Announces, ${report.slots} slots` : `Probes, ${report.slots} slots`;
   const stats = [
-    [report.mode === 'announce' ? `Announces, ${report.slots} slots` : `Probes, ${report.slots} slots`, report.probe],
+    [signal, report.probe],
     [`${Math.round(report.detectionRate * 100)} %`, 'Detections'],
     ...(report.announce ? [
       [String(report.announce.misidentified), 'Wrong speaker named'],
@@ -469,9 +508,58 @@ function renderPoints() {
   $('points').replaceChildren(h('thead', {}, head), h('tbody', {}, rows));
 }
 
+function renderDelivery() {
+  const delivery = state.delivery;
+  if (!delivery) {
+    $('delivery-summary').replaceChildren();
+    $('delivery-cells').replaceChildren();
+    return;
+  }
+  const s = delivery.summary;
+  const stats = [
+    [`${delivery.mode} · ${delivery.transport}`, 'Delivery · internet transport'],
+    [`${s.playing} / ${s.phones}`, 'Phones playing'],
+    [String(s.late), 'Late (the PA covers them)'],
+    [String(s.undelivered), 'Undelivered (too lossy, no Bluetooth)'],
+    [s.nearestPlayingM === null ? '—' : `${s.nearestPlayingM} m`, 'Nearest playing phone'],
+    [s.farthestLateM === null ? '—' : `${s.farthestLateM} m`, 'Farthest late phone'],
+    [s.maxDelayMs === null ? '—' : `${(s.maxDelayMs / 1000).toFixed(2)} s`, 'Longest delay (budget 3 s)'],
+    [`${s.frozenSecondsPerMinute} s/min`, `Frozen per playing phone (${s.phonesFreezing} froze)`],
+    [`${Math.round(s.viaBluetooth * 100)} %`, 'Frames first over Bluetooth'],
+    [`${s.internetPhones}`, 'Phones on the cells'],
+    [`${Math.round(s.peakCellLoad * 100)} %`, 'Busiest cell at its peak'],
+  ];
+  $('delivery-summary').replaceChildren(...stats.map(([value, label]) => h('div', { class: 'stat' }, h('b', {}, value), h('span', {}, label))));
+  const head = h('tr', {}, ...['Cell', 'Phones on it', 'Mean load', 'Peak load', 'Peak queue'].map((label) => h('th', {}, label)));
+  $('delivery-cells').replaceChildren(h('thead', {}, head), h('tbody', {}, delivery.cells.map((cell) => h('tr', {},
+    h('td', {}, cell.name), h('td', {}, String(cell.subscribers)), h('td', {}, `${Math.round(cell.meanLoad * 100)} %`),
+    h('td', { class: cell.peakLoad > 0.95 ? 'bad' : cell.peakLoad > 0.85 ? 'warn' : 'good' }, `${Math.round(cell.peakLoad * 100)} %`),
+    h('td', {}, `${cell.peakQueueMs} ms`)))));
+}
+
+let comparisonVersion = -1;
+async function renderComparison() {
+  if (!state.delivery || comparisonVersion === state.version) return;
+  comparisonVersion = state.version;
+  const outcomes = await api('/api/delivery/compare');
+  const head = h('tr', {}, ...['Delivery', 'Transport', 'Playing', 'Late', 'Nearest playing', 'Frozen', 'Phones freezing', 'Via Bluetooth', 'On cells', 'Peak cell']
+    .map((label) => h('th', {}, label)));
+  const current = (outcome) => outcome.mode === state.settings.delivery && (outcome.mode === 'ideal' || outcome.transport === state.settings.transport);
+  const rows = outcomes.map((outcome) => h('tr', { 'data-selected': String(current(outcome)) },
+    h('td', {}, outcome.mode), h('td', {}, outcome.mode === 'ideal' ? '—' : outcome.transport),
+    h('td', {}, `${outcome.playing} / ${outcome.phones}`), h('td', {}, String(outcome.late)),
+    h('td', {}, outcome.nearestPlayingM === null ? '—' : `${outcome.nearestPlayingM} m`),
+    h('td', { class: grade(outcome.frozenSecondsPerMinute, 0.5, 3) }, `${outcome.frozenSecondsPerMinute} s/min`),
+    h('td', {}, String(outcome.phonesFreezing)), h('td', {}, `${Math.round(outcome.viaBluetooth * 100)} %`),
+    h('td', {}, String(outcome.internetPhones)), h('td', {}, `${Math.round(outcome.peakCellLoad * 100)} %`)));
+  $('delivery-compare').replaceChildren(h('caption', { class: 'muted' }, 'Every mode, planned in process with the same round (a what-if; the party runs the selected row)'),
+    h('thead', {}, head), h('tbody', {}, rows));
+}
+
 function renderPairs() {
   const report = state.report;
-  if (!report) return $('pairs').replaceChildren();
+  // The oracle ranges no pairs, and a hundred devices make no readable matrix.
+  if (!report || report.pairs.length === 0) return $('pairs').replaceChildren(h('p', { class: 'muted' }, 'No pairwise ranging in this round.'));
   const ids = report.deviceIds;
   const lookup = new Map(report.pairs.map((pair) => [`${pair.a}|${pair.b}`, pair]));
   const cells = [h('span', { class: 'head' }, ''), ...ids.map((id) => h('span', { class: 'head' }, id))];
@@ -508,6 +596,15 @@ function renderDevicePanel() {
     ['Output latency', `${(device.outputLatencyS * 1000).toFixed(0)} ms`],
     ['Clock-sync residual', `${(device.syncErrorS * 1000).toFixed(2)} ms`],
   ];
+  const delivered = state.delivery?.devices[device.id];
+  if (delivered) {
+    items.push(
+      ['Delivery (§10)', `${delivered.route}${delivered.cellId ? ` via ${delivered.cellId} (signal ${delivered.signal})` : ''}, ${delivered.bluetoothNeighbours} Bluetooth links${delivered.hopsFromHost === null ? '' : `, ${delivered.hopsFromHost} hops from the DJ laptop`}`],
+      ['Earliest delay', delivered.minDelayS === null ? `none (loses ${Math.round(delivered.lossFraction * 100)} %)` : `${(delivered.minDelayS * 1000).toFixed(0)} ms (bound ${(delivered.boundS * 1000).toFixed(0)} ms)`],
+      ['PA wavefront here', delivered.wavefrontMs === null ? '—' : `${delivered.wavefrontMs.toFixed(1)} ms, ${delivered.distanceM} m from the PA`],
+      ['Plays at', delivered.plannedMs === null ? `silent (${delivered.state ?? 'no plan'})` : `${delivered.plannedMs.toFixed(1)} ms (${delivered.state}), ${delivered.freezes} freezes, ${(delivered.frozenFraction * 60).toFixed(2)} s/min frozen`],
+    );
+  }
   if (phone) items.push(['Party', phone.sessionCode ? `${phone.sessionCode} (${phone.sync.replace('_', ' ')})` : 'not joined'], ['Screen open', phone.ui ? 'yes' : 'no']);
   if (result?.alignment?.calibrated) items.push(['§3 estimate', `+${result.alignment.delayMs.toFixed(2)} ms, ${result.alignment.gainDb.toFixed(1)} dB`]);
   const plan = state.alignment.devices[device.id];
@@ -581,7 +678,9 @@ function buildSettings() {
   $('settings').replaceChildren(
     h('label', {}, 'Speaker weights', select('weighting', { every: 'Plan every speaker (§9)', follow: 'Plan leaders; others follow the flow (P2P §51)' }, state.settings.weighting)),
     h('label', { class: 'check' }, check('outputCheck', state.settings.outputCheck), 'Output check per band when a device joins'),
-    h('label', {}, 'Calibration signal', select('calibrationMode', { announce: 'Coded announces (shared slots)', probe: 'One probe per slot' }, scene.calibrationMode)),
+    h('label', {}, 'Program delivery (§10)', select('delivery', { ideal: 'Ideal (instant)', internet: 'Internet only', hybrid: 'Internet + Bluetooth repair', offload: 'Bluetooth offload (feeders)' }, state.settings.delivery)),
+    h('label', {}, 'Internet transport', select('transport', { tcp: 'TCP (WebSocket fan-out)', datagram: 'Datagrams (QUIC/WebRTC-style)' }, state.settings.transport)),
+    h('label', {}, 'Calibration signal', select('calibrationMode', { announce: 'Coded announces (shared slots)', probe: 'One probe per slot', oracle: 'Oracle (large venues)' }, scene.calibrationMode)),
     h('label', { class: 'check' }, check('dopplerSearch', scene.dopplerSearch), 'Doppler search for moving devices'),
     h('label', {}, 'Announce slots', number('announceSlots', scene.announceSlots, 1, 6)),
     h('label', {}, 'Clock-sync residual × scene', number('clockSyncScale', scene.clockSyncScale, 0.05, 2, 0.05)),
@@ -612,6 +711,8 @@ function render() {
   renderSummary();
   renderResults();
   renderPoints();
+  renderDelivery();
+  renderComparison().catch(() => { comparisonVersion = -1; });
   renderPairs();
   renderDevicePanel();
   renderParties();
@@ -621,6 +722,7 @@ function render() {
 async function refresh() {
   try {
     state = await api('/api/state');
+    if (!selected) selected = state.scene.devices.find((device) => device.kind === 'phone')?.id ?? '';
     if (!terrainImage) {
       terrainImage = buildTerrainImage(await api('/api/terrain'));
       resizeCanvas();
@@ -693,7 +795,7 @@ for (const id of ['overlay', 'playback']) {
     void refresh();
   });
 }
-for (const id of ['arrows', 'reach']) $(id).addEventListener('change', draw);
+for (const id of ['arrows', 'reach', 'mesh']) $(id).addEventListener('change', draw);
 $('overlay').addEventListener('change', () => {
   fieldImage = buildFieldImage();
 });

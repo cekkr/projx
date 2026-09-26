@@ -83,9 +83,13 @@ Empty R8 rules. Minification is off. Before enabling it, keep the WebView bridge
 
 Declares the exported launcher `MainActivity`, `allowBackup="false"`, and `Theme.AppX`. **No permissions.** The WebView loads only local assets, so it does not need `INTERNET`. Add `INTERNET` with the helper client.
 
+### [`app/src/debug/AndroidManifest.xml`](app/src/debug/AndroidManifest.xml) and [`app/src/debug/res/xml/simulator_link_network.xml`](app/src/debug/res/xml/simulator_link_network.xml)
+
+Debug builds only: `INTERNET` and a network security config allowing cleartext to `10.0.2.2`, `127.0.0.1`, and `localhost`, for the venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)). The release APK has no network permission (checked with `aapt2 dump permissions`).
+
 ### [`app/src/main/java/com/appx/app/MainActivity.kt`](app/src/main/java/com/appx/app/MainActivity.kt)
 
-Creates the `WebView` and calls `WebAppHost(this).attach(webView)`.
+Creates the `WebView` and calls `WebAppHost(this, simulatorLink()).attach(webView)`. `simulatorLink()` returns a `SimulatorLink` only in debuggable builds launched with the extras `appx.simulator.url` and `appx.simulator.device`.
 
 - **Key symbols:**
   - Window insets listener: pads the WebView by system bars and display cutout, because targetSdk 35+ forces edge-to-edge.
@@ -104,7 +108,7 @@ WebView configuration and the bridge endpoint.
     - Enables WebView debugging only in debuggable builds.
     - Installs `AssetClient`.
     - Requires `WebViewFeature.WEB_MESSAGE_LISTENER`, then registers `WebViewCompat.addWebMessageListener` for `ORIGIN` only. Main-frame messages only.
-  - `handle(json)`: parses the request, routes it through `router.handle(JsonMaps.toMap(...))`, and echoes `id` into the envelope. Unparseable JSON gets a `bad_request` envelope.
+  - `handle(json, reply)`: parses the request, routes it through `router.handle(JsonMaps.toMap(...))`, and echoes `id` into the envelope. Unparseable JSON gets a `bad_request` envelope. With a simulator link, `party.*` is forwarded on a background thread (`forward`, `HttpURLConnection`, 5 s) and answered on the main thread.
   - `AssetClient`: `shouldInterceptRequest` serves from `WebViewAssetLoader`. `shouldOverrideUrlLoading` blocks every host except the asset domain.
 - **Common mistakes:**
   - Using `addJavascriptInterface`. It is exposed to every origin and frame; keep `addWebMessageListener` with its origin allow-list.
@@ -182,6 +186,12 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/AppXCore/So
 
 - **Tests:** [`AcousticPlanTest.kt`](core/src/test/kotlin/com/appx/core/AcousticPlanTest.kt).
 
+### [`core/src/main/kotlin/com/appx/core/SimulatorLink.kt`](core/src/main/kotlin/com/appx/core/SimulatorLink.kt)
+
+The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachable`, as in `SimulatorLink.swift`.
+
+- **Tests:** [`SimulatorLinkTest.kt`](core/src/test/kotlin/com/appx/core/SimulatorLinkTest.kt).
+
 ### [`core/src/main/kotlin/com/appx/core/PlaybackSchedule.kt`](core/src/main/kotlin/com/appx/core/PlaybackSchedule.kt)
 
 `PlaybackSchedule.localSubmitTimeNanos`.
@@ -193,13 +203,19 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/AppXCore/So
 Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio writes it. Use a Gradle JDK of 17 or newer; from a terminal, `JAVA_HOME` can point at Android Studio's bundled runtime (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
 
 ```sh
-./gradlew :core:test          # JVM unit tests (verified 2026-09-25)
-./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-25)
-./gradlew :app:installDebug   # needs a device or emulator (not run: no system image installed)
+./gradlew :core:test          # JVM unit tests (verified 2026-09-26)
+./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-26; release also assembles)
+./gradlew :app:installDebug   # needs a device or emulator (verified 2026-09-26 on the Pixel_10_Pro AVD, Android 17)
 ./gradlew :app:lintDebug      # Android lint (not run yet)
 ```
 
 Debugging the web UI: in a debug build, open `chrome://inspect` in desktop Chrome while the device is connected.
+
+Driving a simulated phone of the venue simulator from a debug build on the emulator (BRIDGE §5):
+
+```sh
+adb shell am start -n com.appx.app/.MainActivity --es appx.simulator.url http://10.0.2.2:8790 --es appx.simulator.device f40
+```
 
 ## Android-Specific Pitfalls
 

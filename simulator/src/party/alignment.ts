@@ -19,8 +19,17 @@ import type { Device } from '../world/scene.ts';
 import type { HelperPeer } from './helper-peer.ts';
 import { DelayTrajectory } from './trajectory.ts';
 
-/** How far ahead a phone buffers the program: the latest common delay it can execute. */
-export const PHONE_BUFFER_S = 2;
+/**
+ * How far ahead a phone buffers the program: the latest common delay it can execute, the §10.1 budget
+ * (docs/PROTOCOL.md): a speaker 700 m out plays about 2 s after the PA, with room to spare.
+ */
+export const PHONE_BUFFER_S = 3;
+
+/** A phone's §10.2 delivery bound: the earliest delay it can promise (null: nothing reaches it). */
+export interface DeliveryWindow {
+  minDelayS: number | null;
+  maxDelayS: number;
+}
 
 /**
  * Bands a device reproduces through its own loudspeaker (factory data): within 6 dB of nominal at the
@@ -34,19 +43,50 @@ export function supportedBands(device: Pick<Device, 'speaker'>): boolean[] {
 /**
  * What a device can execute. The floor reference plays nothing; the PA's window is its look-ahead. A
  * phone playing through a Bluetooth speaker knows nothing of that speaker's response, so it declares
- * the bands its output check measured (`measuredBands`), or all six before one.
+ * the bands its output check measured (`measuredBands`), or all six before one. A phone's window starts
+ * at its delivery bound (§10.2) when delivery is simulated, and at 0 otherwise; a phone nothing
+ * reaches can only offer its last instant.
  */
-export function capabilitiesOf(device: Device, paLookaheadS: number, measuredBands?: readonly boolean[]): SpeakerCapabilities {
-  const seconds = device.kind === 'reference' ? 0 : device.kind === 'pa' ? paLookaheadS : PHONE_BUFFER_S;
+export function capabilitiesOf(
+  device: Device,
+  paLookaheadS: number,
+  measuredBands?: readonly boolean[],
+  delivery?: DeliveryWindow,
+): SpeakerCapabilities {
+  const seconds = device.kind === 'reference' ? 0 : device.kind === 'pa' ? paLookaheadS : delivery?.maxDelayS ?? PHONE_BUFFER_S;
+  const earliest = device.kind === 'phone' && delivery ? Math.min(seconds, delivery.minDelayS ?? seconds) : 0;
   const bands = device.kind === 'reference' ? new Array<boolean>(BAND_COUNT).fill(false)
     : measuredBands ? [...measuredBands]
     : device.external ? new Array<boolean>(BAND_COUNT).fill(true)
     : supportedBands(device);
   return {
-    delayWindow: { minNanos: 0, maxNanos: Math.round(seconds * 1e9) },
+    delayWindow: { minNanos: Math.round(earliest * 1e9), maxNanos: Math.round(seconds * 1e9) },
     bands,
     maxBandSpreadNanos: 0,
   };
+}
+
+/** A report's observations: the host's first, then by relevance, at most 32, mapped to peer ids. */
+export function arrivalObservations(
+  observations: readonly Observation[],
+  peerIdOf: (deviceId: string) => string | undefined,
+  hostId?: string,
+): ArrivalObservation[] {
+  const arrivals: ArrivalObservation[] = [];
+  const order = [...observations].sort((a, b) => Number(b.emitterId === hostId) - Number(a.emitterId === hostId) || b.relevance - a.relevance);
+  for (const observation of order) {
+    const peerId = peerIdOf(observation.emitterId);
+    if (!peerId || arrivals.length >= MAX_OBSERVATIONS) continue;
+    arrivals.push({
+      peerId,
+      band: observation.band,
+      propagationNanos: Math.round(observation.propagationS * 1e9),
+      sigmaNanos: Math.max(1, Math.round(observation.sigmaS * 1e9)),
+      ageNanos: 0,
+      relevance: Math.min(1, Math.max(0, observation.relevance)),
+    });
+  }
+  return arrivals;
 }
 
 export type PlanState = 'none' | 'accepted' | 'rejected';
@@ -92,22 +132,12 @@ export class AlignmentClient {
     this.#capabilities = capabilities;
   }
 
-  /** Sends the device's observations; `peerIdOf` maps scene device ids to session peer ids. */
-  report(observations: readonly Observation[], peerIdOf: (deviceId: string) => string | undefined): void {
-    const arrivals: ArrivalObservation[] = [];
-    for (const observation of [...observations].sort((a, b) => b.relevance - a.relevance)) {
-      const peerId = peerIdOf(observation.emitterId);
-      if (!peerId || arrivals.length >= MAX_OBSERVATIONS) continue;
-      arrivals.push({
-        peerId,
-        band: observation.band,
-        propagationNanos: Math.round(observation.propagationS * 1e9),
-        sigmaNanos: Math.max(1, Math.round(observation.sigmaS * 1e9)),
-        ageNanos: 0,
-        relevance: Math.min(1, Math.max(0, observation.relevance)),
-      });
-    }
-    this.#peer.send({ type: 'acoustic.report', ...this.#capabilities, observations: arrivals });
+  /**
+   * Sends the device's observations; `peerIdOf` maps scene device ids to session peer ids, and the
+   * host's (`hostId`) go first, so the wavefront (§10.3) survives the 32-observation limit.
+   */
+  report(observations: readonly Observation[], peerIdOf: (deviceId: string) => string | undefined, hostId?: string): void {
+    this.#peer.send({ type: 'acoustic.report', ...this.#capabilities, observations: arrivalObservations(observations, peerIdOf, hostId) });
   }
 
   #onPlan(message: Record<string, unknown>): void {

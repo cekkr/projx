@@ -25,7 +25,7 @@ export const DEFAULT_CONFIG: Readonly<HelperConfig> = {
   host: '127.0.0.1',
   port: 8787,
   maxSessions: 1_000,
-  maxPeersPerSession: 64,
+  maxPeersPerSession: 256,
   maxMessageBytes: 64 * 1024,
   heartbeatIntervalMs: 30_000,
   maxBufferedBytes: 1024 * 1024,

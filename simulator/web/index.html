@@ -38,12 +38,19 @@
         </select></label>
         <label class="check"><input type="checkbox" id="arrows" checked> Sound direction</label>
         <label class="check"><input type="checkbox" id="reach" checked> Party reach</label>
+        <label class="check"><input type="checkbox" id="mesh"> Bluetooth mesh</label>
       </div>
       <div class="map-frame"><canvas id="map" aria-label="Map of the venue"></canvas></div>
       <p id="legend" class="legend"></p>
+      <p class="legend">Phones: green in sync · amber calibrating · cyan on the PA's wavefront (§10) · orange late, the PA covers it · magenta froze · grey not joined. Masts: yellow.</p>
       <p class="muted hint">Drag any device to move it. Click a phone to open its screen.</p>
       <div id="summary" class="summary"></div>
       <div class="table-frame"><table id="results"></table></div>
+      <h2>Program delivery (§10)</h2>
+      <p class="muted">The PA plays at once; a phone plays when the PA's sound passes it, if its program arrives in time (window from its delivery bound, 3 s budget). Phones the wavefront outruns are late: the PA covers them. Freezes are counted in 60 s of play that include a crowd rush on the cells.</p>
+      <div id="delivery-summary" class="summary"></div>
+      <div class="table-frame"><table id="delivery-compare"></table></div>
+      <div class="table-frame"><table id="delivery-cells"></table></div>
       <h2>Where §9 aligned</h2>
       <p class="muted">At each reporting microphone, the speakers audible together there: their true arrival spread as they play (with the plans they accepted, or following the flow), and without alignment.</p>
       <div class="table-frame"><table id="points"></table></div>

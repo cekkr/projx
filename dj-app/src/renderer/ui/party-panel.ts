@@ -28,10 +28,17 @@ function describeAlignment(alignment: SpeakerAlignment | undefined): { text: str
       return { text: 'waiting to measure', tone: 'quiet' };
     case 'unmeasured':
       return { text: 'not heard yet', tone: 'quiet' };
-    case 'aligned': {
-      const delay = `+${((alignment.delayNanos ?? 0) / 1e6).toFixed(1)} ms`;
-      return alignment.ackedVersion >= alignment.planVersion ? { text: delay, tone: 'live' } : { text: `→ ${delay}`, tone: 'busy' };
+    case 'aligned':
+    case 'wavefront': {
+      // Wavefront delays run to seconds (a phone plays as the PA's sound passes it, docs/PROTOCOL.md §10).
+      const ms = (alignment.delayNanos ?? 0) / 1e6;
+      const delay = ms >= 1_000 ? `+${(ms / 1_000).toFixed(2)} s` : `+${ms.toFixed(1)} ms`;
+      const text = alignment.state === 'wavefront' ? `${delay} wavefront` : delay;
+      return alignment.ackedVersion >= alignment.planVersion ? { text, tone: 'live' } : { text: `→ ${text}`, tone: 'busy' };
     }
+    case 'late':
+      // In the live zone the PA covers it; its program cannot arrive before the PA's sound does.
+      return { text: 'PA covers it', tone: 'quiet' };
     case 'excluded':
     case 'incoherent':
       return { text: 'out of sync', tone: 'busy' };

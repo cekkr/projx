@@ -7,6 +7,12 @@ export interface GraphNode {
   fixed?: number;
   /** Previous value. The first node with one anchors its component's free common shift. */
   prior?: number;
+  /**
+   * Soft absolute value (a wavefront delay): without a prior in the component, the free common shift
+   * puts the `targetWeight`-weighted mean of (value − target) at 0. It never adds a row.
+   */
+  target?: number;
+  targetWeight?: number;
   /** Feasible window; omitted bounds are unbounded. */
   min?: number;
   max?: number;
@@ -34,6 +40,8 @@ export interface GraphSolution {
   /** Index into `components` for each node. */
   componentOf: number[];
   components: GraphComponent[];
+  /** Nodes pinned at their window minimum because the least-squares value fell below it. */
+  pinnedAtMin: boolean[];
 }
 
 export interface GraphSolveOptions {
@@ -97,6 +105,7 @@ export function solveDifferenceGraph(
   }
 
   const values = new Array<number>(nodes.length).fill(Number.NaN);
+  const pinnedAtMin = new Array<boolean>(nodes.length).fill(false);
   const componentOf = new Array<number>(nodes.length).fill(-1);
   const components: GraphComponent[] = [];
   for (const [root, members] of groups) {
@@ -113,12 +122,13 @@ export function solveDifferenceGraph(
     const solved = solveComponent(nodes, members, rowsByRoot.get(root) ?? [], tolerance);
     if (solved) {
       members.forEach((member, local) => {
-        values[member] = solved[local]!;
+        values[member] = solved.values[local]!;
+        pinnedAtMin[member] = solved.pinnedAtMin.has(local);
       });
     }
     components.push({ nodes: members, status: solved ? 'solved' : 'infeasible' });
   }
-  return { values, componentOf, components };
+  return { values, componentOf, components, pinnedAtMin };
 }
 
 /** Solves one connected component, or returns undefined when no solution fits the windows. */
@@ -127,7 +137,7 @@ function solveComponent(
   members: readonly number[],
   rows: readonly GraphRow[],
   tolerance: number,
-): number[] | undefined {
+): { values: number[]; pinnedAtMin: Set<number> } | undefined {
   const local = new Map(members.map((member, index) => [member, index]));
   const localRows = rows.map((row) => ({ ...row, a: local.get(row.a)!, b: local.get(row.b)! }));
   const windows = members.map((member) => ({ min: nodes[member]!.min ?? -Infinity, max: nodes[member]!.max ?? Infinity }));
@@ -144,6 +154,7 @@ function solveComponent(
     }
   }
   const boundPins = new Map<number, number>();
+  const lowPins = new Set<number>();
 
   for (let attempt = 0; attempt <= members.length; attempt++) {
     const pins = new Map([...fixed, ...boundPins]);
@@ -151,7 +162,7 @@ function solveComponent(
     if (shiftFree) {
       pins.set(0, 0);
     }
-    const x = conjugateGradient(members.length, localRows, pins, tolerance);
+    let x = conjugateGradient(members.length, localRows, pins, tolerance);
     if (!x) {
       return undefined;
     }
@@ -163,8 +174,13 @@ function solveComponent(
         hi = Math.min(hi, windows[index]!.max - value);
       });
       if (lo <= hi) {
-        return x.map((value) => value + chooseShift(nodes, members, x, lo, hi));
+        const shift = chooseShift(nodes, members, x, lo, hi);
+        return { values: x.map((value) => value + shift), pinnedAtMin: new Set() };
       }
+      // No shift fits every window. Judge violators with the narrowest window satisfied (an
+      // undelayable PA), not relative to whichever member happened to be first.
+      const shift = narrowestWindowShift(windows, x);
+      x = x.map((value) => value + shift);
     }
 
     let worst = -1;
@@ -180,23 +196,55 @@ function solveComponent(
       }
     });
     if (worst < 0) {
-      return x;
+      return { values: x, pinnedAtMin: lowPins };
     }
     const window = windows[worst]!;
-    boundPins.set(worst, x[worst]! < window.min ? window.min : window.max);
+    if (x[worst]! < window.min) {
+      boundPins.set(worst, window.min);
+      lowPins.add(worst);
+    } else {
+      boundPins.set(worst, window.max);
+    }
   }
   return undefined;
 }
 
+/** The shift that puts the member with the narrowest finite window at its minimum (0 if none is finite). */
+function narrowestWindowShift(windows: ReadonlyArray<{ min: number; max: number }>, x: readonly number[]): number {
+  let narrowest = -1;
+  windows.forEach((window, index) => {
+    const width = window.max - window.min;
+    if (Number.isFinite(width) && (narrowest < 0 || width < windows[narrowest]!.max - windows[narrowest]!.min)) {
+      narrowest = index;
+    }
+  });
+  return narrowest < 0 ? 0 : windows[narrowest]!.min - x[narrowest]!;
+}
+
 /**
  * Common shift of a component with no fixed node, within [lo, hi]: the one that keeps the first member
- * with a prior at its prior (so one member's change moves no one else), or, without priors, the one
- * that puts the tightest member at its lower bound.
+ * with a prior at its prior (so one member's change moves no one else); without priors, the one that
+ * meets the members' targets on weighted average (the wavefront); otherwise the one that puts the
+ * tightest member at its lower bound.
  */
 function chooseShift(nodes: readonly GraphNode[], members: readonly number[], x: readonly number[], lo: number, hi: number): number {
+  const clamp = (shift: number) => Math.min(Math.max(shift, lo), hi);
   const anchor = members.findIndex((member) => nodes[member]!.prior !== undefined);
   if (anchor >= 0) {
-    return Math.min(Math.max(nodes[members[anchor]!]!.prior! - x[anchor]!, lo), hi);
+    return clamp(nodes[members[anchor]!]!.prior! - x[anchor]!);
+  }
+  let weight = 0;
+  let sum = 0;
+  members.forEach((member, index) => {
+    const node = nodes[member]!;
+    const w = node.targetWeight ?? 1;
+    if (node.target !== undefined && w > 0 && Number.isFinite(w)) {
+      weight += w;
+      sum += w * (node.target - x[index]!);
+    }
+  });
+  if (weight > 0) {
+    return clamp(sum / weight);
   }
   return Number.isFinite(lo) ? lo : Number.isFinite(hi) ? hi : 0;
 }

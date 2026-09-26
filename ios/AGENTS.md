@@ -63,7 +63,8 @@ Standard embedded workspace. Do not edit it.
     - Enables Web Inspector in Debug (`isInspectable`).
     - Loads `BundleSchemeHandler.startURL`.
   - `Coordinator`, which implements `WKScriptMessageHandlerWithReply` and `WKNavigationDelegate`:
-    - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `appx://app` security origin, then returns `router.handle(message.body).envelope`.
+    - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `appx://app` security origin, then returns `router.handle(message.body).envelope`. With a simulator link (debug builds only), `party.*` is forwarded instead (`forward`, `URLSession`, 5 s).
+  - `simulatorLink()`: in `#if DEBUG` only, `SimulatorLink.parse` of the `AppXSimulatorURL` and `AppXSimulatorDevice` user defaults (launch arguments `-AppXSimulatorURL … -AppXSimulatorDevice …`), BRIDGE §5.
     - `webView(_:decidePolicyFor:)` allows only the `appx` scheme.
     - `router` is a `BridgeRouter(platform: "ios", appVersion: CFBundleShortVersionString)`.
 - **Common mistakes:**
@@ -148,6 +149,12 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 
 - **Tests:** [`AcousticPlanTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/AcousticPlanTests.swift).
 
+### [`Packages/AppXCore/Sources/AppXCore/SimulatorLink.swift`](Packages/AppXCore/Sources/AppXCore/SimulatorLink.swift)
+
+The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)): `parse(url:device:)` (http, `127.0.0.1`/`localhost`/`10.0.2.2`, a port, no path or query; device id `[A-Za-z0-9_-]{1,32}`), `forwards(_:)` (`party.nearby`/`join`/`leave`), `response(fromReply:)` (checked envelope or `invalid_response`), and `unreachable(_:)` (`simulator_unreachable`). Pure; the shell does the request. Mirrors `SimulatorLink.kt`.
+
+- **Tests:** [`SimulatorLinkTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/SimulatorLinkTests.swift).
+
 ### [`Packages/AppXCore/Sources/AppXCore/PlaybackSchedule.swift`](Packages/AppXCore/Sources/AppXCore/PlaybackSchedule.swift)
 
 `localSubmitTimeNanos(hostStartNanos:clock:compensationDelayNanos:outputLatencyNanos:)`.
@@ -159,13 +166,13 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-09-25: 8 suites pass)
+# Core tests on macOS (verified 2026-09-26: 9 suites, 42 tests pass)
 swift test --package-path ios/Packages/AppXCore
 
 # Validate a hand-edited project file
 plutil -lint ios/AppX.xcodeproj/project.pbxproj
 
-# Build the app (fails on this machine until: sudo xcodebuild -runFirstLaunch)
+# Build the app (verified 2026-09-26 for an iPhone 17 simulator, iOS 27; use -destination 'platform=iOS Simulator,id=<udid>' to install it)
 xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platform=iOS Simulator' build
 ```
 
@@ -180,6 +187,12 @@ xcrun swiftc -typecheck -parse-as-library -swift-version 6 -sdk "$(xcrun --sdk i
 ```
 
 Debugging the web UI: in a Debug build, open Safari → Develop → *simulator/device* → AppX.
+
+Driving a simulated phone of the venue simulator from a Debug build on the iOS Simulator (BRIDGE §5):
+
+```sh
+xcrun simctl launch booted com.appx.app -AppXSimulatorURL http://127.0.0.1:8790 -AppXSimulatorDevice f40
+```
 
 ## iOS-Specific Pitfalls
 

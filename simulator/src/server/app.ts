@@ -106,6 +106,7 @@ async function handle(simulation: Simulation, request: IncomingMessage, response
   if (path.startsWith('/api/')) {
     if (method === 'GET' && path === '/api/state') return sendJson(response, 200, simulation.state());
     if (method === 'GET' && path === '/api/terrain') return sendJson(response, 200, simulation.terrainGrid());
+    if (method === 'GET' && path === '/api/delivery/compare') return sendJson(response, 200, simulation.compareDelivery());
     if (method === 'GET' && path === '/api/field') {
       const mode = url.searchParams.get('mode') ?? simulation.settings.playback;
       if (!PLAYBACK_MODES.includes(mode as PlaybackMode)) throw new HttpError(400, 'unknown mode');

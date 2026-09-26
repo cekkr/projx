@@ -12,6 +12,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["start", "-w", "appx-simulator"],
       "port": 8790
+    },
+    {
+      "name": "simulator-festival",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "start:festival", "-w", "appx-simulator"],
+      "port": 8790
     }
   ]
 }

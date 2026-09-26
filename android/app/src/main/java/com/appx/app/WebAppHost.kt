@@ -3,6 +3,8 @@ package com.appx.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -11,9 +13,15 @@ import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.appx.core.BridgeResponse
 import com.appx.core.BridgeRouter
+import com.appx.core.SimulatorLink
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 /**
  * Configures a WebView to show the bundled web UI and answer its bridge calls. See `docs/BRIDGE.md`.
@@ -21,8 +29,15 @@ import org.json.JSONObject
  * The page is served by [WebViewAssetLoader] from `https://appassets.androidplatform.net/assets/www/`.
  * The bridge object `AppXNative` is injected only for that origin, and navigation elsewhere is blocked.
  */
-class WebAppHost(private val context: Context) {
+class WebAppHost(
+    private val context: Context,
+    /** Debug builds only: answers `party.*` from the venue simulator (`docs/BRIDGE.md` §5). */
+    private val simulator: SimulatorLink? = null,
+) {
     private val router = BridgeRouter(platform = "android", appVersion = appVersion(context))
+
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
 
     private val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
@@ -43,22 +58,56 @@ class WebAppHost(private val context: Context) {
         }
         WebViewCompat.addWebMessageListener(webView, BRIDGE_OBJECT, setOf(ORIGIN)) { _, message, _, isMainFrame, replyProxy ->
             if (!isMainFrame) return@addWebMessageListener
-            val reply = handle(message.data ?: return@addWebMessageListener)
-            replyProxy.postMessage(reply)
+            handle(message.data ?: return@addWebMessageListener) { reply -> replyProxy.postMessage(reply) }
         }
     }
 
-    /** Decodes one request, routes it, and encodes the envelope, echoing the request `id`. */
-    private fun handle(json: String): String {
+    /** Decodes one request, routes it, and replies with the envelope (on the main thread), echoing `id`. */
+    private fun handle(json: String, reply: (String) -> Unit) {
         val request = try {
             JSONObject(json)
         } catch (error: JSONException) {
             Log.w(TAG, "Dropping unparseable bridge request", error)
-            return JSONObject(mapOf("ok" to false, "error" to mapOf("code" to "bad_request", "message" to "invalid JSON"))).toString()
+            reply(JSONObject(mapOf("ok" to false, "error" to mapOf("code" to "bad_request", "message" to "invalid JSON"))).toString())
+            return
         }
-        val envelope = router.handle(JsonMaps.toMap(request)).toEnvelope().toMutableMap()
-        envelope["id"] = request.opt("id")
-        return JsonMaps.toJson(envelope).toString()
+        val encode = { response: BridgeResponse ->
+            val envelope = response.toEnvelope().toMutableMap()
+            envelope["id"] = request.opt("id")
+            JsonMaps.toJson(envelope).toString()
+        }
+        val method = request.opt("method") as? String
+        val link = simulator
+        if (link == null || method == null || !SimulatorLink.forwards(method)) {
+            reply(encode(router.handle(JsonMaps.toMap(request))))
+            return
+        }
+        // The simulator link does network I/O: off the main thread, and back to it to reply.
+        val body = JSONObject().put("method", method).put("params", request.optJSONObject("params") ?: JSONObject()).toString()
+        io.execute {
+            val response = forward(link, body)
+            main.post { reply(encode(response)) }
+        }
+    }
+
+    private fun forward(link: SimulatorLink, body: String): BridgeResponse = try {
+        val connection = URL(link.endpoint).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = SIMULATOR_TIMEOUT_MS
+            connection.readTimeout = SIMULATOR_TIMEOUT_MS
+            connection.doOutput = true
+            connection.setRequestProperty("content-type", "application/json")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            val text = connection.inputStream.bufferedReader().use { it.readText() }
+            SimulatorLink.response(JsonMaps.toMap(JSONObject(text)))
+        } finally {
+            connection.disconnect()
+        }
+    } catch (error: IOException) {
+        SimulatorLink.unreachable(error.message ?: error.javaClass.simpleName)
+    } catch (error: JSONException) {
+        SimulatorLink.response(null)
     }
 
     private inner class AssetClient : WebViewClientCompat() {
@@ -74,6 +123,11 @@ class WebAppHost(private val context: Context) {
         const val ORIGIN = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}"
         const val START_URL = "$ORIGIN/assets/www/index.html"
         private const val TAG = "WebAppHost"
+        private const val SIMULATOR_TIMEOUT_MS = 5_000
+
+        /** Intent extras that point a debug build at the venue simulator (`docs/BRIDGE.md` §5). */
+        const val EXTRA_SIMULATOR_URL = "appx.simulator.url"
+        const val EXTRA_SIMULATOR_DEVICE = "appx.simulator.device"
 
         private fun appVersion(context: Context): String =
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"

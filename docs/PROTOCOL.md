@@ -8,6 +8,7 @@
 - §7: automatic calibration (microphone and location) is **Planned**. A prototype runs in the [simulator](../simulator/AGENTS.md), with the detection kernel in [`dsp/`](../dsp).
 - §8: nearby discovery and reach is **Planned**. The phone UI already displays it, using simulated data in desktop-browser previews only.
 - §9: spatial alignment plans (a first slice of [`P2P_SoundPropagationProtocol.md`](P2P_SoundPropagationProtocol.md)). Band controls, plan acceptance, and delay transitions are implemented and unit-tested in both native cores; the solver and planner are implemented in the helper and the DJ app. No device measures or plays yet; the [simulator](../simulator/AGENTS.md) runs the whole loop with simulated devices.
+- §10: the delay budget, the live zone, and hybrid internet + Bluetooth delivery. The planner's side (`late` and `wavefront`, §9.4) is implemented in the helper and the DJ app; delivery itself is **Planned**, with a prototype in the simulator.
 
 This document is the cross-platform contract between the iOS app ([`ios/`](../ios)), the Android app ([`android/`](../android)), the DJ desktop app ([`dj-app/`](../dj-app)), and the Node.js helper ([`node/`](../node)). A DJ device and speaker devices from different platforms must interoperate, so every implementation MUST produce the same results for the same inputs. Change this document first, then every implementation and its tests, in the same change. The separate web-UI↔native contract is [`BRIDGE.md`](BRIDGE.md).
 
@@ -68,6 +69,8 @@ AppX uses a hybrid model. The DJ runs the **DJ desktop app** ([`dj-app/`](../dj-
 | **Helper, LAN** | Implemented in the DJ app, which embeds the helper (bound to `0.0.0.0`); phone client **Planned** | WebSocket to the DJ computer on the venue Wi-Fi | Lowest latency. The helper runs in the DJ's own process. |
 | **Direct** | **Planned** | DNS-SD/Bonjour `_appx._udp` discovery on the local network, UDP for probes and audio; later a Bluetooth peer network | Sessions with no helper at all. |
 
+The program itself reaches the speakers over the internet **and** a Bluetooth mesh at once, in every mode (§10.4).
+
 Rules for every mode:
 
 - Enum values on the wire are lower-case strings: `"host"`, `"speaker"`.
@@ -107,7 +110,7 @@ Helper → client:
 - `relay` `{ from, payload }`
 - `acoustic.plan` §9.5 fields: the recipient's own plan entry, from the helper planner or forwarded from the host.
 - `acoustic.report` `{ from, …§9.3 fields }` and `acoustic.ack` `{ from, version, accepted, reason? }`: to the host of a host-planner session.
-- `acoustic.status` `{ planVersion, coherent, maxArrivalSpreadNanos, speakers: [{ peerId, state, delayNanos, planVersion, ackedVersion, reason }] }`: to the host of a helper-planner session, after each solve, acknowledgement, or membership change that alters it. `state` is `waiting` (no report yet), `unmeasured`, `aligned`, `excluded`, `incoherent`, `infeasible`, or `rejected` (§9.4–§9.5). `delayNanos` is the last planned delay or `null`; `maxArrivalSpreadNanos` is the largest arrival difference at any point of an aligned component, or `null`.
+- `acoustic.status` `{ planVersion, coherent, maxArrivalSpreadNanos, speakers: [{ peerId, state, delayNanos, planVersion, ackedVersion, reason }] }`: to the host of a helper-planner session, after each solve, acknowledgement, or membership change that alters it. `state` is `waiting` (no report yet), `unmeasured`, `aligned`, `wavefront` (plays on the host's wavefront, §10.3), `late` (would have to play earlier than its window allows, §10.2), `excluded`, `incoherent`, `infeasible`, or `rejected` (§9.4–§9.5). `coherent` is true when some member is `aligned` or `wavefront` and none is `excluded`, `incoherent`, `infeasible`, or `rejected` (`late` is expected around the host). `delayNanos` is the last planned delay or `null`; `maxArrivalSpreadNanos` is the largest arrival difference at any point of an aligned component, or `null`.
 - `error` `{ code, message }`. Codes: `bad_message`, `unsupported_version`, `already_in_session`, `not_in_session`, `session_not_found`, `session_full`, `server_full`, `forbidden`, `unknown_peer`.
 
 The helper keeps no persistent state. Sessions live in memory and disappear when the host disconnects or the helper restarts. Authentication, rate limiting, and TLS termination are not implemented (see [`node/AGENTS.md`](../node/AGENTS.md)).
@@ -189,11 +192,12 @@ Status: this section adopts a first slice of the exploratory model in [`P2P_Soun
 
 | Field | Meaning |
 | --- | --- |
-| `delayWindow` `{ minNanos, maxNanos }` | Common delays this member can execute, relative to the content epoch (causality and buffer, P2P §46.7). Integers, magnitude ≤ 60 s, `min ≤ max`. A PA that AppX cannot delay reports `{ 0, 0 }`. |
+| `delayWindow` `{ minNanos, maxNanos }` | Common delays this member can execute, relative to the content epoch (causality and buffer, P2P §46.7). Integers, magnitude ≤ 60 s, `min ≤ max`. A PA that AppX cannot delay reports `{ 0, 0 }`. A speaker's minimum is its delivery bound and its maximum the delay budget (§10.1–§10.2). |
 | `bands` | Six booleans: the bands the member can reproduce. |
 | `maxBandSpreadNanos` | Integer, 0 to 3 000 000 (§9.2). |
 | `observations` | Up to 32 `{ peerId, band, propagationNanos, sigmaNanos, ageNanos, relevance }`, at most one per `(peerId, band)`. |
 
+- A member always includes its observation of the host when it has one, even masked, ahead of the others: it places the member on the host's wavefront (§10.3).
 - An observation is the first reliable arrival, at this member's microphone and in `band`, of the probe emitted by `peerId` (possibly the member itself). It is given as a propagation time: arrival minus the estimated acoustic emission, after clock and latency compensation (§7).
 - Ranges: `propagationNanos` 0 to 10 s, `sigmaNanos` (one standard deviation) 0 to 1 s, `ageNanos` (time since the measurement, on the reporter's clock) 0 to 1 h, and `relevance` 0 to 1.
 - `relevance` is how loud the emitter's program is for a listener at this point relative to the loudest emitter there (an amplitude ratio), times the point's listening priority (1 by default). It weights the observation; below 0.25 the emitter is masked there and the observation is ignored (§9.4 step 1).
@@ -204,16 +208,22 @@ Status: this section adopts a first slice of the exploratory model in [`P2P_Soun
 Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid` = 60 s, deadband 100 µs, settle 2 s.
 
 1. **Weights:** `w = relevance / (σ² + σ₀²) · exp(−age / T_valid)`. The age includes the time since the planner received the report. Observations of peers that have not reported, observations with `κσ > ε_t` (too imprecise to verify), and observations with relevance below 0.25 (masked, more than about 12 dB under the loudest contributor) get no weight: only contributors audible together at a point constrain each other there, as in the alignment zones of P2P §8.
-2. **Rows:** the unknowns are one delay `δ` per reporting member and one arrival appointment `ψ` per (reporter, band) point. Each weighted observation gives the row `δ_i − ψ_kb ≈ −(τ_ikb + ε_ib)`, and the planner minimizes `Σ w·r²`. A member inside its hold time (step 6) is fixed at its planned delay; a fixed member outside its window makes its component `infeasible`.
+2. **Rows:** the unknowns are one delay `δ` per reporting member and one arrival appointment `ψ` per (reporter, band) point. Each weighted observation gives the row `δ_i − ψ_kb ≈ −(τ_ikb + ε_ib)`, and the planner minimizes `Σ w·r²`. A member inside its hold time (step 7) is fixed at its planned delay; a fixed member outside its window makes its component `infeasible`.
 3. **Components and anchoring:** rows connect members into components. A member whose component holds no other reporting member (in no row, or linked only to its own microphone) is `unmeasured`: it aligns with nobody and gets no plan. Differences leave a component without fixed members free to shift as a whole (P2P §46.4), and the shift is chosen within the range that fits every window:
    - If some members have an accepted plan, the earliest-joined of them keeps its planned delay. One member's changed measurements then move only the members they concern (P2P §49.1: B arriving 3 ms late lowers B's delay by 3 ms and leaves A's).
+   - Otherwise, in a component without the host, members with a wavefront (§10.3) set the shift: the `1/(σ² + σ₀²)`-weighted mean of (delay − wavefront) is 0.
    - Otherwise the tightest member sits at its window minimum. With windows starting at 0, the latest-arriving speaker gets 0, which recovers §3's `(D − d)/c`.
-   - If no shift fits, or a fixed member leaves another outside its window, the worst violator is fixed at its nearest bound and the component is solved again, at most once per member. A member still outside its window makes the component `infeasible`.
+   - If no shift fits, violators are judged with the member of narrowest window at its minimum (an undelayable host), and the worst is fixed at its nearest bound; the same happens when a fixed member leaves another outside its window. The component is solved again, at most once per member. A member still outside its window makes the component `infeasible`.
 4. **Method:** Jacobi-preconditioned conjugate gradient on the weighted Laplacian, anchored by the fixed members or, when there are none, by one member held at 0 before the shift (P2P §46.4). No convergence also means `infeasible`. Delays are rounded half away from zero to integer nanoseconds.
-5. **Coherence:** at every point, every pair of weighted observations must satisfy `|Δt| + κ·√(σ_i² + σ_j²) ≤ ε_t`, where `Δt = (δ_i + ε_i + τ_i) − (δ_j + ε_j + τ_j)` uses the delays that would be sent. Otherwise the planner excludes the speaker with the largest violation (never the host or a fixed member; ties go to the most recent joiner) and solves again, up to 8 times per solve. Excluded speakers receive no new plan; a component that stays incoherent keeps its previous plans.
+5. **Coherence:** at every point, every pair of weighted observations must satisfy `|Δt| + κ·√(σ_i² + σ_j²) ≤ ε_t`, where `Δt = (δ_i + ε_i + τ_i) − (δ_j + ε_j + τ_j)` uses the delays that would be sent. Otherwise:
+   - Every speaker (not the host, not fixed) that the solver fixed at its window **minimum** and that violates a pair is `late` (§10.2): all of them leave together, as emitters, and the component is solved again. Late speakers do not count as exclusions.
+   - Otherwise, in each incoherent component, the planner excludes the speaker with the largest violation (never the host or a fixed member; ties go to the most recent joiner) and solves again, up to 8 exclusions per component (as first connected) per solve.
+   - Late and excluded speakers receive no new plan; a component that stays incoherent keeps its previous plans.
+   - Two phones a metre or two apart can never be coherent at both microphones (each hears itself first), so a group of friends is thinned to one speaker (P2P §51.5).
+6. **Lone speakers:** a speaker whose component holds no other speaker (step 3's `unmeasured`) plays on the host's wavefront when it has one (§10.3): at the wavefront if that is inside its window (`wavefront`), not at all if the wavefront is earlier than its window (`late`) or later (`infeasible`).
    - Example (P2P §49.2): rows A − B = 40, B − C = 20, and A − C = 50 ms give A = 53.333, B = 16.667, and C = 0 ms, with residuals of ∓3.333 ms. That is the least-squares minimum, but it is not coherent at 1 ms.
-6. **Publishing:** a solved delay within the deadband of the planned one keeps the planned one. Members whose entry changed, or who have none yet, receive it under the next session plan version (1, 2, …). A member whose delay changed by `Δ` is then held for `minimumDuration(Δ) + settle` (§9.6); after its first plan, for `settle`.
-7. **Rate:** a solve runs 250 ms after the last report or membership change, and at most once per second.
+7. **Publishing:** a solved delay within the deadband of the planned one keeps the planned one. Members whose entry changed, or who have none yet, receive it under the next session plan version (1, 2, …). A member whose delay changed by `Δ` is then held for `minimumDuration(Δ) + settle` (§9.6); after its first plan, for `settle`.
+8. **Rate:** a solve runs 250 ms after the last report or membership change, and at most once per second.
 
 ### 9.5 Plans and acceptance
 
@@ -232,3 +242,44 @@ Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid
 - **Evaluation:** `d₀ + round((d₁ − d₀)·P(v))`, with `v` computed from integer nanosecond differences and `P` evaluated as `v·v·v·(10 + v·(−15 + 6·v))`.
 - A member that is not playing yet starts at the target. A new target that arrives during a transition starts when the current one ends: a ramp is never restarted, so the content cursor and its first two derivatives stay continuous. Band delays do not change during a transition.
 - The output resampler reads `R = (f_src / f_out) · r / (1 + ρ)` source frames per output frame, where `ρ = (frames / f_nominal) / elapsed − 1` is the DAC drift (P2P §28, §47.4). The delay is never applied a second time as a buffer seek.
+
+## 10. Delay budget, live zone, and hybrid delivery — Planned (planner side implemented)
+
+Status: the planner's side (`late` and `wavefront`, §9.4) is implemented in the helper and the DJ app. Transmission (§4 and the codec) is not implemented, so the delivery rules below are **Planned**. The [simulator](../simulator/AGENTS.md) prototypes them with 130 phones (its festival scene) and records its findings.
+
+A DJ cannot wait for the network: the PA plays the music the moment the DJ does. Speakers elsewhere play later, when the PA's sound reaches them, which gives the network the time sound takes to travel.
+
+### 10.1 Budget
+
+- The host (the PA) plays at once: its window is `{ 0, 0 }` (`paLookahead` 0). The DJ hears no added delay.
+- A speaker plays at most **3 s** after the PA: its window maximum and its buffer. Speakers are rarely audible beyond 700 m, and sound takes about 2.04 s to cross 700 m at 20 °C, so 3 s leaves room for temperature and routes. Farther than `c(T) · 3 s` (about 1 030 m), a speaker's wavefront is beyond the budget (`infeasible` alone; clamped to 3 s in a group).
+
+### 10.2 Delivery bound and the live zone
+
+- **Content epoch:** the instant the PA plays a frame. A frame is captured, encoded (20 ms Opus frames plus look-ahead), and sent at once; the PA plays it after its own output latency.
+- **Availability:** from a frame's capture to its arrival in a speaker's buffer, over any route. A speaker measures it for every frame (on the reference clock, §2).
+- **Delivery bound:** the 99.5 % quantile of availability over the last 30 s of frames that arrived. A speaker that lost more than 5 % of them promises nothing.
+- **Window minimum:** bound + 20 ms margin + its output latency + decode − the PA's output latency. A speaker that cannot promise any delay reports `minNanos = maxNanos`.
+- **Never late:** a speaker plays a frame only when it arrives by its deadline. Short gaps are concealed (Opus packet-loss concealment, up to 2 frames). A longer one is a freeze: the speaker fades out and back in, rather than play late, which would be an echo.
+- **Live zone:** near the PA, the wavefront arrives before the program can. The planner marks those speakers `late` and they stay silent; the PA covers them. The zone's radius is about `c · window minimum`: 20–60 m with the Bluetooth seed (§10.4), 50–150 m over a cell.
+- **Planned:** a speaker whose recent availability no longer fits its planned delay reports a new window, and the planner re-plans it (`late` if it no longer keeps up). Windows shrink slowly (hysteresis), so a speaker is not re-planned at every fluctuation.
+
+### 10.3 Wavefront
+
+- A speaker's **wavefront** is when the host's sound passes it: the host's delay + its observation of the host (`propagationNanos`) − its own loudspeaker-to-microphone time. There the speaker joins the PA's sound for the listeners beyond it, so delays grow outwards with distance, to seconds.
+- It is taken only from an observation of the host that is **masked** at that point (relevance below 0.25) and at most 10 ms uncertain (`wavefrontMaxSigmaNanos`). Where the host is audible together with the speaker, §9 must verify the alignment to 1 ms instead.
+- Where it applies: lone speakers (§9.4 step 6), and the free shift of components without the host (§9.4 step 3). A component with an accepted plan keeps its prior first.
+- Far from the PA, the host is measured by correlating the known program over seconds (§7's continuous refinement). Planned; the simulator's oracle assumes it works wherever the PA is above the ambient noise.
+
+### 10.4 Hybrid delivery: internet and Bluetooth
+
+Every speaker takes the program over two networks at once.
+
+- **Internet:** the helper's fan-out, over a cell or the venue Wi-Fi.
+- **Bluetooth mesh:** each phone links to up to 4 others within reach (about 20 m in a crowd). The DJ laptop links to up to 8 (a class 1 radio, about 30 m). Phones exchange have-maps of the next 3 s of frames.
+  - **Booth seed:** the DJ laptop sends every frame over Bluetooth at once, and phones within 3 hops forward it at once. The booth's phones then get the program without a cellular round trip, which shrinks the live zone.
+  - **Repair:** a neighbour sends a frame the phone still lacks 60 ms after the neighbour got it.
+  - **Offload:** in a crowded cell, only elected **feeders** take the internet stream (best signal first, until every phone has two feeders within two hops). The others get it from feeders over Bluetooth, forwarded at once. A relay takes each frame from the first of its feeders, and that path diversity, not the saved bandwidth alone, is what stops freezes in a saturated cell.
+- **Transport:** frames go as datagrams (QUIC or WebRTC data channels, unordered and unreliable, with sequence numbers), and a lost frame is asked for again once. A TCP stream (the helper's WebSocket fan-out today) holds every frame behind a lost one, so a single retransmission freezes the speaker.
+- **Open design:** the Bluetooth link layer (BLE L2CAP channels or classic RFCOMM), feeder election on the devices, and the helper's datagram transport and frame format (sequence, presentation timestamp on the reference clock) are not designed yet. Bluetooth needs its own permission and purpose string on both platforms.
+- **Privacy:** mesh links use random per-session identifiers, and have-maps carry frame numbers only. No location crosses the mesh.

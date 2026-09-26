@@ -135,6 +135,18 @@ describe('solveDifferenceGraph', () => {
     assert.ok(Math.abs(bounded.values[1]!) < 1);
   });
 
+  test('pinned at the minimum is reported; a narrow window is judged first; targets set the free shift', () => {
+    // Node 0 has a 0–3 s window and joined first; node 1 is an undelayable PA. Node 0 must play 10 ms
+    // before node 1, below its window: it is the one pinned, however the members are ordered.
+    const late = solveDifferenceGraph([{ min: 0, max: 3e9 }, { min: 0, max: 0 }], [{ a: 0, b: 1, target: -10, weight: 1 }]);
+    assert.deepEqual(late.values, [0, 0]);
+    assert.deepEqual(late.pinnedAtMin, [true, false]);
+    const shifted = solveDifferenceGraph([{ target: 105, targetWeight: 1 }, { target: 95, targetWeight: 3 }], [{ a: 0, b: 1, target: 10, weight: 1 }]);
+    // Weighted mean of (value − target): (x0 − 105) + 3(x0 − 10 − 95) = 0 → x0 = 105.
+    assert.deepEqual(shifted.values, [105, 95]);
+    assert.deepEqual(shifted.pinnedAtMin, [false, false]);
+  });
+
   test('a node needing a value below its window is pinned at the bound; impossible fixes are infeasible', () => {
     // Node 1 would need −15 ms relative to the undelayable PA.
     const pinned = solveDifferenceGraph([{ min: 0, max: 0 }, { min: 0 }], [{ a: 1, b: 0, target: -15 * MS, weight: 1 }]);
@@ -202,7 +214,11 @@ describe('messages', () => {
       planVersion: 2,
       coherent: true,
       maxArrivalSpreadNanos: 120,
-      speakers: [{ peerId: 'a', state: 'aligned', delayNanos: 5, planVersion: 2, ackedVersion: 1, reason: null }],
+      speakers: [
+        { peerId: 'a', state: 'aligned', delayNanos: 5, planVersion: 2, ackedVersion: 1, reason: null },
+        { peerId: 'b', state: 'wavefront', delayNanos: 900_000_000, planVersion: 2, ackedVersion: 2, reason: null },
+        { peerId: 'c', state: 'late', delayNanos: null, planVersion: 0, ackedVersion: 0, reason: null },
+      ],
     };
     assert.deepEqual(parseAcousticStatus({ ...status, v: 0, type: 'acoustic.status' }), { ok: true, value: status });
     for (const speaker of [{ state: 'happy' }, { delayNanos: 0.5 }, { peerId: '' }, { reason: 7 }]) {
@@ -282,11 +298,10 @@ describe('AcousticPlanner', () => {
     assert.equal(plans.get('B')!.version, 2);
 
     // Inside its hold (settle + 5.886 s ramp) B stays fixed on its way, whatever M hears. A cannot play
-    // 3 ms early to match, so A gets no new plan until B is free to move back.
+    // 3 ms early to match (it is late), so A gets no new plan until B is free to move back.
     planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B)]), settled + 1_000_000_000);
     assert.equal(planner.solve(settled + 1_000_000_000).size, 0);
-    assert.equal(planner.status().coherent, false);
-    assert.equal(states(planner).A, 'excluded');
+    assert.equal(states(planner).A, 'late');
 
     planner.report('M', reportOf([observe('A', TAU_A), observe('B', TAU_B)]), settled + 9_000_000_000);
     assert.deepEqual(delays(planner.solve(settled + 9_000_000_000)), { B: 28_851_143 });
@@ -319,7 +334,7 @@ describe('AcousticPlanner', () => {
     assert.equal(planner.status().coherent, false);
   });
 
-  test('an undelayable PA stays at 0 and a phone that would have to play early is excluded', () => {
+  test('an undelayable PA stays at 0 and a phone that would have to play early is late', () => {
     const planner = new AcousticPlanner();
     planner.addMember('dj', 'host');
     planner.addMember('near', 'speaker');
@@ -329,7 +344,70 @@ describe('AcousticPlanner', () => {
     planner.report('late', reportOf([observe('dj', 5 * MS), observe('late', 20 * MS)]), 0);
     const plans = planner.solve(0);
     assert.deepEqual(delays(plans), { dj: 0, near: 15 * MS });
-    assert.deepEqual(states(planner), { dj: 'aligned', near: 'aligned', late: 'excluded' });
+    assert.deepEqual(states(planner), { dj: 'aligned', near: 'aligned', late: 'late' });
+    assert.equal(planner.status().coherent, true);
+  });
+
+  // §10: the PA plays at once; a phone plays only where its program arrives before the PA's wavefront.
+  const masked = (peerId: string, propagationNanos: number, sigmaNanos = 50_000): ArrivalObservation => ({
+    ...observe(peerId, propagationNanos, sigmaNanos),
+    relevance: 0.05,
+  });
+
+  test('every phone the wavefront outruns is late in one solve, beyond the exclusion limit (§10.2)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    // Twelve phones 17–72 m from the PA (50–210 ms) with a 300 ms delivery bound, and two farther out.
+    const near = Array.from({ length: 12 }, (_, i) => [`n${i}`, (50 + 15 * i) * MS] as const);
+    const far = [['f1', 400 * MS], ['f2', 650 * MS]] as const;
+    for (const [id, tau] of [...near, ...far]) {
+      planner.addMember(id, 'speaker');
+      planner.report(id, reportOf([observe('dj', tau), observe(id, 300_000)], window(3_000, 300)), 0);
+    }
+    const plans = planner.solve(0);
+    assert.deepEqual(delays(plans), { dj: 0, f1: 400 * MS - 300_000, f2: 650 * MS - 300_000 });
+    const all = states(planner);
+    assert.deepEqual(near.map(([id]) => all[id]), new Array(12).fill('late'));
+    assert.equal(planner.status().coherent, true);
+  });
+
+  test('a lone speaker plays on the host wavefront where the host is masked (§10.3)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    const members = {
+      far: [masked('dj', 900 * MS, 2 * MS), observe('far', 300_000)], // 309 m away
+      behind: [masked('dj', 120 * MS), observe('behind', 300_000)], // behind the PA, delivery too slow
+      edge: [masked('dj', 3_100 * MS, 2 * MS)], // beyond the 3 s budget
+      vague: [masked('dj', 900 * MS, 12 * MS)], // too imprecise even for a masked host
+      unmasked: [{ ...observe('dj', 900 * MS, 2 * MS), relevance: 0.5 }], // audible together, unverifiable
+    };
+    for (const [id, observations] of Object.entries(members)) {
+      planner.addMember(id, 'speaker');
+      planner.report(id, reportOf(observations, window(3_000, 300)), 0);
+    }
+    const plans = planner.solve(0);
+    assert.deepEqual(delays(plans), { far: 900 * MS - 300_000 });
+    assert.deepEqual(states(planner), {
+      dj: 'unmeasured', far: 'wavefront', behind: 'late', edge: 'infeasible', vague: 'unmeasured', unmasked: 'unmeasured',
+    });
+    assert.equal(planner.status().coherent, false);
+  });
+
+  test('a cluster out of the host\'s earshot aligns within itself and sits on the wavefront (§10.3)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
+    // A and B hear each other, 20 cm apart (0.6 ms later than themselves at each microphone); the PA's
+    // wavefront reaches A at 600 ms and B at 604 ms, measured to 1 ms.
+    planner.report('A', reportOf([observe('A', 300_000), observe('B', 900_000), masked('dj', 600 * MS, MS)], window(3_000, 300)), 0);
+    planner.report('B', reportOf([observe('B', 300_000), observe('A', 900_000), masked('dj', 604 * MS, MS)], window(3_000, 300)), 0);
+    const plans = planner.solve(0);
+    // Within the cluster they play together (A − B = 0); on average they meet the wavefront (602 ms).
+    assert.deepEqual(delays(plans), { A: 601_700_000, B: 601_700_000 });
+    assert.deepEqual(states(planner), { dj: 'unmeasured', A: 'aligned', B: 'aligned' });
   });
 
   test('a speaker linked only to its own microphone aligns with nobody, so it gets no plan', () => {

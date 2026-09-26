@@ -30,7 +30,16 @@ export interface PartyPeer {
 }
 
 /** Per-member alignment, as in `acoustic.status` (docs/PROTOCOL.md §6). */
-export type AlignmentState = 'waiting' | 'unmeasured' | 'aligned' | 'excluded' | 'incoherent' | 'infeasible' | 'rejected';
+export type AlignmentState =
+  | 'waiting'
+  | 'unmeasured'
+  | 'aligned'
+  | 'wavefront'
+  | 'late'
+  | 'excluded'
+  | 'incoherent'
+  | 'infeasible'
+  | 'rejected';
 
 export interface SpeakerAlignment {
   peerId: string;

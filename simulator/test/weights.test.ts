@@ -91,7 +91,8 @@ function plan(run: HillRun, unplanned: ReadonlySet<string>): { playback: Map<str
   const playback = new Map<string, Playback>();
   for (const device of scene.devices) {
     const entry = plans.get(device.id);
-    if (device.kind === 'reference' || (!entry && device.kind !== 'pa')) continue;
+    // Unplanned speakers follow the flow or stay silent; they never play a plan (not even a wavefront one).
+    if (device.kind === 'reference' || unplanned.has(device.id) || (!entry && device.kind !== 'pa')) continue;
     playback.set(device.id, { delayS: entry ? entry.delayNanos / 1e9 : 0, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id) });
   }
   return { playback, rows };

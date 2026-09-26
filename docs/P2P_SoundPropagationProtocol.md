@@ -3039,3 +3039,13 @@ Results for a phone dancing at 1.2 m/s in the simulator's quiet field:
 - **Doppler-robust codes.** A cubic hop pattern ($k i^3 \bmod 17$, still one pass over every sub-band per code) cuts the worst ghost from 0.97 to 0.60 at the same sidelobes (0.21). Its cross-talk rises from 0.15 to 0.18 and codes may coincide three times instead of once. A quadratic pattern cuts the ghost to 0.45 but doubles the sidelobes.
 - **A frequency pilot.** A short tone per code, at its own sub-band's centre, lets the receiver measure the frequency offset directly: FFT, peak interpolation, one resampling to the exact frequency, then one correlation. It avoids searching at the cost of 14 ms per announce.
 - **What speed is for.** A device's radial speeds tell the planner who is moving. A moving device's times describe no fixed point, so it should follow (§51.3), not be ranged.
+
+## 54. Delay budget, the live zone, and hybrid delivery
+
+The adopted, normative form of this section is [`PROTOCOL.md` §10](PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented). The simulator's festival scene (130 phones, out to about 1 km) measured it:
+
+- **The PA plays at once, and the network gets the time sound takes.** A speaker plays when the PA's wavefront passes it, so its delay grows with its distance: about 0.3 s at 100 m, 1.5 s at 500 m, and 2.9 s at 1 km. Every delay stays inside a 3 s budget.
+- **The live zone.** Near the PA, the wavefront arrives before the program can. Phones there are `late`, and the PA covers them. Phones play from about 50 m out; over a crowded cell alone, the zone reached about 450 m for a few phones with bad links.
+- **Bluetooth near the booth.** The DJ laptop's seed, forwarded for three hops, gets the program to booth phones sooner than a crowded cell does (a median bound under 60 % of the cell's). The farthest `late` phone falls from 453 m to 155 m.
+- **Bluetooth in a saturated cell.** At a crowd rush (the stage mast above 99 % load for 20 s), TCP to every phone froze 13 s per phone-minute. Bluetooth repair alone barely helped: every phone on the cell misses the same frames. Offload to elected feeders put 73 of 130 phones on the cells instead of 130. Each relay then takes every frame from the first of two or more feeders, and with datagrams instead of TCP that cut freezes to about 0.5 s per phone-minute.
+- **Crowds of friends.** Two phones a metre apart are never coherent at both microphones, so the planner thins every group to one speaker. Its exclusion limit must therefore apply per component: with the old per-solve limit of 8, the first eight thinnings left every other group unplanned and silent.

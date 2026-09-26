@@ -187,7 +187,7 @@ Registers the `appx-analyzer` processor.
 `renderParty(api)` returns the pieces of the layout, all fed by one `party.onStatus` subscription:
 
 - `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
-- `speakers`: live helper topology with selectable nodes and a member inspector, followed by speaker chips, each with its alignment (`describeAlignment`: the planned delay in green once acknowledged, amber while pending or out of sync, red when the phone refused its plan), or a hint.
+- `speakers`: live helper topology with selectable nodes and a member inspector, followed by speaker chips, each with its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy.
 - `network` and `networkSummary`: the mode radios (LAN port or remote URL) and the planner radios (helper or this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer.
 
 ### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)

@@ -163,7 +163,17 @@ export function parseAcousticAck(value: unknown): Parsed<AcousticAck> {
   return { ok: true, value: { version: value.version as number, accepted: false, reason: value.reason } };
 }
 
-const ALIGNMENT_STATES: readonly AlignmentState[] = ['waiting', 'unmeasured', 'aligned', 'excluded', 'incoherent', 'infeasible', 'rejected'];
+const ALIGNMENT_STATES: readonly AlignmentState[] = [
+  'waiting',
+  'unmeasured',
+  'aligned',
+  'wavefront',
+  'late',
+  'excluded',
+  'incoherent',
+  'infeasible',
+  'rejected',
+];
 
 /** Validates an `acoustic.status` body from the helper (the host treats the helper as untrusted). */
 export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {

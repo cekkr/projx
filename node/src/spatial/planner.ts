@@ -10,7 +10,16 @@ import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos, type TransitionLimit
 
 export type MemberRole = 'host' | 'speaker';
 
-export type AlignmentState = 'waiting' | 'unmeasured' | 'aligned' | 'excluded' | 'incoherent' | 'infeasible' | 'rejected';
+export type AlignmentState =
+  | 'waiting'
+  | 'unmeasured'
+  | 'aligned'
+  | 'wavefront'
+  | 'late'
+  | 'excluded'
+  | 'incoherent'
+  | 'infeasible'
+  | 'rejected';
 
 export interface SpeakerAlignment {
   peerId: string;
@@ -50,6 +59,11 @@ export interface PlannerOptions {
   minIntervalNanos: number;
   maxExclusions: number;
   /**
+   * Largest uncertainty of a masked observation of the host that still places a speaker on the host's
+   * wavefront (docs/PROTOCOL.md §10.3). Masked, so not heard together: a few milliseconds are harmless.
+   */
+  wavefrontMaxSigmaNanos: number;
+  /**
    * Observations below this relevance (about 12 dB under the loudest contributor) are masked at their
    * point: they neither constrain the solution nor need to be coherent there (P2P model §8 zones).
    */
@@ -67,6 +81,7 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   debounceNanos: 250_000_000,
   minIntervalNanos: 1_000_000_000,
   maxExclusions: 8,
+  wavefrontMaxSigmaNanos: 10_000_000,
   minRelevance: 0.25,
   transition: DEFAULT_TRANSITION_LIMITS,
 };
@@ -81,6 +96,13 @@ interface Member {
   ackedVersion: number;
   rejection: { version: number; reason: string } | undefined;
   state: AlignmentState;
+}
+
+/** A speaker's wavefront: where it plays in step with the host's sound passing it (§10.3). */
+interface WavefrontHint {
+  /** Host delay + host-to-microphone propagation − own loudspeaker-to-microphone propagation. */
+  delayNanos: number;
+  sigmaNanos: number;
 }
 
 interface WeightedObservation {
@@ -180,62 +202,127 @@ export class AcousticPlanner {
     const participants = [...this.#members.values()].filter((member) => member.report !== undefined);
     const indexOf = new Map(participants.map((member, index) => [member.peerId, index]));
     const observations = this.#weightedObservations(participants, indexOf, nowNanos);
+    const wavefront = this.#wavefrontHints(participants, indexOf);
     const pointCount = observations.reduce((max, observation) => Math.max(max, observation.point + 1), participants.length);
     const nodes: GraphNode[] = participants.map((member) => this.#node(member, nowNanos));
+    const hostIndex = participants.findIndex((member) => member.role === 'host');
     for (let point = participants.length; point < pointCount; point++) {
       nodes.push({});
     }
 
+    // Speakers that would have to play earlier than their window allows (§10.2: delivery cannot keep
+    // up with the wavefront there). They leave together, and do not count as exclusions.
+    const late = new Set<number>();
     const excluded = new Set<number>();
+    const out = new Set<number>();
+    // Exclusions are limited per component as first connected, so thinning one crowd leaves the
+    // others their own budget.
+    let origin: readonly number[] | undefined;
+    const exclusionsIn = new Map<number, number>();
     let solution: GraphSolution;
     let delays: Array<number | undefined>;
     let coherence: Coherence;
     for (;;) {
       const rows: GraphRow[] = observations
-        .filter((observation) => !excluded.has(observation.emitter))
+        .filter((observation) => !out.has(observation.emitter))
         // Band corrections are always zero in plans for now (§9.2), so ε drops out of the target.
         .map((observation) => ({ a: observation.emitter, b: observation.point, target: -observation.propagationNanos, weight: observation.weight }));
+      // The wavefront anchors only components the host is not in; the host anchors its own.
+      const withHost = connectedTo(hostIndex, nodes.length, rows);
+      participants.forEach((_, index) => {
+        const hint = wavefront.get(index);
+        const node = nodes[index]!;
+        if (hint && !withHost.has(index)) {
+          node.target = hint.delayNanos;
+          node.targetWeight = 1 / (hint.sigmaNanos ** 2 + options.sigmaFloorNanos ** 2);
+        } else {
+          delete node.target;
+          delete node.targetWeight;
+        }
+      });
       solution = solveDifferenceGraph(nodes, rows);
       const solved = solution;
+      origin ??= solved.componentOf;
       delays = participants.map((member, index) => {
         const component = solved.components[solved.componentOf[index]!]!;
         return component.status === 'solved' ? this.#published(member, solved.values[index]!) : undefined;
       });
-      coherence = this.#coherence(observations, excluded, solved.componentOf, delays);
-      if (coherence.incoherent.size === 0 || excluded.size >= options.maxExclusions) {
+      coherence = this.#coherence(observations, out, solved.componentOf, delays);
+      if (coherence.incoherent.size === 0) {
         break;
       }
-      const worst = this.#worstSpeaker(participants, nodes, solved.componentOf, coherence, excluded);
-      if (worst === undefined) {
+      const tooLate = participants
+        .map((member, index) => ({ member, index }))
+        .filter(
+          ({ member, index }) =>
+            solved.pinnedAtMin[index] &&
+            member.role !== 'host' &&
+            nodes[index]!.fixed === undefined &&
+            !out.has(index) &&
+            (coherence.violation.get(index) ?? 0) > 0 &&
+            coherence.incoherent.has(solved.componentOf[index]!),
+        );
+      if (tooLate.length > 0) {
+        for (const { index } of tooLate) {
+          late.add(index);
+          out.add(index);
+        }
+        continue;
+      }
+      const firstComponent = origin;
+      const worst = this.#worstSpeakers(participants, nodes, solved.componentOf, coherence, out)
+        .filter((index) => (exclusionsIn.get(firstComponent[index]!) ?? 0) < options.maxExclusions);
+      if (worst.length === 0) {
         break;
       }
-      excluded.add(worst);
+      for (const index of worst) {
+        excluded.add(index);
+        out.add(index);
+        exclusionsIn.set(firstComponent[index]!, (exclusionsIn.get(firstComponent[index]!) ?? 0) + 1);
+      }
     }
 
-    // Aligning needs a second speaker: a component whose only speaker is this one aligns nothing.
+    // Aligning needs a second speaker: a component whose only speaker is this one aligns nothing. It
+    // can still play on the host's wavefront, where the host is masked (§10.3).
     const speakersIn = new Map<number, number>();
     participants.forEach((_, index) => {
       const component = solution.componentOf[index]!;
       speakersIn.set(component, (speakersIn.get(component) ?? 0) + 1);
     });
     const publish: Array<[Member, Omit<SpeakerPlan, 'version'>]> = [];
+    const plan = (member: Member, delayNanos: number) => {
+      const controls = neutralBandControls(member.report!.bands);
+      const entry = { delayNanos, bandGainDb: [...controls.gainsDb], bandDelayNanos: [...controls.delaysNanos] };
+      if (!member.plan || !sameEntry(member.plan, entry)) {
+        publish.push([member, entry]);
+      }
+    };
     participants.forEach((member, index) => {
       const component = solution.components[solution.componentOf[index]!]!;
-      if (excluded.has(index)) {
+      if (late.has(index)) {
+        member.state = 'late';
+      } else if (excluded.has(index)) {
         member.state = 'excluded';
       } else if (component.status === 'isolated' || speakersIn.get(solution.componentOf[index]!) === 1) {
-        member.state = 'unmeasured';
+        const hint = member.role === 'host' ? undefined : wavefront.get(index);
+        const window = member.report!.delayWindow;
+        if (!hint) {
+          member.state = 'unmeasured';
+        } else if (hint.delayNanos < window.minNanos) {
+          member.state = 'late';
+        } else if (hint.delayNanos > window.maxNanos) {
+          member.state = 'infeasible';
+        } else {
+          member.state = 'wavefront';
+          plan(member, this.#published(member, hint.delayNanos));
+        }
       } else if (component.status === 'infeasible') {
         member.state = 'infeasible';
       } else if (coherence.incoherent.has(solution.componentOf[index]!)) {
         member.state = 'incoherent';
       } else {
         member.state = 'aligned';
-        const controls = neutralBandControls(member.report!.bands);
-        const entry = { delayNanos: delays[index]!, bandGainDb: [...controls.gainsDb], bandDelayNanos: [...controls.delaysNanos] };
-        if (!member.plan || !sameEntry(member.plan, entry)) {
-          publish.push([member, entry]);
-        }
+        plan(member, delays[index]!);
       }
     });
     this.#maxArrivalSpread = coherence.maxAlignedSpread;
@@ -269,10 +356,11 @@ export class AcousticPlanner {
         reason: rejected ? member.rejection!.reason : null,
       };
     });
+    // A late speaker is expected (the live zone around the host, §10.2), not trouble.
     const troubled = speakers.some((speaker) => ['excluded', 'incoherent', 'infeasible', 'rejected'].includes(speaker.state));
     return {
       planVersion: this.#version,
-      coherent: !troubled && speakers.some((speaker) => speaker.state === 'aligned'),
+      coherent: !troubled && speakers.some((speaker) => speaker.state === 'aligned' || speaker.state === 'wavefront'),
       maxArrivalSpreadNanos: this.#maxArrivalSpread,
       speakers,
     };
@@ -317,6 +405,46 @@ export class AcousticPlanner {
       }
     });
     return result;
+  }
+
+  /**
+   * Each speaker's wavefront from its observation of the host where the host is masked there (below
+   * `minRelevance`) and precise enough (§10.3), in the host's band nearest in precision: the host's
+   * delay plus the host-to-microphone time, minus the speaker's own loudspeaker-to-microphone time.
+   */
+  #wavefrontHints(participants: readonly Member[], indexOf: ReadonlyMap<string, number>): Map<number, WavefrontHint> {
+    const hints = new Map<number, WavefrontHint>();
+    const host = participants.find((member) => member.role === 'host');
+    if (!host) {
+      return hints;
+    }
+    const hostDelay = host.plan?.delayNanos ?? host.report!.delayWindow.minNanos;
+    participants.forEach((member, index) => {
+      if (member === host) {
+        return;
+      }
+      let best: { propagationNanos: number; sigmaNanos: number; band: number } | undefined;
+      for (const observation of member.report!.observations) {
+        if (
+          observation.peerId === host.peerId &&
+          observation.relevance < this.#options.minRelevance &&
+          observation.sigmaNanos <= this.#options.wavefrontMaxSigmaNanos &&
+          (!best || observation.sigmaNanos < best.sigmaNanos)
+        ) {
+          best = observation;
+        }
+      }
+      if (!best || !indexOf.has(host.peerId)) {
+        return;
+      }
+      const own = member.report!.observations.filter((observation) => observation.peerId === member.peerId);
+      const self = own.find((observation) => observation.band === best!.band) ?? own[0];
+      hints.set(index, {
+        delayNanos: hostDelay + best.propagationNanos - (self?.propagationNanos ?? 0),
+        sigmaNanos: Math.hypot(best.sigmaNanos, self?.sigmaNanos ?? 0),
+      });
+    });
+    return hints;
   }
 
   #node(member: Member, nowNanos: number): GraphNode {
@@ -393,32 +521,35 @@ export class AcousticPlanner {
     return { violation, incoherent, maxAlignedSpread };
   }
 
-  /** The excludable speaker with the largest violation; ties go to the most recent joiner. */
-  #worstSpeaker(
+  /**
+   * Per incoherent component, the excludable speaker with the largest violation; ties go to the most
+   * recent joiner. Components are independent, so each loses its worst speaker in the same pass.
+   */
+  #worstSpeakers(
     participants: readonly Member[],
     nodes: readonly GraphNode[],
     componentOf: readonly number[],
     coherence: Coherence,
-    excluded: ReadonlySet<number>,
-  ): number | undefined {
-    let worst: number | undefined;
-    let worstViolation = 0;
+    out: ReadonlySet<number>,
+  ): number[] {
+    const worst = new Map<number, { index: number; violation: number }>();
     participants.forEach((member, index) => {
       const violation = coherence.violation.get(index) ?? 0;
+      const component = componentOf[index]!;
+      const current = worst.get(component);
       if (
         member.role === 'host' ||
         nodes[index]!.fixed !== undefined ||
-        excluded.has(index) ||
-        !coherence.incoherent.has(componentOf[index]!) ||
-        violation < worstViolation ||
-        violation === 0
+        out.has(index) ||
+        !coherence.incoherent.has(component) ||
+        violation === 0 ||
+        (current !== undefined && violation < current.violation)
       ) {
         return;
       }
-      worst = index;
-      worstViolation = violation;
+      worst.set(component, { index, violation });
     });
-    return worst;
+    return [...worst.values()].map((entry) => entry.index);
   }
 }
 
@@ -428,6 +559,30 @@ interface Coherence {
   /** Components with at least one violating pair. */
   incoherent: Set<number>;
   maxAlignedSpread: number | null;
+}
+
+/** Nodes that `rows` connect to `start` (none when `start` is negative). */
+function connectedTo(start: number, size: number, rows: readonly GraphRow[]): Set<number> {
+  const reached = new Set<number>();
+  if (start < 0) {
+    return reached;
+  }
+  const neighbours = Array.from({ length: size }, () => [] as number[]);
+  for (const row of rows) {
+    neighbours[row.a]?.push(row.b);
+    neighbours[row.b]?.push(row.a);
+  }
+  const queue = [start];
+  reached.add(start);
+  while (queue.length > 0) {
+    for (const next of neighbours[queue.pop()!]!) {
+      if (!reached.has(next)) {
+        reached.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return reached;
 }
 
 function sameEntry(plan: SpeakerPlan, entry: Omit<SpeakerPlan, 'version'>): boolean {

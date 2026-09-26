@@ -2,6 +2,7 @@
 // reflecting surfaces (echo sources), noise sources, air, and the calibration probe. Plain data, so
 // the server can send it to the dashboard and tests can build small variants.
 
+import type { NetworkSpec } from '../transport/delivery.ts';
 import type { Structure } from './structures.ts';
 import type { TerrainSpec } from './terrain.ts';
 
@@ -94,6 +95,8 @@ export interface Device {
   mic?: { dx: number; dy: number; above: number };
   /** Simulates a phone whose location permission is off. */
   locationOff?: boolean;
+  /** Bluetooth is off on this phone (it cannot join the mesh of docs/PROTOCOL.md §10.4). Default on. */
+  bluetooth?: boolean;
   /**
    * Loudspeaker: −3 dB corners of its passband (second-order roll-offs), and its soft-clipping drive
    * (0 is linear; 1 squeezes a full-scale peak by about 2.4 dB and adds harmonics and intermodulation).
@@ -213,15 +216,27 @@ export interface Scene {
   /** Announces: coded near-ultrasonic signals that identify each device, emitted in this many shared
    *  time slots (see calibration/announce.ts). Devices use their probe level. */
   announce: { slots: number };
-  /** Calibration signal: one probe per device in its own slot, or coded announces in shared slots. */
-  calibrationMode: 'probe' | 'announce';
+  /**
+   * Calibration signal: one probe per device in its own slot, or coded announces in shared slots.
+   * `oracle` renders nothing: observations are the true first arrivals plus the errors the rendered
+   * modes measure (calibration/oracle.ts), so venues with a hundred phones plan in milliseconds.
+   */
+  calibrationMode: 'probe' | 'announce' | 'oracle';
+  /** Program delivery to the phones (docs/PROTOCOL.md §10): cells, Bluetooth, and the starting mode. */
+  network: NetworkSpec;
+  /**
+   * Phones farther than this from a listener are left out of the field maps (a large venue's cost).
+   * Absent: every phone counts.
+   */
+  phoneAudibleRangeM?: number;
   estimator: EstimatorAssumptions;
   seed: number;
 }
 
 export const LISTENER_HEIGHT_M = 1.7;
 
-function phone(id: string, name: string, x: number, y: number, index: number, facingDeg = 0, tiltDeg = 90): Device {
+/** A speaker phone with varied but deterministic properties (latency, sync, loudspeaker) by `index`. */
+export function phone(id: string, name: string, x: number, y: number, index: number, facingDeg = 0, tiltDeg = 90): Device {
   // Varied but deterministic device properties: Bluetooth-like latencies on some phones.
   const latencies = [0.045, 0.21, 0.06, 0.18, 0.05, 0.24, 0.07, 0.19, 0.055, 0.23];
   const selfDistances = [0.09, 0.12, 0.08, 0.14, 0.1, 0.11, 0.13, 0.09, 0.12, 0.1];
@@ -353,11 +368,34 @@ export function hillScene(): Scene {
     paLookaheadS: 1,
     announce: { slots: 3 },
     calibrationMode: 'announce',
+    // The hill's party runs on the venue Wi-Fi through the DJ app's LAN helper; §10 delivery is off by
+    // default ('ideal'), so the §7–§9 findings stand as measured. One cell covers it for the other modes.
+    network: defaultNetwork('ideal', [
+      {
+        id: 'hill-cell', name: 'Village mast', x: -150, y: -140, capacityMbps: 150, baseLatencyS: 0.035, rangeM: 1_500,
+        backgroundLoad: 0.55, rushes: [{ startS: 50, durationS: 15, load: 0.4 }],
+      },
+    ]),
     estimator: {
       temperatureC: 20, phoneSelfDistanceM: 0.1, paSelfDistanceM: 3.5, detector: 'matched', gpsSigmaM: 4, altitudeSigmaM: 1.5,
       dopplerSearch: true, velocitySigmaMps: 0.1, maxSpeedMps: 1.5,
     },
     seed: 20260925,
+  };
+}
+
+/**
+ * The §10 delivery defaults: 20 ms Opus frames at 128 kbit/s, a 3 s budget, phones' bounds covering
+ * 99.5 % of 30 s of measured frames, then 60 s of play. Bluetooth in a crowd: 20 m (30 m from the DJ
+ * laptop), four links each, 25 ms a hop.
+ */
+export function defaultNetwork(mode: NetworkSpec['mode'], cells: NetworkSpec['cells']): NetworkSpec {
+  return {
+    mode, transport: 'tcp', frameS: 0.02, bitrateKbps: 128, encodeS: 0.0265, decodeS: 0.005, uplinkS: 0.025, marginS: 0.02,
+    boundQuantile: 0.995, maxDelayS: 3, cells,
+    dropouts: { perMinute: 0.4, minS: 0.5, maxS: 2.5 },
+    bluetooth: { rangeM: 20, hostRangeM: 30, degree: 4, hopS: 0.025, hopJitterS: 0.015, lossPerHop: 0.05, repairAfterS: 0.06, seedHops: 3 },
+    measureS: 30, playS: 60,
   };
 }
 

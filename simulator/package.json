@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "npm run build -w appx-dsp && node src/main.ts",
+    "start:festival": "npm run build -w appx-dsp && node src/main.ts --scene festival",
     "test": "npm run build -w appx-dsp && node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test"

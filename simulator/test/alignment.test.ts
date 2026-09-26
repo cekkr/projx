@@ -44,9 +44,12 @@ test('the booth aligns through the helper planner: plans verified, acknowledged,
   assert.equal(planner.coherent, true);
   const aligned = planner.speakers.filter((speaker) => speaker.state === 'aligned');
   assert.ok(aligned.length >= 4, JSON.stringify(planner.speakers));
-  // Every aligned member accepted its plan; the others stay silent rather than echo.
+  // Far phones no one hears together with the PA play on its wavefront (§10.3).
+  const wavefront = planner.speakers.filter((speaker) => speaker.state === 'wavefront');
+  assert.ok(wavefront.length >= 1, JSON.stringify(planner.speakers));
+  // Every aligned or wavefront member accepted its plan; the others stay silent rather than echo.
   const accepted = Object.entries(view.devices).filter(([, device]) => device.state === 'accepted').map(([id]) => id);
-  assert.equal(accepted.length, aligned.length);
+  assert.equal(accepted.length, aligned.length + wavefront.length);
   assert.ok(accepted.includes('pa'));
 
   // At every microphone, the speakers audible together now arrive together.

@@ -57,9 +57,11 @@ export function arrivalsAt(
   options: { reflections?: boolean } = { reflections: true },
 ): Arrival[] {
   const arrivals: Arrival[] = [];
+  const range = scene.phoneAudibleRangeM;
   for (const device of scene.devices) {
     const play = playback.get(device.id);
     if (!play) continue;
+    if (range !== undefined && device.kind === 'phone' && Math.hypot(device.x - point.x, device.y - point.y) > range) continue;
     const source = sourceOf(device);
     const response = speakerResponseDb(source, frequencyHz);
     for (const path of propagate(scene, source, point, frequencyHz, options)) {

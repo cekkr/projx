@@ -3,21 +3,27 @@
 // output check), and the booth's spatial alignment (docs/PROTOCOL.md §9): after each calibration every
 // booth device reports to the party's planner (the helper by default) and executes the plan it accepts.
 // With `weighting: 'follow'` (P2P model §51) only leaders are planned and the other speakers follow the
-// leaders' flow at their microphones. It answers the simulated phones' bridge calls (docs/BRIDGE.md)
-// the way native code would.
+// leaders' flow at their microphones. Program delivery (docs/PROTOCOL.md §10) sets each phone's earliest
+// delay and shows where the program would freeze. It answers the simulated phones' bridge calls
+// (docs/BRIDGE.md) the way native code would.
 
 import type { Dsp } from 'appx-dsp';
 import { describePlayer, normalizeSnapshot } from 'appx-mobile-ui/party';
 import { isSessionCode } from 'appx-node-helper/protocol';
 import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'appx-node-helper/spatial';
 import { bandNoiseDb } from '../calibration/render.ts';
+import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
+import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
+import {
+  DELIVERY_MODES, playbackStats, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
+} from '../transport/delivery.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
 import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
-import { AlignmentClient, capabilitiesOf, type DeviceAlignment } from './alignment.ts';
+import { AlignmentClient, capabilitiesOf, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
 import { nearbySets, type PartyFootprint } from './reach.ts';
 import { privatePeerMap, type LocatedPeer } from './peer-map.ts';
@@ -97,6 +103,27 @@ export interface Settings {
   weighting: Weighting;
   /** Each device sounds its output check (one chirp per band) when it joins. */
   outputCheck: boolean;
+  /** How the program reaches the phones, and over which internet transport (docs/PROTOCOL.md §10). */
+  delivery: DeliveryMode;
+  transport: Transport;
+}
+
+/** The booth party's program delivery as the simulator sees it (docs/PROTOCOL.md §10). */
+export interface DeliveryView {
+  mode: DeliveryMode;
+  transport: Transport;
+  computeMs: number;
+  summary: DeliverySummary;
+  cells: DeliveryRun['cells'];
+  links: DeliveryRun['links'];
+  devices: Record<string, DeliveryDevice & PlaybackStats & {
+    distanceM: number;
+    /** When the PA's sound passes the phone, ms. */
+    wavefrontMs: number | null;
+    /** The delay it plays at (accepted plan), ms, and the planner's state for it. */
+    plannedMs: number | null;
+    state: string | null;
+  }>;
 }
 
 /** The booth's alignment as the simulator sees it. */
@@ -128,13 +155,12 @@ const UI_TIMEOUT_MS = 5_000;
  */
 const DEFAULT_CLOCK_SYNC_SCALE = 0.3;
 const VIRTUAL_SYNC_MS = 3_000;
-const BOOTH_NAME = 'Hill booth (simulated DJ)';
 
 type BridgeReply = { ok: true; result: Record<string, unknown> } | { ok: false; error: { code: string; message: string } };
 
 export class Simulation {
   scene: Scene;
-  readonly settings: Settings = { autoPlayers: true, playback: 'planned', weighting: 'every', outputCheck: true };
+  readonly settings: Settings;
   readonly #options: SimulationOptions;
   readonly #now: () => number;
   readonly #phones = new Map<string, PhoneState>();
@@ -156,6 +182,10 @@ export class Simulation {
   #calibratedMembers = '';
   #calibrationTimer: ReturnType<typeof setTimeout> | undefined;
   #field = new Map<PlaybackMode, FieldMap>();
+  #delivery: DeliveryRun | null = null;
+  #deliveryView: { version: number; view: DeliveryView } | null = null;
+  #comparison: { version: number; outcomes: DeliveryOutcome[] } | null = null;
+  #wavefront = new Map<string, number>();
   #terrainGrid: { nx: number; ny: number; heights: number[] } | null = null;
   #tick: ReturnType<typeof setInterval> | undefined;
   #stopped = false;
@@ -166,6 +196,10 @@ export class Simulation {
     this.#options = options;
     this.#now = options.now ?? (() => performance.now());
     this.scene = options.scene ?? hillScene();
+    this.settings = {
+      autoPlayers: true, playback: 'planned', weighting: 'every', outputCheck: true,
+      delivery: this.scene.network.mode, transport: this.scene.network.transport,
+    };
     for (const device of this.scene.devices) {
       this.#baseSync.set(device.id, { errorS: device.syncErrorS, uncertaintyS: device.clockUncertaintyS });
       device.syncErrorS *= this.#clockSyncScale;
@@ -338,7 +372,9 @@ export class Simulation {
         this.#plannerStatus = null;
       } else if (!external && !virtual) {
         const pa = this.#pa;
-        await this.#openHost('booth', BOOTH_NAME, pa?.x ?? 0, pa?.y ?? 0, true);
+        // The hill's booth keeps its name; other scenes name their DJ after the PA.
+        const name = pa?.id === 'pa' && pa.name === 'DJ booth PA' ? 'Hill booth (simulated DJ)' : `${pa?.name ?? 'Booth'} (simulated DJ)`;
+        await this.#openHost('booth', name, pa?.x ?? 0, pa?.y ?? 0, true);
       }
     } finally {
       this.#boothPending = false;
@@ -363,14 +399,37 @@ export class Simulation {
   /** Runs one calibration round of the booth party now (and output checks for new or moved members). */
   calibrate(): CalibrationReport {
     const members = this.#calibrationMembers();
-    const soundings = this.settings.outputCheck ? this.#outputChecks(members) : undefined;
-    this.#report = runCalibration(this.scene, this.#options.dsp, { deviceIds: members, ...(soundings ? { soundings } : {}) });
+    if (this.scene.calibrationMode === 'oracle') {
+      this.#report = oracleCalibration(this.scene, { deviceIds: members });
+    } else {
+      const soundings = this.settings.outputCheck ? this.#outputChecks(members) : undefined;
+      this.#report = runCalibration(this.scene, this.#options.dsp, { deviceIds: members, ...(soundings ? { soundings } : {}) });
+    }
     this.#calibratedMembers = members.join(',');
+    this.#runDelivery();
     this.#classify();
     this.#field.clear();
     this.#version++;
     this.#sendReports();
     return this.#report;
+  }
+
+  /** The booth phones' program delivery in the chosen mode (docs/PROTOCOL.md §10). */
+  #runDelivery(): void {
+    const phones = this.#booth()?.phoneIds ?? [];
+    this.#delivery = simulateDelivery(this.scene, this.scene.network, {
+      deviceIds: phones, mode: this.settings.delivery, transport: this.settings.transport,
+    });
+    this.#wavefront = wavefrontDelays(this.scene, phones);
+    this.#comparison = null;
+  }
+
+  /** A phone's delay window from its delivery bound; unbounded below while delivery is ideal. */
+  #deliveryWindow(id: string): DeliveryWindow {
+    const maxDelayS = this.scene.network.maxDelayS;
+    if (this.settings.delivery === 'ideal') return { minDelayS: 0, maxDelayS };
+    const entry = this.#delivery?.devices.find((device) => device.deviceId === id);
+    return { minDelayS: entry ? entry.minDelayS : 0, maxDelayS };
   }
 
   /** The members' output checks, rerun only when the members or the scene changed. */
@@ -429,9 +488,10 @@ export class Simulation {
       const device = this.scene.devices.find((entry) => entry.id === id);
       if (!device) continue;
       const check = this.#soundings?.report.devices.find((entry) => entry.deviceId === id);
-      client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS, device.external ? check?.supportedBands.estimated : undefined);
+      client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS, device.external ? check?.supportedBands.estimated : undefined,
+        this.#deliveryWindow(id));
       const reported = (report.observations[id] ?? []).filter(planned);
-      client.report(reported, peerIdOf);
+      client.report(reported, peerIdOf, this.#pa?.id);
       members++;
       observations += Math.min(reported.length, 32);
     }
@@ -458,7 +518,8 @@ export class Simulation {
 
   /**
    * How the booth plays with the delays its devices accepted. A DJ-app PA plays at 0: the DJ app does
-   * not feed it, so that is the only delay it accepts. Gains stay neutral until the planner sets them.
+   * not feed it, so that is the only delay it accepts. The booth PA is the DJ's live sound, so it plays
+   * at its window minimum before any plan. Gains stay neutral until the planner sets them.
    */
   #plannedPlayback(): Map<string, Playback> {
     const playback = new Map<string, Playback>();
@@ -469,7 +530,8 @@ export class Simulation {
     for (const device of this.scene.devices) {
       if (device.kind === 'reference' || (following && this.#followers.has(device.id))) continue;
       const client = clients.get(device.id);
-      const delayS = client ? client.targetDelayS() : device.kind === 'pa' && this.#booth() ? 0 : null;
+      const live = device.kind === 'pa' && this.#booth() ? 0 : null;
+      const delayS = client ? client.targetDelayS() ?? live : live;
       if (delayS === null) continue;
       playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id) });
     }
@@ -541,6 +603,60 @@ export class Simulation {
 
   get report(): CalibrationReport | null {
     return this.#report;
+  }
+
+  /** Where the program reaches the booth's phones, and what they make of it at the delays they play. */
+  delivery(): DeliveryView | null {
+    const run = this.#delivery;
+    if (!run) return null;
+    if (this.#deliveryView?.version === this.#version) return this.#deliveryView.view;
+    const clients = new Map(this.#alignmentClients());
+    const pa = this.#pa;
+    const delays = new Map<string, number>();
+    const states = new Map<string, string>();
+    for (const entry of run.devices) {
+      const client = clients.get(entry.deviceId);
+      const delay = client?.targetDelayS();
+      if (delay !== null && delay !== undefined) delays.set(entry.deviceId, delay);
+      const planned = client && this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
+      const state = planned ? planned.state : client?.status().state === 'accepted' ? 'aligned' : null;
+      if (state) states.set(entry.deviceId, state);
+    }
+    const devices: DeliveryView['devices'] = {};
+    for (const entry of run.devices) {
+      const device = this.scene.devices.find((candidate) => candidate.id === entry.deviceId);
+      if (!device) continue;
+      const delay = delays.get(device.id);
+      const stats = delay === undefined
+        ? { stalledFraction: 0, frozenFraction: 0, freezes: 0, longestFreezeS: 0 }
+        : playbackStats(run, this.scene.network, device, delay, pa?.outputLatencyS ?? 0);
+      const wavefront = this.#wavefront.get(device.id);
+      devices[device.id] = {
+        ...entry, ...stats,
+        distanceM: Math.round(distanceFromPa(this.scene, device.id)),
+        wavefrontMs: wavefront === undefined ? null : Math.round(wavefront * 1e4) / 10,
+        plannedMs: delay === undefined ? null : Math.round(delay * 1e4) / 10,
+        state: states.get(device.id) ?? null,
+      };
+    }
+    const view: DeliveryView = {
+      mode: run.mode, transport: run.transport, computeMs: run.computeMs,
+      summary: summarizeDelivery(this.scene, run, delays, states),
+      cells: run.cells, links: run.links, devices,
+    };
+    this.#deliveryView = { version: this.#version, view };
+    return view;
+  }
+
+  /** Every delivery mode and transport for the booth's phones, planned in process (a what-if). */
+  compareDelivery(): DeliveryOutcome[] {
+    const report = this.#report;
+    if (!report) return [];
+    if (this.#comparison?.version !== this.#version) {
+      const phones = this.#booth()?.phoneIds ?? [];
+      this.#comparison = { version: this.#version, outcomes: compareDelivery(this.scene, report, phones, { modes: DELIVERY_MODES, transports: TRANSPORTS }) };
+    }
+    return this.#comparison.outcomes;
   }
 
   /** What listeners hear across the venue with the chosen playback. Cached until the next change. */
@@ -741,8 +857,10 @@ export class Simulation {
     const playback = choice('playback', PLAYBACK_MODES);
     const weighting = choice('weighting', WEIGHTINGS);
     const outputCheck = flag('outputCheck');
+    const delivery = choice('delivery', DELIVERY_MODES);
+    const transport = choice('transport', TRANSPORTS);
     const dopplerSearch = flag('dopplerSearch');
-    const mode = choice('calibrationMode', ['probe', 'announce'] as const);
+    const mode = choice('calibrationMode', ['probe', 'announce', 'oracle'] as const);
     const slots = number('announceSlots', 1, 6);
     const lookahead = number('paLookaheadS', 0, 2);
     const syncScale = number('clockSyncScale', 0.05, 2);
@@ -782,6 +900,15 @@ export class Simulation {
     if (dopplerSearch !== undefined) { this.scene.estimator.dopplerSearch = dopplerSearch; acoustic = true; }
     if (autoPlayers !== undefined) this.settings.autoPlayers = autoPlayers;
     if (playback !== undefined) this.settings.playback = playback;
+    if ((delivery !== undefined && delivery !== this.settings.delivery) || (transport !== undefined && transport !== this.settings.transport)) {
+      // Delivery sets the phones' windows: measure it again, report again, and the plans follow.
+      if (delivery !== undefined) this.settings.delivery = delivery;
+      if (transport !== undefined) this.settings.transport = transport;
+      if (this.#report) this.#runDelivery();
+      this.#field.clear();
+      this.#version++;
+      this.#sendReports();
+    }
     if (weighting !== undefined && weighting !== this.settings.weighting) {
       // Who is planned changes: report again, and the plans follow.
       this.settings.weighting = weighting;
@@ -828,6 +955,11 @@ export class Simulation {
         musicDuringCalibration: this.scene.musicDuringCalibration,
         programCancellationDb: this.scene.programCancellationDb,
         dopplerSearch: this.scene.estimator.dopplerSearch,
+        network: {
+          cells: this.scene.network.cells.map(({ id, name, x, y, rangeM }) => ({ id, name, x, y, rangeM })),
+          maxDelayS: this.scene.network.maxDelayS,
+          bluetoothRangeM: this.scene.network.bluetooth.rangeM,
+        },
       },
       soundings: this.settings.outputCheck ? this.#soundings?.report ?? null : null,
       parties: this.parties(),
@@ -836,6 +968,7 @@ export class Simulation {
       }])),
       report: this.#report,
       alignment: this.alignment(),
+      delivery: this.delivery(),
     };
   }
 }

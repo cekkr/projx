@@ -105,3 +105,17 @@ This optional shape is implemented by the browser preview and simulator. Native 
 
 - **Params:** none.
 - **Result:** `{}`.
+
+## 5. Development: the venue simulator link (debug builds only)
+
+Status: implemented in both shells, **debug builds only**. It is a development tool, not bridge version 2: native `party.*` is still Planned (§4), `app.info` still reports `bridgeVersion: 1`, and release builds behave exactly as described above.
+
+A debug build can drive one simulated phone of the [venue simulator](../simulator/AGENTS.md). The phone UI then runs inside the real native shell and WebView, against the simulator's parties, reach rule, and plans.
+
+- **Enabling it:** the build must be debuggable, and the launch must name the simulator and a scene phone. Otherwise the link does not exist.
+  - iOS: launch arguments `-AppXSimulatorURL http://127.0.0.1:8790 -AppXSimulatorDevice f40`.
+  - Android: intent extras `appx.simulator.url` = `http://10.0.2.2:8790` (the emulator's name for the development machine) and `appx.simulator.device` = `f40`.
+- **Validation** (`SimulatorLink.parse` in both cores): `http` only; host `127.0.0.1`, `localhost`, or `10.0.2.2`; an explicit port; no user, path, query, or fragment. The device id is 1–32 characters from `A–Z a–z 0–9 _ -`. Anything else leaves the link off.
+- **Forwarded methods:** `party.nearby`, `party.join`, `party.leave`, each as `POST <url>/api/bridge?device=<id>` with `{ method, params }`. Every other method stays with `BridgeRouter`.
+- **Replies:** the simulator's envelope is checked (`SimulatorLink.response`) and copied field by field: `ok`, then `result` (an object) or `error` (`code` from `a–z` and `_`, and `message`). Anything else becomes `invalid_response`. When the simulator cannot be reached within 5 s, the code is `simulator_unreachable`.
+- **Network:** Android declares `INTERNET`, with cleartext allowed to those three hosts only, in the debug manifest ([`android/app/src/debug/`](../android/app/src/debug)); the release manifest has no network permission. iOS makes the request only in `#if DEBUG` code.

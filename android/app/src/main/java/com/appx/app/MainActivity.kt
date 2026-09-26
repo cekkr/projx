@@ -1,11 +1,14 @@
 package com.appx.app
 
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.util.Log
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.appx.core.SimulatorLink
 
 /** Single activity: a full-screen WebView showing the shared web UI. */
 class MainActivity : ComponentActivity() {
@@ -15,7 +18,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         webView = WebView(this)
-        WebAppHost(this).attach(webView)
+        WebAppHost(this, simulatorLink()).attach(webView)
         setContentView(webView)
 
         // targetSdk 35+ is edge-to-edge: keep web content out of the system bars and display cutout.
@@ -42,6 +45,18 @@ class MainActivity : ComponentActivity() {
         } else {
             webView.restoreState(savedInstanceState)
         }
+    }
+
+    /**
+     * Debug builds only: `adb shell am start -n com.appx.app/.MainActivity --es appx.simulator.url
+     * http://10.0.2.2:8790 --es appx.simulator.device f40` makes this app drive simulated phone f40.
+     */
+    private fun simulatorLink(): SimulatorLink? {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
+        val url = intent.getStringExtra(WebAppHost.EXTRA_SIMULATOR_URL) ?: return null
+        val link = SimulatorLink.parse(url, intent.getStringExtra(WebAppHost.EXTRA_SIMULATOR_DEVICE))
+        if (link == null) Log.w("MainActivity", "Ignoring an invalid venue simulator link")
+        return link
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

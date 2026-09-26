@@ -38,7 +38,10 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
   - The venue simulator: a hill with acoustics (terrain, buildings and walls, ground impedance, loudspeaker distortion and directivity in any orientation, Bluetooth speakers, Doppler), simulated phones running the real mobile UI, the DJ app connected through an embedded helper, a calibration prototype with coded announces, rate-matched detection of moving devices and a per-band output check, the whole §9 alignment loop through the helper's planner, and a prototype of speaker roles that lets quiet speakers follow the flow (P2P §51).
   - A first slice of spatial alignment ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): band controls, plan acceptance, and jump-free delay transitions in the native cores; the delay-graph solver and session planner in the helper (the default planner) and the DJ app (the fallback).
-- **Not implemented:** audio transmission, phone playback, clock sync over the network, automatic calibration in the apps (only the simulator's prototype), phones sending alignment reports, and ML.
+  - The planner's side of the delay budget ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)): `late` speakers in the live zone around the PA, far speakers on the PA's `wavefront`, and exclusions per component, so 130 phones plan together.
+  - The simulator's festival: 130 phones through the real helper, with a prototype of hybrid internet + Bluetooth delivery.
+  - A debug-only link that lets the real iOS and Android apps drive a simulated phone ([`BRIDGE.md` §5](docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)).
+- **Not implemented:** audio transmission (and so the Bluetooth mesh and the datagram transport of §10), phone playback, clock sync over the network, automatic calibration in the apps (only the simulator's prototype), phones sending alignment reports, and ML.
 - Nothing has been released.
 
 **Not to be confused with:** a music streaming service or a Bluetooth multi-speaker pairing feature. The helper is a coordination and relay service, not a music catalogue. The README tagline "Distributed Destroying of Sound" is branding.
@@ -109,6 +112,7 @@ No roadmap, ADR (architecture decision record), product specification, contribut
 ### Local-first, cloud-capable (hybrid)
 
 - A party runs through the DJ app's **embedded LAN helper**, a **cloud helper**, or, later, direct Wi-Fi/Bluetooth between devices ([`PROTOCOL.md` §5](docs/PROTOCOL.md#5-connection-modes)).
+- **The DJ never waits:** the PA plays at once. A speaker plays when the PA's sound passes it, within a 3 s budget, and only if its program arrived in time. It never plays late: a missing frame is concealed or faded, never echoed. The program travels over the internet and a Bluetooth mesh together ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)).
 - Timing accuracy MUST NOT depend on internet round trips. Cloud relays carry control and buffered audio, not timing authority (the open decision is under [Known Gaps](#known-gaps)).
 - Features that need no peers keep working with no network.
 
@@ -141,6 +145,8 @@ No roadmap, ADR (architecture decision record), product specification, contribut
   - Delay changes follow the quintic ramp with `H = max(15|Δ|/(8·r_max), √(10√3·|Δ|/(3·a_max)))`, rounded up to 1 ns (`r_max` 0.001, `a_max` 0.0005/s). A target that arrives mid-ramp starts when the ramp ends (`DelayTrajectory`).
   - All §9 nanosecond values round **half away from zero**: Swift `.rounded()`, but in Kotlin and JavaScript negative values need `roundHalfAwayFromZero` (`roundToLong` and `Math.round` round half up).
   - The planner is the helper unless the host asks for `"host"` or the helper has `APPX_PLANNER=off`; `session.created.planner` gives the effective one, and a missing value means `"host"`.
+  - Speakers the solver pins at their window minimum and that break coherence are `late` (together, not counted as exclusions). Exclusions are at most 8 per component. A lone speaker, or a component without the host, takes the host's **wavefront** from a masked host observation (σ ≤ 10 ms): `wavefront` state ([`PROTOCOL.md` §9.4](docs/PROTOCOL.md#94-solving-the-common-delay), §10.3). Owned by `planner.ts` / `graph.ts`; the DJ app shows both states.
+- **Delay budget ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented), Planned beyond the planner):** host window `{0, 0}`, speaker windows from the delivery bound (99.5 % of arrived frames + 20 ms + output latency + decode − PA latency) to 3 s. Frames as datagrams, not TCP, and Bluetooth seed, repair, and offload. Prototyped in [`simulator/src/transport/`](simulator/src/transport).
 - **Untrusted input never reaches a trap:** core `precondition`/`require` failures are programmer errors. The following validate first:
   - Bridge calls: `BridgeRouter` (distance 0–1000 m, temperature −50 to 60 °C, 1–64 speakers).
   - Helper frames: `parseClientMessage`, 64 KiB. `acoustic.*` bodies go through the `appx-node-helper/spatial` parsers, which copy only known fields; the DJ app re-validates helper frames with them.
@@ -159,7 +165,7 @@ No roadmap, ADR (architecture decision record), product specification, contribut
   - Helper `process.hrtime` from process start (`helperNowNanos`).
   - DJ app: **to be defined** together with the transmission work, and aligned with `AudioContext.getOutputTimestamp()`.
 - **Wire names:** roles are `"host"` and `"speaker"`. Never serialize the Kotlin enum `name`.
-- **Network exposure:** the standalone helper binds loopback by default (`APPX_HOST`). The DJ app's embedded helper binds `0.0.0.0` only while a LAN party is running. The simulator and its embedded helper bind loopback only. There is no authentication yet, so never expose a helper publicly without TLS and the planned access control.
+- **Network exposure:** the standalone helper binds loopback by default (`APPX_HOST`). The DJ app's embedded helper binds `0.0.0.0` only while a LAN party is running. The simulator and its embedded helper bind loopback only. There is no authentication yet, so never expose a helper publicly without TLS and the planned access control. The phone apps' simulator link exists only in debug builds, reaches only `127.0.0.1`, `localhost`, or `10.0.2.2`, and only Android debug builds declare `INTERNET`.
 - **Placeholder identifiers:** bundle ID and applicationId `com.appx.app` are placeholders. Choose the final identifiers before the first store upload.
 
 ## Architecture and Data/Control Flow
@@ -181,6 +187,7 @@ Implemented paths:
   1. Members send `acoustic.report` (derived propagation times, delay window, bands) to the helper. The DJ app reports its PA with the window `{0, 0}`, because AppX does not feed the PA yet.
   2. Helper-planner sessions: `attachSignaling` keeps one `AcousticPlanner` per session, solves when `dueAt()` says so (`solveDifferenceGraph`), sends each changed member its `acoustic.plan`, and pushes `acoustic.status` to the host. Host-planner sessions: the helper forwards reports and acks to the DJ app, whose `PartyService` runs the same planner and sends plans back through the helper.
   3. Each member verifies its entry (`acceptPlan` in the DJ app; `PlanAcceptance` on phones, not wired yet) and replies `acoustic.ack`. An accepted delay is executed as a `DelayTrajectory` (phones, not wired yet).
+  4. Speakers near the PA whose program cannot beat its wavefront are `late` (silent; the PA covers them). Far speakers nobody hears together with the PA play on its `wavefront` (§10).
 
 Target party flow (**Planned** beyond the steps marked done):
 
@@ -200,6 +207,8 @@ Simulator (development tool):
 - **DJ app:** in **Remote helper** mode it connects to the embedded helper. Its session takes the booth PA, and simulated phones auto-join it through the §8 reach rule.
 - **Phone UI:** `/phone/?device=<id>` serves `mobile-ui/www` with `phone-bridge.js`, which defines `AppXNative`. The planned `party.*` bridge calls go to `POST /api/bridge`, which `Simulation.bridge` answers.
 - **Calibration:** `runSoundings` (the per-band output check) and then `runCalibration` render each microphone recording, detect the signals with the `appx-dsp` `xcorr` kernel (after resampling, for moving devices), estimate, and score against the ground truth. The dashboard draws the report and the field maps.
+- **Scenes:** the hill (default) and the festival (`--scene festival`: 130 phones, oracle calibration).
+- **Delivery (§10):** `simulateDelivery` measures each booth phone's delivery bound (cells, TCP or datagrams, Bluetooth mesh), which becomes its window minimum; `compareDelivery` plans every mode in process.
 - **Alignment:** every booth device reports to the helper's planner. With `weighting: 'follow'`, `classifySpeakers` and `followFlow` ([`weights.ts`](simulator/src/party/weights.ts)) keep followers out of the reports and play them in step with the leaders' flow.
 
 Trust boundaries:
@@ -238,14 +247,15 @@ Normative synchronization model:
 - §7 automatic calibration (**Planned**).
 - §8 nearby discovery and reach: phones are players by default and auto-join the nearest party in reach (**Planned**).
 - §9 spatial alignment plans: bands and band controls, reports, the delay solver and planner, plan acceptance, and delay transitions (first slice implemented).
+- §10 delay budget, live zone, and hybrid delivery: the PA plays at once, speakers play on its wavefront within 3 s, windows from the delivery bound, the internet and a Bluetooth mesh together, datagrams (planner side implemented; delivery Planned).
 
 ### [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)
 
-Exploratory model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. §§46–49 give the step-by-step geometry/measurement/graph derivation, adaptive zone timing, continuous rate-based reacquisition, device/server budgets, and numerical examples. §§50–53 revise it with the simulator's findings: speaker weights (leaders, followers that follow the flow without clock sync, islands, groups), loudspeakers pointing anywhere and Bluetooth output routes with a per-band output check, and pilots described over the network with rate-matched (Doppler) detection. A first slice (bands and band controls, the delay graph, quintic transitions, verify-then-execute plans) is adopted, normatively, in [`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice); the rest remains proposed design, and the illustrative 3 ms inter-band limit still requires validation.
+Exploratory model for a distributed acoustic field: frequency-dependent 3D radiation and environmental transfer maps, per-band attenuation and coverage, and a common speaker delay with bounded optional band corrections. §§46–49 give the step-by-step geometry/measurement/graph derivation, adaptive zone timing, continuous rate-based reacquisition, device/server budgets, and numerical examples. §§50–54 revise it with the simulator's findings (§54: the delay budget and hybrid delivery at festival scale): speaker weights (leaders, followers that follow the flow without clock sync, islands, groups), loudspeakers pointing anywhere and Bluetooth output routes with a per-band output check, and pilots described over the network with rate-matched (Doppler) detection. A first slice (bands and band controls, the delay graph, quintic transitions, verify-then-execute plans) is adopted, normatively, in [`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice); the rest remains proposed design, and the illustrative 3 ms inter-band limit still requires validation.
 
 ### [`docs/BRIDGE.md`](docs/BRIDGE.md)
 
-Phone web UI ↔ native bridge v1: origins, envelopes, error codes, and methods. The v1 methods are `app.info` plus **diagnostics only**. §4 lists the **Planned** discovery methods (`party.nearby`, `party.join`, `party.leave`) that the player screen already calls.
+Phone web UI ↔ native bridge v1: origins, envelopes, error codes, and methods. The v1 methods are `app.info` plus **diagnostics only**. §4 lists the **Planned** discovery methods (`party.nearby`, `party.join`, `party.leave`) that the player screen already calls. §5 is the debug-only venue simulator link that answers them from the simulator.
 
 ### [`dj-app/AGENTS.md`](dj-app/AGENTS.md)
 
@@ -280,7 +290,7 @@ Android shell and `:core` handbook. Scope: [`android/`](android).
 Claude Code preview-pane servers:
 
 - `mobile-ui` serves `mobile-ui/www` on `127.0.0.1:8080`, where the page runs in browser-preview mode without a bridge.
-- `simulator` runs `npm start -w appx-simulator` (dashboard on `127.0.0.1:8790`). `npm` must be on the launcher's PATH.
+- `simulator` runs `npm start -w appx-simulator` (dashboard on `127.0.0.1:8790`), and `simulator-festival` the 130-phone festival. `npm` must be on the launcher's PATH (it is not on this machine; start the simulator from a shell and open the URL).
 
 ### [`README.md`](README.md)
 
@@ -357,6 +367,15 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Tests:** [`node/test/spatial.test.ts`](node/test/spatial.test.ts), [`node/test/server.test.ts`](node/test/server.test.ts), [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts), `BandControlsTests`/`DelayTransitionTests`/`AcousticPlanTests` (Swift) ⇄ `BandControlsTest`/`DelayTransitionTest`/`AcousticPlanTest` (Kotlin), and the DJ app smoke test.
 - **Gaps:** no real device produces observations yet (probe capture, §7), phones have no helper client to send reports or execute plans, the planner sends neutral gains (no level/EQ optimization), and plans cannot be activated at a shared instant (clock authority). The simulator runs the loop with simulated devices.
 
+### Program delivery and the delay budget — Planned (planner side implemented; simulator prototype)
+
+- **Behavior (target, [`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)):** the PA plays at once; each speaker plays when the PA's sound passes it, at most 3 s later, if its program arrived in time. The program goes over the internet and a Bluetooth mesh together: the DJ laptop seeds the booth, neighbours repair, and in a crowded cell only elected feeders take the internet stream. Frames are datagrams.
+- **Implemented:** the planner's `late` and `wavefront` states and per-component exclusions (helper, DJ app); the simulator's delivery model, festival scene, and comparison.
+- **Owners:** [`planner.ts`](node/src/spatial/planner.ts), [`graph.ts`](node/src/spatial/graph.ts), [`simulator/src/transport/`](simulator/src/transport), [`festival.ts`](simulator/src/world/festival.ts), [`oracle.ts`](simulator/src/calibration/oracle.ts).
+- **Tests:** [`node/test/spatial.test.ts`](node/test/spatial.test.ts), [`simulator/test/delivery.test.ts`](simulator/test/delivery.test.ts), [`simulator/test/festival.test.ts`](simulator/test/festival.test.ts).
+- **Findings (festival):** a live zone of about 50–130 m where phones stay silent; far phones on the wavefront up to 2.9 s at 1 km. At a crowd rush, TCP to every phone froze 13 s per phone-minute, and Bluetooth offload with datagrams 0.5 s ([`simulator/AGENTS.md`](simulator/AGENTS.md#what-it-has-shown-so-far)).
+- **Gaps:** no transmission at all yet; the Bluetooth link layer, feeder election on devices, the helper's datagram transport and frame format, and re-planning when delivery degrades are not designed.
+
 ### Phone player and settings — Scaffold
 
 - **Owners:** [`mobile-ui/www/js/views/`](mobile-ui/www/js/views), [`party.js`](mobile-ui/www/js/party.js).
@@ -369,8 +388,8 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 
 ### Web↔native bridge — Implemented (v1)
 
-- **Owners:** `bridge.js`, `WebAppView.swift`, `BundleSchemeHandler.swift`, `WebAppHost.kt`, `JsonMaps.kt`, and both `BridgeRouter`s.
-- **Tests:** router and client suites. The host glue has not run on a device.
+- **Owners:** `bridge.js`, `WebAppView.swift`, `BundleSchemeHandler.swift`, `WebAppHost.kt`, `JsonMaps.kt`, and both `BridgeRouter`s. The debug-only simulator link: `SimulatorLink` in both cores, and the two shells.
+- **Tests:** router, `SimulatorLink`, and client suites. The host glue has run on the iOS Simulator and the Android emulator (through the simulator link), not on a physical device, and has no automated tests.
 
 ### Helper sessions, relay, clock probes, and audio fan-out — Implemented
 
@@ -413,6 +432,20 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Rule:** When the device or a sounding neighbour reports moving, read the recording at candidate rates first (P2P §53.3), and do not use a moving device's times for alignment.
 - **Status:** Regression risk.
 
+### Pitfall: one crowd using up the planner's exclusions
+
+- **Symptom:** at festival scale, dozens of phones stay `incoherent` and silent although most of the venue is fine.
+- **Cause:** phones a metre or two apart are never coherent at both microphones, so every group of friends needs a thinning. A limit per solve (the old 8) is spent on the first groups.
+- **Rule:** exclusions are limited per component; phones that cannot play early enough are `late`, not excluded. Test at scale (the simulator's festival), not only on the hill.
+- **Status:** Fixed; regression risk.
+
+### Pitfall: TCP for the program
+
+- **Symptom:** speakers freeze for seconds when a cell gets busy, although most frames arrive.
+- **Cause:** one lost packet is retransmitted after a timeout, and TCP holds every frame behind it.
+- **Rule:** send frames as datagrams with sequence numbers and conceal short gaps; use Bluetooth for path diversity ([`PROTOCOL.md` §10.4](docs/PROTOCOL.md#104-hybrid-delivery-internet-and-bluetooth)).
+- **Status:** Design rule for the planned transmission (the helper's fan-out is WebSocket today).
+
 ### Pitfall: applying a delay change as a jump
 
 - **Symptom:** Clicks, repeated or skipped audio, or neighbours drifting apart when a plan arrives.
@@ -433,7 +466,8 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - `window.appxDj`: [`preload.ts`](dj-app/src/preload/preload.ts).
   - AudioWorklet processor `appx-analyzer`: [`analyzer-worklet.ts`](dj-app/src/renderer/audio/analyzer-worklet.ts).
 - **DSP WebAssembly exports:** [`dsp/assembly/index.ts`](dsp/assembly/index.ts), wrapped by [`dsp/src/index.ts`](dsp/src/index.ts).
-- **Simulator:** entry [`simulator/src/main.ts`](simulator/src/main.ts) (`SIM_PORT`, `SIM_HELPER_PORT`); HTTP routes and API in [`simulator/src/server/app.ts`](simulator/src/server/app.ts).
+- **Simulator:** entry [`simulator/src/main.ts`](simulator/src/main.ts) (`SIM_PORT`, `SIM_HELPER_PORT`, `SIM_SCENE` or `--scene`); HTTP routes and API in [`simulator/src/server/app.ts`](simulator/src/server/app.ts), including `GET /api/delivery/compare`.
+- **Phone apps' simulator link (debug builds):** iOS launch arguments `-AppXSimulatorURL`/`-AppXSimulatorDevice`; Android intent extras `appx.simulator.url`/`appx.simulator.device` ([`BRIDGE.md` §5](docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)).
 - **Helper embedding:** `HelperServer.sessions()` (an in-process snapshot, never served) in [`node/src/app.ts`](node/src/app.ts).
 - **Helper:** HTTP `GET /health` in [`node/src/app.ts`](node/src/app.ts); WebSocket messages in [`node/src/signaling.ts`](node/src/signaling.ts) and [`protocol.ts`](node/src/protocol.ts), including `acoustic.report` / `acoustic.ack` / `acoustic.plan` / `acoustic.status`. Package exports `./app`, `./config`, `./protocol`, and `./spatial` (the planner, solver, and message parsers, used by the DJ app). Env var `APPX_PLANNER` (`on`/`off`).
 - **DJ app alignment:** `PartyMode.planner` and `PartyStatus.alignment` in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts).
@@ -460,6 +494,7 @@ npm run smoke -w appx-dj-app        # headless Electron end-to-end
 npm start -w appx-dj-app            # run the DJ app
 npm start -w appx-node-helper       # standalone helper on 127.0.0.1:8787
 npm start -w appx-simulator         # venue simulator: dashboard 127.0.0.1:8790, helper ws://127.0.0.1:8788/ws
+npm run start:festival -w appx-simulator  # the 130-phone festival
 
 # iOS
 swift test --package-path ios/Packages/AppXCore
@@ -473,14 +508,15 @@ Verification record (2026-09-26):
 
 - **Graph UI integration:** mobile graph/discovery tests and DJ typechecks/tests pass; Electron smoke covers the AppX DJ Set title, complete 200-peer rendering, selection, focus, peer removal, anonymous mobile previews and private joined details cleared on leave. Browser review at 375 px (mobile) and 900 px (DJ) has no horizontal overflow. iOS/Android bridge fixtures show the unavailable discovery state without demo data. Native shells were not run for this UI change.
 
+- **§10 and festival scale (2026-09-26):** helper, simulator, and DJ app checks pass, with the new planner rules, the delivery model, and the 130-phone festival end to end through the helper. The festival dashboard was checked in a browser preview (delivery summary, comparison table, cells, no console errors). Swift core tests (9 suites) and Kotlin core tests pass; the Android debug and release APKs build (INTERNET in debug only); the iOS app sources typecheck in Debug and Release with `swiftc`. **First run of both phone apps:** the iOS app (xcodebuild Debug, iPhone 17, iOS 27 Simulator) and the Android app (`installDebug`, Pixel 10 Pro emulator, Android 17) each drove a festival phone through the debug simulator link: iOS a far phone shown "In sync" on the wavefront (1.40 s, 480 m), Android a dance-floor phone shown "Tuning in to the room…" (late, 27 m). `party.leave` and `party.join` went through the link on both, and the rejoined phones were re-planned (iOS 1 399.2 ms against a true 1 399.6 ms). App Transport Security did not block `http://127.0.0.1`. Two issues seen: on Android 17 the status bar overlaps the page top, and a late phone's screen reads the same as one still calibrating (bridge sync states have no late state).
 - **JavaScript workspaces:** root `npm run check` passes (helper, dsp, dj-app, mobile-ui, simulator), including the §9 planner end to end over WebSocket in both planner modes.
-- **Simulator:** `npm run check -w appx-simulator` passes (56 tests, including §9 end to end in both weightings and the phone peer-map privacy projection). Checked in a browser preview: the dashboard with structures, loudspeaker axes and Bluetooth speakers, plans, weights and output checks, following the flow live, the tone map and "Where §9 aligned", the simulated phones' real UI ("In sync" once a plan is accepted or while following), and auto-joining. The DJ app's booth takeover is covered by an automated test with a fake host; the Electron app itself was not driven against the simulator.
+- **Simulator:** `npm run check -w appx-simulator` passes (64 tests, including the 130-phone festival and §10 delivery; §9 end to end in both weightings and the phone peer-map privacy projection). Checked in a browser preview: the dashboard with structures, loudspeaker axes and Bluetooth speakers, plans, weights and output checks, following the flow live, the tone map and "Where §9 aligned", the simulated phones' real UI ("In sync" once a plan is accepted or while following), and auto-joining. The DJ app's booth takeover is covered by an automated test with a fake host; the Electron app itself was not driven against the simulator.
 - **DSP:** `npm run check -w appx-dsp` passes, including the resampler.
 - **UIs in a browser preview:** the mobile player flow (locate, auto-join, sync states, leave, settings) at 375 px, and the DJ booth layout at 1280 and 900 px with a stubbed `appxDj` (test tone meters, spectrum, two-click stop).
 - **DJ app smoke test (Electron 44.4.5, macOS arm64):** passes. Tone analysis matches −6.02 / −9.03 dBFS, the LAN party goes live with the embedded helper as planner, and `crossOriginIsolated` is true. The booth layout with speaker alignment chips was checked at 1280 and 900 px with a stubbed `appxDj`.
-- **iOS:** `swift test` passes (8 suites). The core and the app sources typecheck for the iOS simulator with `swiftc`. `xcodebuild` needs `sudo xcodebuild -runFirstLaunch`.
+- **iOS:** `swift test` passes (9 suites). `xcodebuild` builds the app for the iOS Simulator.
 - **Android:** the Gradle build and tests pass.
-- **Not yet run:** neither phone app on a simulator, emulator, or device. The DJ app on Windows or Linux.
+- **Not yet run:** either phone app on a physical device. The DJ app on Windows or Linux.
 
 Graph UI: `@guinetik/graph-js` 0.0.5 is bundled locally in `mobile-ui/www/js/vendor` with its licenses and shared with the DJ app via `appx-mobile-ui/network-graph`. The mobile `check` command verifies reproducibility. No CDN or new permissions are needed; upstream persistent logging is disabled. The optional joined peer-map prototype is documented in BRIDGE §4 without changing native bridge v1.
 
@@ -495,7 +531,8 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Phone bridge client, player discovery logic, graph model, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
-| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge | [`simulator/test/`](simulator/test) |
+| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival | [`simulator/test/`](simulator/test) |
+| Debug simulator link validation | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt` |
 | DJ party service (both planner modes), app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
 
@@ -518,6 +555,7 @@ Known test gaps:
   - The bridge reports its version through `app.info`.
   - The phone web UI ships with its native shell.
   - The DJ app and the phone apps may run different versions, so they MUST negotiate through the protocol version.
+- **Debug-only permission:** Android debug builds declare `INTERNET` (cleartext to the development machine only) for the simulator link; release builds declare nothing.
 - **Planned permissions** (add each only with its feature, together with its purpose string):
   - Microphone on phones (calibration) and on the DJ app (capture; `NSMicrophoneUsageDescription` in packaged macOS builds).
   - Location on phones (coarse placement).
@@ -558,10 +596,11 @@ Known test gaps:
   4. "Audio compression": the transport codec (Opus) vs. dynamics processing. Both are planned; confirm priorities.
   5. Reach versus probe range: the 100 m reach exceeds the ~50 m range of near-ultrasonic phone probes, measured in the simulator ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)).
   6. Alignment beyond one listening point: the simulator shows echoes across most of the hill when every speaker is aligned for the dance floor.
-  7. Dense crowds of phones (P2P §51.5): planning them finds them incoherent, and following smears a few milliseconds for a few dB; a group decision (common offset, level trim, or thinning) is still to be chosen.
+  7. Dense crowds of phones (P2P §51.5): planning them finds them incoherent, and following smears a few milliseconds for a few dB; a group decision (common offset, level trim, or thinning) is still to be chosen. The planner thins today (one speaker per group of friends).
+  8. The §10 transport: datagrams over which protocol (QUIC/WebTransport or WebRTC data channels), the frame format, and the Bluetooth link layer (BLE L2CAP or classic).
 - **Decided:** phones keep a DJ mode for later, hidden in Settings. Players are the default, and the DJ desktop app is the host today.
 - The DJ app has no packaging, signing, or update pipeline, and has not been tested on Windows or Linux. Multichannel capture per device may be limited by Chromium.
-- `xcodebuild` needs `sudo xcodebuild -runFirstLaunch` on this machine. The phone apps have never run on a simulator, emulator, or device.
+- The phone apps have run only on the iOS Simulator and the Android emulator (driving simulated phones), never on a device. A late phone's screen reads like one still calibrating. On Android 17 the status bar overlaps the page top.
 - AGP is pinned at 9.0.0 (9.4.1 exists).
 - The helper has no authentication, rate limiting, TLS, or mDNS.
 - No app icons, placeholder bundle and application IDs, no CI, no license or roadmap.
@@ -577,7 +616,8 @@ Known test gaps:
 5. Phone DJ mode (hosting from a phone), reached from Settings.
 6. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
 7. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
-8. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
+8. Program delivery (§10): the datagram transport and frame format in the helper, the Bluetooth mesh on both platforms (seed from the DJ app, repair, feeder offload), phones measuring their delivery bound and reporting it as their window, and re-planning when delivery degrades.
+9. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
    - Wire the phones: a helper client that sends `acoustic.report` built from calibration, and executes accepted plans through `DelayTrajectory` in the native audio engines.
    - Adopt the coded announces (PROTOCOL §7 notes) as a contract once validated on real phones: code and colour assignment through the planner, the waveform and phase hash in the cores and `dsp`, and deeper self-cancellation so devices can listen while they sound.
    - The level and EQ optimizer (P2P §19–§22), then per-band corrections once a device's filters are calibrated; validate the 3 ms trial cap.

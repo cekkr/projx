@@ -1,0 +1,150 @@
+// What each way of delivering the program would give the party (docs/PROTOCOL.md §10): for every
+// delivery mode and internet transport, the phones' delivery bounds become their delay windows, the §9
+// planner (the helper's, run in process) plans them, and the planned delays are played against the
+// arrivals. Pure; the live party runs the chosen mode through the real helper instead.
+
+import { AcousticPlanner, type AlignmentState } from 'appx-node-helper/spatial';
+import type { CalibrationReport } from '../calibration/run.ts';
+import { arrivalObservations, capabilitiesOf } from '../party/alignment.ts';
+import { firstArrival } from '../calibration/run.ts';
+import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
+import { micPosition, propagate, sourceOf } from '../world/propagation.ts';
+import type { Scene } from '../world/scene.ts';
+import { playbackStats, simulateDelivery, type DeliveryMode, type DeliveryRun, type Transport } from './delivery.ts';
+
+export interface DeliverySummary {
+  /** Phones in the party, and those playing (with a plan). */
+  phones: number;
+  playing: number;
+  /** Phones the planner found too late for the wavefront (the live zone, §10.2). */
+  late: number;
+  /** Phones whose delivery promises no delay at all (too many frames lost, no Bluetooth to fill in). */
+  undelivered: number;
+  /** The live zone: the nearest playing phone and the farthest late one it has a bound for, metres. */
+  nearestPlayingM: number | null;
+  farthestLateM: number | null;
+  /** The longest planned delay, ms (the §10.1 budget is 3 000). */
+  maxDelayMs: number | null;
+  /** Mean frozen time per playing phone, seconds per minute, and phones that froze at all. */
+  frozenSecondsPerMinute: number;
+  phonesFreezing: number;
+  /** Mean share of frames that came over Bluetooth first, over playing phones. */
+  viaBluetooth: number;
+  /** Phones taking the internet stream, and the busiest cell's peak load. */
+  internetPhones: number;
+  peakCellLoad: number;
+}
+
+export interface DeliveryOutcome extends DeliverySummary {
+  mode: DeliveryMode;
+  transport: Transport;
+}
+
+/** Horizontal distance from the PA, metres. */
+export function distanceFromPa(scene: Scene, id: string): number {
+  const pa = scene.devices.find((device) => device.kind === 'pa');
+  const device = scene.devices.find((entry) => entry.id === id);
+  return pa && device ? Math.hypot(device.x - pa.x, device.y - pa.y) : 0;
+}
+
+/** The PA's wavefront at each phone: when its program's first arrival reaches the phone, seconds. */
+export function wavefrontDelays(scene: Scene, ids: readonly string[]): Map<string, number> {
+  const pa = scene.devices.find((device) => device.kind === 'pa');
+  const delays = new Map<string, number>();
+  if (!pa) return delays;
+  for (const id of ids) {
+    const device = scene.devices.find((entry) => entry.id === id);
+    const first = device && firstArrival(propagate(scene, sourceOf(pa), micPosition(scene, device), PROGRAM_FREQUENCY_HZ, {}));
+    if (first) delays.set(id, first.delayS);
+  }
+  return delays;
+}
+
+/** Scores a delivery run against the delays phones play at and the planner's states. */
+export function summarizeDelivery(
+  scene: Scene,
+  run: DeliveryRun,
+  delays: ReadonlyMap<string, number>,
+  states: ReadonlyMap<string, AlignmentState | string>,
+): DeliverySummary {
+  const pa = scene.devices.find((device) => device.kind === 'pa');
+  const paLatency = pa?.outputLatencyS ?? 0;
+  let frozen = 0;
+  let freezing = 0;
+  let bluetooth = 0;
+  const playingDistances: number[] = [];
+  const lateDistances: number[] = [];
+  for (const entry of run.devices) {
+    const device = scene.devices.find((candidate) => candidate.id === entry.deviceId);
+    if (!device) continue;
+    if (states.get(device.id) === 'late' && entry.minDelayS !== null) lateDistances.push(distanceFromPa(scene, device.id));
+    const delay = delays.get(device.id);
+    if (delay === undefined) continue;
+    playingDistances.push(distanceFromPa(scene, device.id));
+    const stats = playbackStats(run, scene.network, device, delay, paLatency);
+    frozen += stats.frozenFraction * 60;
+    if (stats.freezes > 0) freezing++;
+    bluetooth += entry.viaBluetooth;
+  }
+  const playing = playingDistances.length;
+  const planned = [...delays.values()];
+  return {
+    phones: run.devices.length,
+    playing,
+    late: run.devices.filter((entry) => states.get(entry.deviceId) === 'late').length,
+    undelivered: run.devices.filter((entry) => entry.minDelayS === null).length,
+    nearestPlayingM: playing ? Math.round(Math.min(...playingDistances)) : null,
+    farthestLateM: lateDistances.length ? Math.round(Math.max(...lateDistances)) : null,
+    maxDelayMs: planned.length ? Math.round(Math.max(...planned) * 1000) : null,
+    frozenSecondsPerMinute: playing ? round(frozen / playing, 2) : 0,
+    phonesFreezing: freezing,
+    viaBluetooth: playing ? round(bluetooth / playing, 3) : 0,
+    internetPhones: run.devices.filter((entry) => entry.route === 'internet' || entry.route === 'feeder').filter((entry) => entry.cellId).length,
+    peakCellLoad: Math.max(0, ...run.cells.map((cell) => cell.peakLoad)),
+  };
+}
+
+/**
+ * Every mode and transport for the party's phones, planned in process with `report`'s observations
+ * (the PA as host, the floor reference as a listener).
+ */
+export function compareDelivery(
+  scene: Scene,
+  report: CalibrationReport,
+  phoneIds: readonly string[],
+  options: { modes: readonly DeliveryMode[]; transports: readonly Transport[] },
+): DeliveryOutcome[] {
+  const outcomes: DeliveryOutcome[] = [];
+  const pa = scene.devices.find((device) => device.kind === 'pa');
+  const reference = scene.devices.find((device) => device.kind === 'reference');
+  const members = [pa, reference, ...phoneIds.map((id) => scene.devices.find((device) => device.id === id))]
+    .filter((device) => device !== undefined);
+  const ids = new Set(members.map((device) => device.id));
+  const peerIdOf = (id: string) => (ids.has(id) ? id : undefined);
+  for (const transport of options.transports) {
+    for (const mode of options.modes) {
+      if (mode === 'ideal' && transport !== options.transports[0]) continue;
+      const run = simulateDelivery(scene, scene.network, { deviceIds: phoneIds, mode, transport });
+      const planner = new AcousticPlanner();
+      for (const device of members) {
+        planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
+        const entry = run.devices.find((candidate) => candidate.deviceId === device.id);
+        const window = device.kind === 'phone' && mode !== 'ideal' ? { minDelayS: entry?.minDelayS ?? null, maxDelayS: scene.network.maxDelayS } : undefined;
+        planner.report(device.id, {
+          ...capabilitiesOf(device, scene.paLookaheadS, undefined, window ?? { minDelayS: 0, maxDelayS: scene.network.maxDelayS }),
+          observations: arrivalObservations(report.observations[device.id] ?? [], peerIdOf, pa?.id),
+        }, 0);
+      }
+      const plans = planner.solve(0);
+      const delays = new Map([...plans].filter(([id]) => phoneIds.includes(id)).map(([id, plan]) => [id, plan.delayNanos / 1e9]));
+      const states = new Map(planner.status().speakers.map((speaker) => [speaker.peerId, speaker.state]));
+      outcomes.push({ mode, transport, ...summarizeDelivery(scene, run, delays, states) });
+    }
+  }
+  return outcomes;
+}
+
+function round(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}

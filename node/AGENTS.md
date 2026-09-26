@@ -57,7 +57,7 @@ Environment variables, read by `loadConfig` in [`config.ts`](src/config.ts). All
 | `APPX_HOST` | `127.0.0.1` | any bind address | Set `0.0.0.0` for LAN or container use. |
 | `APPX_PORT` | `8787` | 0–65535 | HTTP and WebSocket port (0 picks a free port). |
 | `APPX_MAX_SESSIONS` | `1000` | 1–100000 | Concurrent sessions. |
-| `APPX_MAX_PEERS_PER_SESSION` | `64` | 2–1000 | Host plus speakers. |
+| `APPX_MAX_PEERS_PER_SESSION` | `256` | 2–1000 | Host plus speakers. A festival party passes 100 (see the simulator's festival scene). |
 | `APPX_PLANNER` | `on` | `on`, `off` | Plan alignment for sessions that ask for the helper (the default). `off` makes every host its own planner. |
 
 Fixed in `DEFAULT_CONFIG` (not environment-configurable):
@@ -162,9 +162,9 @@ Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-p
 
 - [`bands.ts`](src/spatial/bands.ts): `BAND_EDGES_HZ`, `bandIndex`, the gain and spread limits, `bandControlsViolation`, `bandSpreadNanos`, `neutralBandControls`, `PlanRejection`, and `roundHalfAwayFromZero`. Mirrors `BandControls` in both cores.
 - [`transition.ts`](src/spatial/transition.ts): `TransitionLimits` and `minimumTransitionNanos`, for the planner's hold times. Devices execute transitions (`DelayTransition` in the cores).
-- [`graph.ts`](src/spatial/graph.ts): `solveDifferenceGraph(nodes, rows)`: per connected component, Jacobi-preconditioned conjugate gradient on the weighted Laplacian. Fixed nodes anchor a component. Otherwise the first node with a prior keeps it, or the tightest node sits at its lower bound. Window violators are pinned at their bound one at a time; components that still violate are `infeasible`.
+- [`graph.ts`](src/spatial/graph.ts): `solveDifferenceGraph(nodes, rows)`: per connected component, Jacobi-preconditioned conjugate gradient on the weighted Laplacian. Fixed nodes anchor a component. Otherwise the first node with a prior keeps it, else the `targetWeight`-weighted mean of (value − `target`) is 0 (a wavefront, §10.3), else the tightest node sits at its lower bound. When no shift fits, violators are judged with the narrowest window satisfied and pinned at their bound one at a time; `pinnedAtMin` reports those pinned at their minimum. Components that still violate are `infeasible`.
 - [`messages.ts`](src/spatial/messages.ts): the report, plan, ack, and status types and their parsers (never throw, copy only known fields), the wire limits, and `acceptPlan` (the §9.5 order). Mirrors `AcousticPlan` in both cores.
-- [`planner.ts`](src/spatial/planner.ts): `AcousticPlanner`: members in join order, `report`, `ack`, `dueAt` (debounce and minimum interval), `solve` (weights, masked observations below `minRelevance` 0.25 dropped, point nodes per reporter and band, holds as fixed nodes, single-speaker components `unmeasured`, coherence with greedy exclusion, deadband, versioning), and `status()`. `DEFAULT_PLANNER_OPTIONS` holds the §9.4 defaults.
+- [`planner.ts`](src/spatial/planner.ts): `AcousticPlanner`: members in join order, `report`, `ack`, `dueAt` (debounce and minimum interval), `solve` (weights, masked observations below `minRelevance` 0.25 dropped, point nodes per reporter and band, holds as fixed nodes; wavefront hints from masked host observations up to `wavefrontMaxSigmaNanos` 10 ms as targets of components without the host; coherence: speakers pinned at their window minimum that violate are `late` together, then per component the worst speaker is excluded, up to `maxExclusions` 8 per component; lone speakers play on their wavefront (`wavefront`) or are `late`, `infeasible`, or `unmeasured`; deadband, versioning), and `status()` (`late` does not make a session incoherent). `DEFAULT_PLANNER_OPTIONS` holds the §9.4 defaults.
 - **Common mistakes:**
   - Solving with ε in the targets while plans publish zero band delays; the two must match.
   - Treating the least-squares minimum as aligned: only the coherence check decides.
@@ -182,7 +182,7 @@ End-to-end suite. It starts a helper on port 0 with a deterministic clock and dr
 
 ### [`test/spatial.test.ts`](test/spatial.test.ts)
 
-Band controls, transition durations, the solver (P2P §49.2 triangle, anchors, windows), message parsing and acceptance, and the planner (P2P §49.1 hillside, the 3 ms correction and hold, deadband, exclusion, the undelayable PA, masked contributors, lone speakers, weights, acks, scheduling). Shares its vectors with the Swift and Kotlin suites. The [simulator](../simulator/AGENTS.md) drives the planner end to end.
+Band controls, transition durations, the solver (P2P §49.2 triangle, anchors, windows), message parsing and acceptance, and the planner (P2P §49.1 hillside, the 3 ms correction and hold, deadband, exclusion, the undelayable PA and `late` phones, twelve late phones in one solve beyond the exclusion limit, lone speakers on the wavefront (`wavefront`, `late`, `infeasible`, imprecise, unmasked), a cluster anchored on the wavefront, masked contributors, lone speakers, weights, acks, scheduling), and the graph's `pinnedAtMin`, narrow-window judging, and target shift. Shares its vectors with the Swift and Kotlin suites. The [simulator](../simulator/AGENTS.md) drives the planner end to end.
 - **Helpers:** `connect()` returns a peer whose `next(type)` waits for the next message of that type, skipping others, with a 2 s timeout.
 
 ## Commands
@@ -206,5 +206,5 @@ Cloud deployment (not yet verified): install production dependencies for this wo
 - No TLS in-process (use a proxy). No mDNS/Bonjour advertisement for LAN mode.
 - Audio frames are opaque. No codec, sequencing, or presentation timestamps are defined yet (planned in `PROTOCOL.md`).
 - Clock authority for helper sessions is an open decision ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)), so plans cannot yet be activated at a shared instant.
-- The planner's cost grows with members and observations (at most 32 per report); it has not been profiled beyond the unit tests, and there is no per-session CPU budget yet.
+- The planner's cost grows with members and observations (at most 32 per report). The simulator's festival (132 members, about 1 700 observations) solves in about 10 ms; there is no per-session CPU budget yet.
 - Sessions do not survive a helper restart, and there is no horizontal scaling: one process holds all sessions.
