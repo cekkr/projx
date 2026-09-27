@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { before, test } from 'node:test';
+import { Dsp } from '../src/index.ts';
+let dsp: Dsp;
+before(async () => { dsp = await Dsp.instantiate(await readFile(new URL('../build/appx-dsp.wasm', import.meta.url))); });
+test('FFT overlap-add matches direct FIR convolution across block boundaries', () => {
+  const signal = Float32Array.from({ length: 19_123 }, (_, i) => Math.sin(i * 0.027) * Math.cos(i * 0.009));
+  const kernel = Float32Array.from({ length: 137 }, (_, i) => Math.cos(i * 0.17) / 137);
+  const actual = dsp.convolve(signal, kernel, 512);
+  const expected = new Float64Array(signal.length + kernel.length - 1);
+  for (let i = 0; i < signal.length; i++) for (let j = 0; j < kernel.length; j++) expected[i + j]! += signal[i]! * kernel[j]!;
+  for (let i = 0; i < expected.length; i++) assert.ok(Math.abs(actual[i]! - expected[i]!) < 2e-6, `sample ${i}`);
+  assert.deepEqual([...dsp.convolve(new Float32Array(), kernel)], []);
+});
+test('identity and delayed impulses preserve samples and FFT spectra still work afterwards', () => {
+  const signal = Float32Array.from({ length: 18_000 }, (_, i) => Math.sin(i));
+  const actual = dsp.convolve(signal, new Float32Array([0, 0, 1]));
+  assert.equal(actual.length, signal.length + 2);
+  for (let i = 0; i < signal.length; i++) assert.ok(Math.abs(actual[i + 2]! - signal[i]!) < 1e-6);
+  const { input } = dsp.configureFft(256);
+  input.set(Float32Array.from({ length: 256 }, (_, i) => Math.sin(2 * Math.PI * 13 * i / 256)));
+  assert.ok(Math.abs(dsp.computeSpectrum()[13]!) < 0.001);
+  for (const kernel of [new Float32Array(), new Float32Array(8193)]) assert.throws(() => dsp.convolve(signal, kernel), RangeError);
+});
+test('normalized bank coherence is one for a scaled code and drops with unrelated band energy', () => {
+  const n = 8192, length = 3000;
+  const { input } = dsp.configureXcorr(n);
+  dsp.setXcorrBand(3000, 3410);
+  const reference = Float32Array.from({ length }, (_, i) => Math.sin(2 * Math.PI * (18000 * i / 48000 + 1000 * i * i / (48000 * length))));
+  input.fill(0); input.set(reference);
+  const { slot } = dsp.addXcorrBankReference(length);
+  input.fill(0); input.set(reference.map((v) => v * 0.02), 500);
+  dsp.transformXcorrBlock(); dsp.computeXcorrBank(slot, false);
+  const gain = dsp.xcorrMax(0, n - length + 1);
+  assert.ok(Math.abs(dsp.xcorrBankCoherence(slot, gain) - 1) < 1e-4);
+  for (let i = 0; i < n; i++) input[i]! += 0.5 * Math.sin(2 * Math.PI * 18750 * i / 48000);
+  dsp.transformXcorrBlock(); dsp.computeXcorrBank(slot, false);
+  assert.ok(dsp.xcorrBankCoherence(slot, dsp.xcorrMax(0, n - length + 1)) < 0.1);
+  assert.equal(dsp.xcorrBankCoherence(slot, NaN), 0);
+  dsp.setXcorrBand(3000, 3410);
+  assert.equal(dsp.xcorrBankCoherence(slot, gain), 0);
+});

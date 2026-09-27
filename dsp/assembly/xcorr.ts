@@ -33,6 +33,7 @@ let bandLow: i32 = 0;
 let bandHigh: i32 = 0;
 let referenceEnergy: f64 = 0;
 let peakValue: f64 = 0;
+let blockEnergy: f64 = 0;
 
 @inline function f32At(base: usize, index: i32): f32 {
   return load<f32>(base + (<usize>index << 2));
@@ -92,6 +93,7 @@ export function xcorrInit(log2: i32): bool {
   bandHigh = 0;
   referenceEnergy = 0;
   bankCount = 0;
+  blockEnergy = 0;
   return true;
 }
 
@@ -177,6 +179,7 @@ export function xcorrSetReference(length: i32, low: i32, high: i32): bool {
   bandLow = low;
   bandHigh = high;
   bankCount = 0;
+  blockEnergy = 0;
   return true;
 }
 
@@ -316,6 +319,7 @@ export function xcorrSetBand(low: i32, high: i32): bool {
   bandLow = low;
   bandHigh = high;
   bankCount = 0;
+  blockEnergy = 0;
   return true;
 }
 
@@ -354,6 +358,13 @@ export function xcorrBankEnergy(slot: i32): f64 {
   return slot >= 0 && slot < bankCount ? load<f64>(bankEnergy + (<usize>slot << 3)) : 0;
 }
 
+/** Normalized correlation magnitude against the last transformed block (0..1). */
+export function xcorrBankCoherence(slot: i32, gain: f64): f64 {
+  const energy = xcorrBankEnergy(slot);
+  if (energy <= 0 || blockEnergy <= 0 || !isFinite(gain)) return 0;
+  return Math.min(1, Math.abs(gain) * Math.sqrt(energy / blockEnergy));
+}
+
 /** Transforms input[0..n) once and keeps its band bins for xcorrBankCompute. */
 export function xcorrBankTransform(): void {
   if (size == 0 || bandHigh == 0) {
@@ -362,10 +373,14 @@ export function xcorrBankTransform(): void {
   loadInput();
   butterflies(false);
   const bins = bandHigh - bandLow + 1;
+  let energy: f64 = 0;
   for (let b = 0; b < bins; b++) {
-    setF32(blockRe, b, f32At(re, bandLow + b));
-    setF32(blockIm, b, f32At(im, bandLow + b));
+    const r = f32At(re, bandLow + b), m = f32At(im, bandLow + b);
+    setF32(blockRe, b, r);
+    setF32(blockIm, b, m);
+    energy += <f64>r * <f64>r + <f64>m * <f64>m;
   }
+  blockEnergy = 2 * energy / <f64>size;
 }
 
 /**

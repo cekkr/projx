@@ -17,14 +17,14 @@ import { devicePosition, directivityDb, isPrimary, micPosition, propagate, sourc
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';
 import { LISTENER_HEIGHT_M, type Device, type Scene } from '../world/scene.ts';
 import { onGround } from '../world/terrain.ts';
-import { ANNOUNCE, announceWaveform, assignAnnounceColors, type AnnounceColor } from './announce.ts';
+import { ANNOUNCE, announceWaveform, assignAnnounceColors, type AnnounceBand, type AnnounceColor } from './announce.ts';
 import { AnnounceDetector, dopplerRates, dopplerWindow, ProbeDetector, SELF_ECHO_S, SELF_LEAK_RATIO, subtractCopy, type AnnounceResult, type KnownSignal } from './detect.ts';
 import {
   alignment, angleDifference, bearingDeg, localize, median, oneWayDistance, selfLatency, sourceLevel, twoWayDistance,
 } from './estimate.ts';
 import { probeWaveform, type Waveform } from './probe.ts';
 import type { SoundingReport } from './sounding.ts';
-import { digitalToSpl, localTime, pathLengthRate, renderMix, signalPaths } from './render.ts';
+import { digitalToSpl, localTime, pathLengthRate, renderMix, signalPaths, type MixRequest } from './render.ts';
 
 /** Recording window per slot: covers 0.3 s of output latency plus ~370 m of travel. */
 const WINDOW_S = 1.5;
@@ -158,6 +158,13 @@ export interface CalibrationReport {
 }
 
 export interface CalibrationOptions {
+  /** Experimental PCM renderer and band. Defaults preserve the original probe-only model. */
+  render?: (scene: Scene, request: MixRequest) => Float32Array;
+  announceBand?: AnnounceBand;
+  /** Experimental normalized-code match gate; 0 preserves the original CFAR-only detector. */
+  minimumCoherence?: number;
+  /** Accepted microphone detections, before distance estimation; diagnostic only. */
+  onDetection?: (receiverId: string, emitterId: string, lagSamples: number, snrDb: number) => void;
   /** Devices taking part; all scene devices by default. Must include one `reference` device to align. */
   deviceIds?: string[];
   /**
@@ -194,7 +201,9 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   const n = devices.length;
   const fs = scene.sampleRate;
   const announcing = scene.calibrationMode === 'announce';
-  const signal: Waveform = announcing ? announceWaveform(1) : probeWaveform(scene.probe);
+  const wave = (code: number) => announceWaveform(code, options.announceBand);
+  const render = options.render ?? renderMix;
+  const signal: Waveform = announcing ? wave(1) : probeWaveform(scene.probe);
   const center = (signal.lowHz + signal.highHz) / 2;
   const cTrue = speedOfSound(scene.air.temperatureC);
   const cAssumed = speedOfSound(scene.estimator.temperatureC);
@@ -232,6 +241,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
     emissionTrue[e] = commandTrue + sourceOf(emitter).outputLatencyS;
   };
   const record = (r: number, e: number, windowStartS: number, lagSamples: number, detectionGain: number, snrDb: number) => {
+    options.onDetection?.(devices[r]!.id, devices[e]!.id, lagSamples, snrDb);
     arrival[r]![e] = localTime(devices[r]!, windowStartS) + lagSamples / fs;
     gain[r]![e] = detectionGain;
     margin[r]![e] = snrDb;
@@ -247,7 +257,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       sound(e, slotStart);
       devices.forEach((receiver, r) => {
         const windowStartS = slotStart - PRE_ROLL_S;
-        const recording = renderMix(scene, {
+        const recording = render(scene, {
           receiver, windowStartS, length: windowLength,
           emissions: [{ emitter, waveform: signal, emissionS: emissionTrue[e]! }],
           random: mulberry32(hashSeed(`${emitter.id}>${receiver.id}`, scene.seed)),
@@ -265,7 +275,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
     const levels = new Map(devices.map((device) => [device.id, levelOf(device)]));
     const colors = assignAnnounceColors(devices.map((device) => device.id), neighbours, slots, levels);
     const colorOf = (i: number) => colors.get(devices[i]!.id)!;
-    const detector = new AnnounceDetector(dsp, fs);
+    const detector = new AnnounceDetector(dsp, fs, undefined, 8192, options.announceBand, options.minimumCoherence);
     // What each device's accelerometer says (moving or not) and, when it moves and its location is on,
     // its GNSS velocity; devices share both with their announce slot.
     const movingDevice = (i: number) => Math.hypot(devices[i]!.velocity?.x ?? 0, devices[i]!.velocity?.y ?? 0) > MOTION_THRESHOLD_MPS;
@@ -304,9 +314,9 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       for (const e of emitters) sound(e, slotStart + colorOf(e).offsetS);
       const windowStartS = slotStart - PRE_ROLL_S;
       devices.forEach((receiver, r) => {
-        let recording = renderMix(scene, {
+        let recording = render(scene, {
           receiver, windowStartS, length,
-          emissions: emitters.map((e) => ({ emitter: devices[e]!, waveform: announceWaveform(colorOf(e).code), emissionS: emissionTrue[e]! })),
+          emissions: emitters.map((e) => ({ emitter: devices[e]!, waveform: wave(colorOf(e).code), emissionS: emissionTrue[e]! })),
           random: mulberry32(hashSeed(`${slot}>${receiver.id}`, scene.seed)),
         });
         const sounding = emitters.includes(r);
@@ -319,7 +329,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
           if (self) {
             record(r, r, windowStartS, self.lagSamples, self.gain, self.snrDb);
             ownGain = self.gain;
-            recording = subtractCopy(recording, announceWaveform(own), self.lagSamples, self.gain, fs);
+            recording = subtractCopy(recording, wave(own), self.lagSamples, self.gain, fs);
             known.push({ lagSamples: self.lagSamples, gain: self.gain, ratio: SELF_LEAK_RATIO, code: own, tailSamples: SELF_ECHO_S * fs });
           }
         }
@@ -673,7 +683,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
   const detections = arrival.flat().filter((time) => time !== null).length;
   return {
     mode: scene.calibrationMode,
-    probe: announcing ? ANNOUNCE.name : scene.probe.name,
+    probe: announcing ? (options.announceBand ? `Announce ${signal.lowHz}–${signal.highHz} Hz, 17 hops` : ANNOUNCE.name) : scene.probe.name,
     temperatureC: scene.air.temperatureC,
     assumedTemperatureC: scene.estimator.temperatureC,
     deviceIds: devices.map((device) => device.id),

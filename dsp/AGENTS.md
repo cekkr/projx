@@ -84,6 +84,7 @@ In-place iterative radix-2 FFT.
     2. Runs the butterflies with `(br + i·bi)·e^(−iθ)`.
     3. Writes `n/2 + 1` bins scaled by `4/n` (DC and Nyquist halved), so a bin-centred full-scale sine reads 0 dBFS.
   - `fftInputPtr`, `fftSpectrumPtr`, `fftSize`, and `fftMin/MaxLog2`.
+- **Offline convolution:** `fftSetKernel(length)` transforms the zero-padded input into static `kernelRe`/`kernelIm`; `fftConvolve()` multiplies an unwindowed input FFT and inverse-transforms it into `fftConvolutionPtr()`. `fftInit` invalidates the saved kernel. Three additional 32 KiB buffers never grow. `Dsp.convolve` zero-pads and overlap-adds blocks for linear FIR convolution; it allocates and must not run on an audio thread. [`test/convolution.test.ts`](test/convolution.test.ts) checks direct-FIR parity across blocks, impulses, and spectrum operation afterwards.
 - **Tests:** [`test/dsp.test.ts`](test/dsp.test.ts) checks two-tone parity with the DFT, absolute calibration, the silence floor, and size validation.
 - **Common mistakes:**
   - Using a symmetric Hann window (`/(n−1)`); it breaks the 0 dBFS calibration.
@@ -153,6 +154,8 @@ Wrapper class `Dsp`.
   - `Dsp.fromModule(module)`: synchronous, for worklets and workers. Callers compile with `new WebAssembly.Module(bytes)` inside the worklet.
   - `configureFft(size)`: returns `{ input, spectrum }` views, and throws `RangeError` for unsupported sizes.
   - `computeSpectrum()`.
+  - `convolve(samples, kernel, size = 8192)`: offline linear FIR convolution. Reconfigures the FFT and allocates its output.
+  - `xcorrBankCoherence(slot, gain)`: normalized plain matched-filter magnitude against the last transformed block's band energy (0–1). Other signals and noise lower it; PHAT gains are not valid inputs. Tested with a scaled reference and unrelated band energy in `convolution.test.ts`.
   - `analyzeLevel(samples, into?)`: chunked through the 4096-frame block.
   - `linearToDb`, `minFftSize`, and `maxFftSize`.
   - `configureXcorr(size)`: returns `{ input, output }` views, and throws `RangeError` for unsupported sizes.

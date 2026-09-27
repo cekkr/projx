@@ -12,11 +12,13 @@ import { Dsp } from 'appx-dsp';
 import { createHelperServer, WEBSOCKET_PATH } from 'appx-node-helper/app';
 import { DEFAULT_CONFIG } from 'appx-node-helper/config';
 import type { PlannerOptions } from 'appx-node-helper/spatial';
-import { LISTEN_MODES, PLAYBACK_MODES, Simulation, type ListenMode, type PlaybackMode } from '../party/simulation.ts';
+import { LISTEN_MODES, PLAYBACK_MODES, Simulation, type ListenMode, type PlaybackMode, type SimulationOptions } from '../party/simulation.ts';
 import { byteRange, LOCAL_TRACK_ID, localTrackInfo, type LocalTrack, type MusicSource } from './music.ts';
 import type { Scene } from '../world/scene.ts';
 
 export interface SimulatorOptions {
+  calibrationOptions?: SimulationOptions['calibrationOptions'];
+  outputCheck?: boolean;
   host?: string;
   /** Dashboard and API port; 0 picks a free port. */
   port?: number;
@@ -76,6 +78,8 @@ export async function startSimulator(options: SimulatorOptions = {}): Promise<Si
   const simulation = new Simulation({
     helperUrl, helper, dsp,
     ...(options.scene ? { scene: options.scene } : {}),
+    ...(options.calibrationOptions ? { calibrationOptions: options.calibrationOptions } : {}),
+    ...(options.outputCheck !== undefined ? { outputCheck: options.outputCheck } : {}),
     ...(options.calibrationDebounceMs !== undefined ? { calibrationDebounceMs: options.calibrationDebounceMs } : {}),
   });
   await simulation.start();

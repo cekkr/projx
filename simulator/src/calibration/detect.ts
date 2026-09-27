@@ -11,7 +11,7 @@
 
 import type { Dsp } from 'appx-dsp';
 import type { ProbeSpec } from '../world/scene.ts';
-import { ANNOUNCE, ANNOUNCE_CODES, announceWaveform } from './announce.ts';
+import { ANNOUNCE, ANNOUNCE_CODES, announceWaveform, type AnnounceBand } from './announce.ts';
 import { probeSamples, waveformSamples, type Waveform } from './probe.ts';
 
 export type DetectionMethod = 'matched' | 'phat';
@@ -172,14 +172,20 @@ export class AnnounceDetector {
   readonly #size: number;
   readonly #step: number;
   readonly #length: number;
+  readonly #minimumCoherence: number;
   readonly #slots = new Map<number, number>();
 
-  constructor(dsp: Dsp, sampleRate: number, codes: readonly number[] = allCodes(), size = 8192) {
+  constructor(dsp: Dsp, sampleRate: number, codes: readonly number[] = allCodes(), size = 8192, band: AnnounceBand = ANNOUNCE, minimumCoherence = 0) {
+    if (!Number.isFinite(minimumCoherence) || minimumCoherence < 0 || minimumCoherence > 1) throw new RangeError('coherence threshold must be within 0..1');
+    this.#minimumCoherence = minimumCoherence;
+    const reference = announceWaveform(1, band);
+    if (band.highHz >= sampleRate / 2) throw new RangeError('announce band must be below Nyquist');
     const { input } = dsp.configureXcorr(size);
-    dsp.setXcorrBand(Math.max(1, Math.floor((ANNOUNCE.lowHz * size) / sampleRate)), Math.min(size / 2 - 1, Math.ceil((ANNOUNCE.highHz * size) / sampleRate)));
-    this.#length = Math.round(ANNOUNCE.prime * ANNOUNCE.chipS * sampleRate);
+    dsp.setXcorrBand(Math.max(1, Math.floor((band.lowHz * size) / sampleRate)), Math.min(size / 2 - 1, Math.ceil((band.highHz * size) / sampleRate)));
+    this.#length = Math.round(reference.durationS * sampleRate);
+    if (this.#length > size) throw new RangeError('announce is longer than the transform');
     for (const code of codes) {
-      input.set(waveformSamples(announceWaveform(code), sampleRate));
+      input.set(waveformSamples(announceWaveform(code, band), sampleRate));
       this.#slots.set(code, dsp.addXcorrBankReference(this.#length).slot);
     }
     this.#dsp = dsp;
@@ -402,6 +408,7 @@ export class AnnounceDetector {
       const peak = this.#peaks(recording, slots[index]!, strongestBlock, strongest * 0.999,
         (lagSamples, gain) => !explained(code, lagSamples, gain));
       if (!peak) continue;
+      if (dsp.xcorrBankCoherence(slots[index]!, peak.gain) < this.#minimumCoherence) continue;
       const threshold = Math.max(minimum, ANNOUNCE_FIRST_ARRIVAL_RATIO * peak.gain);
       // The earliest unexplained copy above the threshold, up to the strongest.
       const first = this.#peaks(recording, slots[index]!, blockMaxima.findIndex((value) => value >= threshold), threshold,

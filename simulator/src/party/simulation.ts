@@ -13,7 +13,7 @@ import { isSessionCode } from 'appx-node-helper/protocol';
 import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'appx-node-helper/spatial';
 import { bandNoiseDb } from '../calibration/render.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
-import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
+import { coarseLocation, runCalibration, type CalibrationOptions, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
 import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
 import {
@@ -122,6 +122,10 @@ export interface SessionSource {
 }
 
 export interface SimulationOptions {
+  /** Development experiments can replace microphone rendering; no oracle data enters estimators. */
+  calibrationOptions?: (scene: Scene, dsp: Dsp) => CalibrationOptions;
+  /** Disable audible output checks for ultrasonic-only experiments. */
+  outputCheck?: boolean;
   helperUrl: string;
   helper: SessionSource;
   dsp: Dsp;
@@ -229,6 +233,7 @@ export class Simulation {
       autoPlayers: true, playback: 'planned', weighting: 'every', outputCheck: true,
       delivery: this.scene.network.mode, transport: this.scene.network.transport,
     };
+    if (options.outputCheck !== undefined) this.settings.outputCheck = options.outputCheck;
     for (const device of this.scene.devices) {
       this.#baseSync.set(device.id, { errorS: device.syncErrorS, uncertaintyS: device.clockUncertaintyS });
       device.syncErrorS *= this.#clockSyncScale;
@@ -434,7 +439,10 @@ export class Simulation {
       this.#report = oracleCalibration(this.scene, { deviceIds: members });
     } else {
       const soundings = this.settings.outputCheck ? this.#outputChecks(members) : undefined;
-      this.#report = runCalibration(this.scene, this.#options.dsp, { deviceIds: members, ...(soundings ? { soundings } : {}) });
+      this.#report = runCalibration(this.scene, this.#options.dsp, {
+        ...this.#options.calibrationOptions?.(this.scene, this.#options.dsp),
+        deviceIds: members, ...(soundings ? { soundings } : {}),
+      });
     }
     this.#calibratedMembers = members.join(',');
     this.#runDelivery();

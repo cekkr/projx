@@ -16,6 +16,10 @@ const im = memory.data(32768, 16); // f32[n]
 const cosTable = memory.data(16384, 16); // f32[n/2]
 const sinTable = memory.data(16384, 16); // f32[n/2]
 const spectrum = memory.data(16388, 16); // f32[n/2 + 1] dBFS per bin
+const kernelRe = memory.data(32768, 16);
+const kernelIm = memory.data(32768, 16);
+const convolution = memory.data(32768, 16);
+let kernelReady: bool = false;
 
 let size: i32 = 0;
 
@@ -70,6 +74,7 @@ export function fftInit(log2: i32): bool {
     setF32(sinTable, k, <f32>Math.sin(angle));
   }
   size = n;
+  kernelReady = false;
   return true;
 }
 
@@ -89,13 +94,29 @@ export function fftSpectrumDb(): void {
     setF32(im, target, 0);
   }
 
+  transform(false);
+
+  // Amplitude of a bin-centred sine: |X[k]| · 4 / n (2/n for one-sided, ×2 for Hann gain 0.5).
+  const scale: f64 = 4.0 / <f64>n;
+  const nyquist = n >> 1;
+  for (let k = 0; k <= nyquist; k++) {
+    const real = <f64>f32At(re, k);
+    const imag = <f64>f32At(im, k);
+    let amplitude = Math.sqrt(real * real + imag * imag) * scale;
+    if (k == 0 || k == nyquist) amplitude *= 0.5;
+    setF32(spectrum, k, <f32>linearToDb(amplitude));
+  }
+}
+
+function transform(inverse: bool): void {
+  const n = size;
   for (let length = 2; length <= n; length <<= 1) {
     const half = length >> 1;
     const stride = n / length;
     for (let start = 0; start < n; start += length) {
       for (let j = 0; j < half; j++) {
         const c = f32At(cosTable, j * stride);
-        const s = f32At(sinTable, j * stride);
+        const s = f32At(sinTable, j * stride) * (inverse ? -1 : 1);
         const a = start + j;
         const b = a + half;
         const br = f32At(re, b);
@@ -113,16 +134,48 @@ export function fftSpectrumDb(): void {
     }
   }
 
-  // Amplitude of a bin-centred sine: |X[k]| · 4 / n (2/n for one-sided, ×2 for Hann gain 0.5).
-  const scale: f64 = 4.0 / <f64>n;
-  const nyquist = n >> 1;
-  for (let k = 0; k <= nyquist; k++) {
-    const real = <f64>f32At(re, k);
-    const imag = <f64>f32At(im, k);
-    let amplitude = Math.sqrt(real * real + imag * imag) * scale;
-    if (k == 0 || k == nyquist) {
-      amplitude *= 0.5; // DC and Nyquist are not mirrored
-    }
-    setF32(spectrum, k, <f32>linearToDb(amplitude));
+}
+
+export function fftConvolutionPtr(): usize { return convolution; }
+
+/** Saves the unwindowed input as the zero-padded convolution kernel. */
+export function fftSetKernel(length: i32): bool {
+  if (size == 0 || length < 1 || length > size) return false;
+  for (let i = 0; i < size; i++) {
+    const target = load<i32>(bitReversed + (<usize>i << 2));
+    setF32(re, target, i < length ? f32At(input, i) : 0);
+    setF32(im, target, 0);
   }
+  transform(false);
+  memory.copy(kernelRe, re, <usize>size << 2);
+  memory.copy(kernelIm, im, <usize>size << 2);
+  kernelReady = true;
+  return true;
+}
+
+/** Circular convolution; callers zero-pad and overlap-add for linear convolution. */
+export function fftConvolve(): bool {
+  if (!kernelReady) return false;
+  for (let i = 0; i < size; i++) {
+    const target = load<i32>(bitReversed + (<usize>i << 2));
+    setF32(re, target, f32At(input, i));
+    setF32(im, target, 0);
+  }
+  transform(false);
+  for (let i = 0; i < size; i++) {
+    const ar = f32At(re, i), ai = f32At(im, i);
+    const br = f32At(kernelRe, i), bi = f32At(kernelIm, i);
+    setF32(re, i, ar * br - ai * bi);
+    setF32(im, i, ar * bi + ai * br);
+  }
+  for (let i = 0; i < size; i++) {
+    const j = load<i32>(bitReversed + (<usize>i << 2));
+    if (j <= i) continue;
+    const ar = f32At(re, i), ai = f32At(im, i);
+    setF32(re, i, f32At(re, j)); setF32(im, i, f32At(im, j));
+    setF32(re, j, ar); setF32(im, j, ai);
+  }
+  transform(true);
+  for (let i = 0; i < size; i++) setF32(convolution, i, f32At(re, i) / <f32>size);
+  return true;
 }

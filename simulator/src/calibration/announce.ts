@@ -67,34 +67,42 @@ const ANNOUNCE_RMS = (() => {
   return Math.sqrt(sum / steps / 2);
 })();
 
-const cache = new Map<number, Waveform>();
+export interface AnnounceBand { lowHz: number; highHz: number }
+/** Experimental band selection; the 2.4 kHz width preserves the code timing. */
+export function validateAnnounceBand(band: AnnounceBand): void {
+  if (!Number.isFinite(band.lowHz) || band.lowHz <= 0 || !Number.isFinite(band.highHz)
+    || band.highHz - band.lowHz !== HIGH_HZ - LOW_HZ) throw new RangeError('announce band must be positive and 2400 Hz wide');
+}
+const cache = new Map<string, Waveform>();
 
 /** The announce of `code`, unit peak. */
-export function announceWaveform(code: number): Waveform {
-  const cached = cache.get(code);
+export function announceWaveform(code: number, band: AnnounceBand = ANNOUNCE): Waveform {
+  validateAnnounceBand(band);
+  const key = `${code}:${band.lowHz}`;
+  const cached = cache.get(key);
   if (cached) return cached;
   const hops = hopPattern(code);
   const chipPhases = hops.map((_, chip) => chipPhase(code, chip));
   const sweep = SUB_BAND_HZ / ANNOUNCE.chipS;
   const segmentAt = (t: number) => Math.min(ANNOUNCE.prime - 1, Math.max(0, Math.floor(t / ANNOUNCE.chipS)));
   const waveform: Waveform = {
-    name: `${ANNOUNCE.name}, code ${code}`,
+    name: `${band.lowHz === ANNOUNCE.lowHz ? ANNOUNCE.name : `Announce ${band.lowHz}–${band.highHz} Hz, 17 hops`}, code ${code}`,
     durationS: DURATION_S,
-    lowHz: ANNOUNCE.lowHz,
-    highHz: ANNOUNCE.highHz,
+    lowHz: band.lowHz,
+    highHz: band.highHz,
     rms: ANNOUNCE_RMS,
-    segmentsHz: hops.map((band) => ANNOUNCE.lowHz + (band + 0.5) * SUB_BAND_HZ),
+    segmentsHz: hops.map((hop) => band.lowHz + (hop + 0.5) * SUB_BAND_HZ),
     segmentAt,
     at(t, phaseRad = 0) {
       if (t < 0 || t >= DURATION_S) return 0;
       const chip = segmentAt(t);
       const local = t - chip * ANNOUNCE.chipS;
-      const start = ANNOUNCE.lowHz + hops[chip]! * SUB_BAND_HZ;
+      const start = band.lowHz + hops[chip]! * SUB_BAND_HZ;
       const phase = 2 * Math.PI * (start * local + 0.5 * sweep * local * local) + chipPhases[chip]! + phaseRad;
       return taper(local) * Math.sin(phase);
     },
   };
-  cache.set(code, waveform);
+  cache.set(key, waveform);
   return waveform;
 }
 

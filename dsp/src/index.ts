@@ -6,6 +6,9 @@ export interface DspExports {
   memory: WebAssembly.Memory;
   linearToDb(amplitude: number): number;
   fftInit(log2: number): number;
+  fftConvolutionPtr(): number;
+  fftSetKernel(length: number): number;
+  fftConvolve(): number;
   fftInputPtr(): number;
   fftMaxLog2(): number;
   fftMinLog2(): number;
@@ -25,6 +28,7 @@ export interface DspExports {
   resampleRun(length: number, count: number, start: number, step: number): number;
   xcorrBankAdd(length: number): number;
   xcorrBankCompute(slot: number, phat: number): number;
+  xcorrBankCoherence(slot: number, gain: number): number;
   xcorrBankCount(): number;
   xcorrBankEnergy(slot: number): number;
   xcorrBankMaxBins(): number;
@@ -133,6 +137,28 @@ export class Dsp {
     return this.#fftSpectrum;
   }
 
+  /** Offline linear FIR convolution via FFT overlap-add. Allocates; not an audio-thread API.
+   * Reconfigures the FFT; existing spectrum views must be configured again afterwards. */
+  convolve(samples: Float32Array, kernel: Float32Array, size = 8192): Float32Array {
+    if (kernel.length < 1 || kernel.length > size) throw new RangeError('kernel length must be within 1..FFT size');
+    const { input } = this.configureFft(size);
+    input.fill(0);
+    input.set(kernel);
+    if (!this.#exports.fftSetKernel(kernel.length)) throw new RangeError('invalid convolution kernel');
+    const block = new Float32Array(this.#exports.memory.buffer, this.#exports.fftConvolutionPtr(), size);
+    if (samples.length === 0) return new Float32Array();
+    const output = new Float32Array(samples.length + kernel.length - 1);
+    const step = size - kernel.length + 1;
+    for (let start = 0; start < samples.length; start += step) {
+      const count = Math.min(step, samples.length - start);
+      input.fill(0);
+      input.set(samples.subarray(start, start + count));
+      this.#exports.fftConvolve();
+      for (let i = 0; i < count + kernel.length - 1; i++) output[start + i]! += block[i]!;
+    }
+    return output;
+  }
+
   /**
    * Peak and sum of squares of `samples`, processed in chunks through the kernel's block buffer.
    * Pass `into` to reuse a result object; audio-thread callers must, to avoid garbage per block.
@@ -200,6 +226,12 @@ export class Dsp {
   /** How many references the bank holds at most, and how many band bins each may span. */
   get xcorrBankLimits(): { slots: number; bins: number } {
     return { slots: this.#exports.xcorrBankMaxSlots(), bins: this.#exports.xcorrBankMaxBins() };
+  }
+
+  /** Normalized magnitude (0..1) of a plain matched-filter gain against the last block's band energy.
+   * Uses the entire transformed block; noise and other codes lower the score. Not valid for PHAT gains. */
+  xcorrBankCoherence(slot: number, gain: number): number {
+    return this.#exports.xcorrBankCoherence(slot, gain);
   }
 
   /**

@@ -3,6 +3,9 @@
 export { linearToDb } from './db';
 export {
   fftInit,
+  fftConvolutionPtr,
+  fftSetKernel,
+  fftConvolve,
   fftInputPtr,
   fftMaxLog2,
   fftMinLog2,
@@ -22,6 +25,7 @@ export {
 export {
   xcorrBankAdd,
   xcorrBankCompute,
+  xcorrBankCoherence,
   xcorrBankCount,
   xcorrBankEnergy,
   xcorrBankMaxBins,
