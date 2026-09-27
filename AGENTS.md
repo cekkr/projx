@@ -313,6 +313,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - Start/stop a party in one of two modes: an embedded LAN helper on a chosen port, or a remote helper URL.
   - Show the state, session code, speaker join URLs, complete live helper topology through graph-js (with fit/enlarge controls), and the live speaker list. The application is titled AppX DJ Set. Graph nodes inspect existing connection and alignment state; they do not imply geographic placement or P2P links.
   - A one-column, always-dark "booth" layout for a busy DJ: a sticky status bar with one big start/stop button (a second click confirms the stop), then Music in and Speakers. Network setup and the spectrum are folded away ([`dj-app/AGENTS.md`](dj-app/AGENTS.md)).
+  - Speakers has a compact overview by current state and the longest planned delay against the 3 s budget; individual chips expand on demand. Acknowledged plans read "Ready to play" while transmission remains planned.
 - **Owners:** [`party.ts`](dj-app/src/main/party.ts), [`party-panel.ts`](dj-app/src/renderer/ui/party-panel.ts).
 - **Tests:** [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts) and the smoke test.
 - **Gaps:** No QR code for joining, and no speaker health (RTT, clock quality) yet.
@@ -386,6 +387,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Behavior:**
   - Every phone is a player (speaker) by default. The home screen shows a graph-js schematic centered on "You", with nearby party selection, a large Connect to party action, top-right settings, auto-join, and a party-code fallback. Both shells bundle this same UI. Before joining, peer previews are anonymous counts. After joining, optional privacy-filtered snapshots show nearby names and sync status, with farther/unlocated peers grouped. No precise coordinates or bearings are drawn; positions are schematic. BRIDGE §4 documents the browser/simulator prototype; native discovery remains planned.
   - Settings holds auto-join and the phone DJ mode, marked "Coming later".
+  - Returning from Settings draws the last normalized snapshot from launch-only memory immediately. Graph labels wrap and minimize overlap; opening the code fallback focuses its input and reveals the form.
   - There are no manual distance or temperature screens.
 - **Tests:** [`mobile-ui/test/party.test.js`](mobile-ui/test/party.test.js).
 - **Sync states:** connecting, tuning in, in sync, and `covered` ("the PA covers you here", a phone `late` for the PA's wavefront, PROTOCOL §10.2).
@@ -526,7 +528,9 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ./gradlew :core:test :app:assembleDebug
 ```
 
-Verification record (2026-09-26):
+Verification record:
+
+- **UI improvements (2026-09-27):** 41 mobile tests, 19 DJ tests and all DJ TypeScript checks pass. The Electron smoke test passes with immediate cached mobile rendering, code-field reveal, two-line graph labels and the 130-speaker overview/list lifecycle. Browser review at 375 px (joined phone, 131 speakers, six nearby peers; Settings/back and code reveal) and 900 px (DJ, 130 speaker states) passes without horizontal overflow. The native shells were not rerun for these shared UI changes.
 
 - **Hearing the simulator:** `npm run check -w appx-simulator` passes (81 tests, with `auralize.test.ts`, the listening and music routes, and local-track ranges). In a browser preview of the garden, the Listen panel streamed a 97-minute local MP3 (`--music`: preselected, jumped to a random point, playing in real time) and loaded random Apple Music previews through the simulator, played them, and moved the listener on a map click; an offline render of the same graph gave −12 dBFS RMS at the dance floor. Listening by ear was not possible in the preview pane; try it in a desktop browser.
 
@@ -560,7 +564,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
 | Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, guests' loudspeakers (apertures, placements, the sweep against the PA, the garden's routes), the generated [`RESULTS.md`](simulator/RESULTS.md) being current | [`simulator/test/`](simulator/test) |
 | Debug simulator link validation | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt` |
-| DJ party service (both planner modes), app:// protocol and security headers | [`dj-app/test/`](dj-app/test) |
+| DJ party service (both planner modes), app:// protocol and security headers, speaker-state overview | [`dj-app/test/`](dj-app/test), including [`speaker-overview.test.ts`](dj-app/test/speaker-overview.test.ts) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
 
 Known test gaps:

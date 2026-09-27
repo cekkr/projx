@@ -5,7 +5,7 @@
 .graph-edge-reachable { stroke: var(--muted); stroke-dasharray: 4 6; opacity: .45; }
 .graph-hit { fill: transparent; stroke: transparent; stroke-width: 2; }
 .graph-dot { fill: var(--text); stroke: var(--surface); stroke-width: 3; }
-.graph-label { fill: var(--text); font: 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+.graph-label { fill: var(--text); font: 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
 .graph-node[data-tone='live'] .graph-dot { fill: var(--live); }
 .graph-node[data-tone='busy'] .graph-dot { fill: var(--warn, var(--busy)); }
 .graph-node[data-tone='danger'] .graph-dot { fill: var(--danger); }

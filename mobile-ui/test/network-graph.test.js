@@ -105,3 +105,33 @@ test('large complete graphs expand the canvas and keep every node and edge in bo
   assert.ok(layout.nodes.every((node) => node.x >= 40 && node.y >= 40 && node.x <= layout.size - 40 && node.y <= layout.size - 40));
   assert.equal(new Set(layout.nodes.map((node) => `${node.x},${node.y}`)).size, 201);
 });
+
+test('joined mobile labels wrap the booth name and avoid each other, nodes and canvas edges', () => {
+  const model = mobileNetwork({ location: 'ready', joined: { ...near, name: 'Hill booth (simulated)', sync: 'in_sync', peerMap: {
+    nearby: Array.from({ length: 6 }, (_, i) => ({ peerId: `p${i}`, name: `Friend ${i}`, sync: 'in_sync' })),
+    fartherCount: 9, unlocatedCount: 2,
+  } } });
+  const layout = layoutNetwork(model.nodes, model.links, model.centerId);
+  assert.deepEqual(layout.nodes.find((node) => node.id.startsWith('party:')).labelLines, ['Hill booth', '(simulated)']);
+  const overlap = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  for (const node of layout.nodes) {
+    const box = node.labelBox;
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= layout.size && box.y + box.height <= layout.size);
+    for (const other of layout.nodes) {
+      if (other !== node) assert.ok(!overlap(box, other.labelBox), `${node.id} overlaps ${other.id}`);
+      assert.ok(!overlap(box, { x: other.x - 14, y: other.y - 14, width: 28, height: 28 }), `${node.id} covers ${other.id}`);
+    }
+  }
+  const reordered = layoutNetwork([...model.nodes].reverse(), model.links, model.centerId);
+  for (const node of layout.nodes) assert.deepEqual(node.labelBox, reordered.nodes.find((other) => other.id === node.id).labelBox);
+  // This count used to sit directly on the vertical edge below its node.
+  const farther = layout.nodes.find((node) => node.id === 'farther');
+  assert.ok(farther.labelBox.y + farther.labelBox.height < farther.y);
+});
+
+test('long labels stay bounded without cutting a Unicode character in half', () => {
+  const layout = layoutNetwork([{ id: 'you', label: '🎶'.repeat(40) }], [], 'you');
+  const lines = layout.nodes[0].labelLines;
+  assert.equal(lines.length, 2);
+  assert.deepEqual([...lines[1]], [...'🎶'.repeat(16), '…']);
+});

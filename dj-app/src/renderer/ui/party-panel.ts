@@ -5,6 +5,7 @@
 import type { DjApi, PartyMode, PartyStatus, PlannerChoice, SpeakerAlignment } from '../../shared/ipc.ts';
 import { h } from './dom.ts';
 import { renderNetwork } from './network-panel.ts';
+import { SPEAKER_GROUPS, summarizeSpeakers } from './speaker-overview.ts';
 
 const STATE_LABELS: Record<PartyStatus['state'], string> = {
   idle: 'Offline',
@@ -72,9 +73,13 @@ export function renderParty(api: DjApi): PartyView {
     alert);
 
   const speakerList = h('ul', { class: 'speaker-list' });
+  const overview = h('div', { class: 'speaker-overview', 'aria-label': 'Speaker overview' });
+  const delaySummary = h('p', { class: 'muted delay-summary' });
+  const listSummary = h('summary');
+  const speakerDetails = h('details', { class: 'speaker-details' }, listSummary, speakerList);
   const speakerHint = h('p', { class: 'muted' });
   const topology = renderNetwork();
-  const speakers = h('div', {}, speakerHint, topology.element, speakerList);
+  const speakers = h('div', {}, speakerHint, overview, delaySummary, topology.element, speakerDetails);
 
   const lanRadio = h('input', { type: 'radio', name: 'mode', value: 'lan', checked: true });
   const remoteRadio = h('input', { type: 'radio', name: 'mode', value: 'remote' });
@@ -98,6 +103,18 @@ export function renderParty(api: DjApi): PartyView {
 
   let status: PartyStatus | undefined;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function drawSpeakerList(): void {
+    const members = status?.state === 'live' ? status.peers.filter((peer) => peer.role === 'speaker') : [];
+    speakerList.replaceChildren(...(speakerDetails.open ? members.map((peer) => {
+      const alignment = describeAlignment(status?.alignment?.speakers.find((speaker) => speaker.peerId === peer.peerId));
+      return h('li', {},
+        peer.name || 'Speaker',
+        h('span', { class: 'muted' }, ` ${peer.peerId.slice(0, 6)}`),
+        h('span', { class: 'alignment', 'data-tone': alignment.tone }, alignment.text));
+    }) : []));
+  }
+  speakerDetails.addEventListener('toggle', drawSpeakerList);
 
   function selectedMode(): PartyMode {
     const planner: PlannerChoice = hostPlanRadio.checked ? 'host' : 'helper';
@@ -143,13 +160,16 @@ export function renderParty(api: DjApi): PartyView {
       ? members.length ? '' : 'Waiting for phones to join…'
       : 'Start the party, then phones nearby can join as speakers.';
     speakerHint.hidden = speakerHint.textContent === '';
-    speakerList.replaceChildren(...members.map((peer) => {
-      const alignment = describeAlignment(next.alignment?.speakers.find((speaker) => speaker.peerId === peer.peerId));
-      return h('li', {},
-        peer.name || 'Speaker',
-        h('span', { class: 'muted' }, ` ${peer.peerId.slice(0, 6)}`),
-        h('span', { class: 'alignment', 'data-tone': alignment.tone }, alignment.text));
-    }));
+    const summary = summarizeSpeakers(next);
+    overview.hidden = delaySummary.hidden = speakerDetails.hidden = !live || members.length === 0;
+    overview.replaceChildren(...SPEAKER_GROUPS.filter((group) => summary.counts[group.key] > 0).map((group) =>
+      h('div', { class: 'speaker-total', 'data-tone': group.tone },
+        h('strong', {}, summary.counts[group.key]), h('span', {}, group.label))));
+    delaySummary.textContent = summary.longestDelayNanos === null ? 'Waiting for planned delays.'
+      : `Longest planned delay: ${(summary.longestDelayNanos / 1e9).toFixed(2)} s / 3 s budget`;
+    listSummary.textContent = `Inspect ${members.length} ${members.length === 1 ? 'speaker' : 'speakers'}`;
+    if (!live) speakerDetails.open = false;
+    drawSpeakerList();
 
     networkSummary.textContent = next.mode ? describeMode(next.mode, next.alignment?.planner) : describeMode(selectedMode());
     joinUrls.replaceChildren(...(next.joinUrls.length

@@ -100,7 +100,7 @@ Display helpers only:
 Discovery logic for the player screen, with no DOM access.
 
 - **Key symbols:**
-  - `createPartySource(bridge)`: returns `{ preview, nearby(), join(sessionCode), leave() }`. In the apps it calls `party.nearby`, `party.join`, and `party.leave` ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)); in a browser it returns the preview source.
+  - `createPartySource(bridge)`: returns `{ preview, snapshot, nearby(), join(sessionCode), leave() }`. In the apps it calls `party.nearby`, `party.join`, and `party.leave` ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)); in a browser it wraps the preview source. `snapshot` is the last normalized response, in launch-only memory, so returning from Settings draws the known state immediately. Older or overlapping operation replies cannot overwrite it. A successful join replaces the cached joined entry with the known party in `joining` (without previous peer details); leave clears it. Failed operations retain known state; `unknown_method` clears the cache. Nothing is persisted.
   - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot. Sync states are `joining`, `calibrating`, `in_sync`, and `covered` (late for the PA's wavefront, PROTOCOL §10.2); anything else reads as `joining`. Optional joined `peerMap` passes through `normalizePeerMap`: nearby identities and sync only, with farther/unlocated counts; geometry and discovery-time peer identities are discarded. Location unavailable hides individual peers.
   - `describePlayer(snapshot, { autoJoin, declined })`: returns `{ phase, autoJoinCode }`. The phase is `joined`, `location_off`, `locating`, `nearby`, `out_of_reach`, or `none`. `autoJoinCode` is the first set in reach that was not declined. It does no distance math: order and `reachable` come from native.
   - `POLL_INTERVAL_MS = 2000`: UI refresh only.
@@ -118,6 +118,7 @@ Discovery logic for the player screen, with no DOM access.
 - The discovery map shows at most four returned parties, including the selected one; the list retains all. The selected party has up to two anonymous speaker markers and a remainder count. After joining, optional privacy-filtered `peerMap` shows up to six nearby peers with sync status, plus aggregated remaining nearby, farther and unlocated peers. Missing details fall back to an anonymous count. Leaving clears identities immediately. Dashed edges mean in reach; other edges show party membership, never measured P2P links. All positions are schematic. The planned bridge contract is in BRIDGE §4; native discovery remains unavailable.
 - Selecting a node or list item only selects; Connect performs the join. Existing auto-join still follows §8. Out-of-reach selections cannot connect. Empty discovery offers the code fallback.
 - Graph selection supports touch and keyboard, uses text nodes for untrusted names, and preserves focus across updates. Join/leave operations invalidate outstanding polls, disable duplicate actions, and ignore replies after route cleanup.
+- Returning from Settings renders `party.snapshot` before polling. Opening the party-code fallback focuses its input and scrolls the form into view; late disclosure events after cleanup are ignored.
 - **Behavior:**
   - Polls `party.nearby`, and auto-joins `autoJoinCode`.
   - A failed join adds that set to `declined`, so it is not retried automatically.
@@ -129,7 +130,7 @@ Discovery logic for the player screen, with no DOM access.
 
 ### [`www/js/network-graph.js`](www/js/network-graph.js), [`www/js/network-graph.d.ts`](www/js/network-graph.d.ts)
 
-Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on stable schematic concentric rings around the center, expanding the SVG for large sessions without dropping members. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
+Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on stable schematic concentric rings around the center, expanding the SVG for large sessions without dropping members. Labels wrap to at most two lines, keep the full accessible name, and choose stable positions that minimize overlap with other labels, dots and edges. A surface-colored outline keeps crossing edges out of the text. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
 
 ### [`www/js/party-map.js`](www/js/party-map.js)
 
@@ -149,7 +150,7 @@ Generated local bundle exporting graph-js’s `Graph`, plus upstream MIT and Apa
 
 ### [`test/network-graph.test.js`](test/network-graph.test.js)
 
-Tests discovery versus joined edges, anonymous previews, privacy filtering, location denial, leave cleanup, empty states, selection, bounded mobile diagrams, complete 200-peer layouts, invalid edges and graph-js adjacency. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with mobile snapshot rendering, duplicate-join prevention, route cleanup and the unsupported-native state.
+Tests discovery versus joined edges, anonymous previews, privacy filtering, location denial, leave cleanup, empty states, selection, bounded mobile diagrams, complete 200-peer layouts, invalid edges and graph-js adjacency. Label tests cover the joined six-peer map, two-line booth names, non-overlap, bounds, stable placement and Unicode truncation. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with immediate cached snapshot rendering, party-code reveal, duplicate-join prevention, route cleanup and the unsupported-native state.
 
 ### [`www/js/views/settings.js`](www/js/views/settings.js)
 
@@ -161,7 +162,7 @@ Tests discovery versus joined edges, anonymous previews, privacy filtering, loca
 
 - They drive `bridge.js` with fake `webkit` and `AppXNative` environments (success, failure, out-of-order replies, malformed replies, timeout).
 - They check formatting and error text.
-- They cover player phases, auto-join choice (nearest in reach, declined, off), snapshot normalization, source selection, and the preview flow.
+- They cover player phases, auto-join choice (nearest in reach, declined, off), snapshot normalization, source selection, the preview flow, launch-only caching, out-of-order polls, replies across leave, failed operations and cache invalidation.
 
 ## Commands
 
@@ -195,13 +196,14 @@ To see the UI with real native data, build and run either app. For debugging:
 
 ## Found using the apps (2026-09-26)
 
-The iOS and Android apps were driven by hand against the simulator's hill and garden (debug simulator link). Fixed then: the raw helper error for an unknown code, the back link's touch target, and both shells' edges (see their handbooks). Still open, in the order users meet them:
+The iOS and Android apps were driven by hand against the simulator's hill and garden (debug simulator link). Fixed then: the raw helper error for an unknown code, the back link's touch target, and both shells' edges (see their handbooks).
 
-- **Returning to the player flashes the wrong state.** `route()` rebuilds the view, and until the first poll answers (up to a bridge round trip) a joined phone shows "Looking for parties nearby…" with an enabled "Connect to party". Keep the last snapshot in `createPartySource` and draw from it at once.
+Fixed on 2026-09-27: returning from Settings no longer flashes discovery for a joined phone; launch-only snapshots preserve the known state. Graph labels wrap and choose positions away from other labels and edges (including the booth name and farther count). Opening the code fallback focuses and reveals its form. Verified with 41 mobile tests, the shared-view Electron smoke test, and a 375 px browser review with a 131-speaker joined snapshot and six nearby peers; native shells were not rerun for this change.
+
+Still open:
+
 - **The privacy note says the sound checks are inaudible.** The output check (P2P §52) is audible: one soft chirp per band, 15 dB under the music. Say "short sound checks" and "mostly inaudible" once the output check ships.
 - **Silent phones cannot tell why.** An excluded phone (thinned, or a speaker the planner silenced) reads "Tuning in to the room…" forever; see Next steps 1.
-- **Graph labels collide.** "9 farther" sits on its edge line; the host's name is cut ("Hill booth (simu…"); two named peers a few metres apart overlap. Place labels away from edges and give the host's name a second line.
-- **The party-code field opens below the fold** and is not scrolled into view; on Android the keyboard now resizes the page, so the field stays visible once focused.
 
 ## Next steps
 

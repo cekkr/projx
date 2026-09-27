@@ -8,7 +8,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
 
 - **Implemented and verified:**
   - Party start/stop in two modes: embedded LAN helper, or a remote helper.
-  - Live session code, join URLs, the graph-js network view and the speaker list with each speaker's alignment.
+  - Live session code, join URLs, the graph-js network view, a speaker-state overview with the longest planned delay, and an expandable speaker list with each speaker's alignment.
   - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay.
   - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `appx-dsp` WebAssembly kernels in an AudioWorklet.
@@ -187,12 +187,20 @@ Registers the `appx-analyzer` processor.
 `renderParty(api)` returns the pieces of the layout, all fed by one `party.onStatus` subscription:
 
 - `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
-- `speakers`: live helper topology with selectable nodes and a member inspector, followed by speaker chips, each with its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy.
+- `speakers`: counts of ready, PA-covered, excluded, infeasible, waiting, incoherent and rejected speakers, plus the longest current aligned/wavefront delay against the 3 s budget. "Ready to play" means an acknowledged plan; transmission is still unimplemented. The live helper topology follows, with selectable nodes and a member inspector. Individual speaker chips live in a collapsed `Inspect N speakers` disclosure, rendered only while expanded; membership pushes preserve its open state, and stopping clears it. Each chip has its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy.
 - `network` and `networkSummary`: the mode radios (LAN port or remote URL) and the planner radios (helper or this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer.
 
 ### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)
 
 `partyNetwork` maps live `PartyStatus` to the shared graph-js presentation model. The helper is central; edges represent real session membership through the helper, never P2P or acoustic links. Every peer is drawn and available in the inspector; there is no speaker cap. Plan acknowledgements control node tones. Non-live states clear the graph.
+
+### [`src/renderer/ui/speaker-overview.ts`](src/renderer/ui/speaker-overview.ts)
+
+Pure `summarizeSpeakers` presentation model and `SPEAKER_GROUPS` labels/tones. Counts current speaker peers only, separates pending acknowledgements from ready plans, keeps incoherence and rejections visible, and reports the longest aligned/wavefront plan delay. Old delays for silent or departed members and the host are ignored; non-live states clear the model. It computes no timing or acoustic plan.
+
+### [`test/speaker-overview.test.ts`](test/speaker-overview.test.ts)
+
+Covers all alignment states, missing reports, pending acknowledgements, current membership versus stale entries, null/zero delays, inactive sessions and 130-speaker counts. The Electron smoke test covers collapsed/expanded list rendering, live removal, clearing on stop and preserving stop confirmation.
 
 ### [`src/renderer/ui/network-panel.ts`](src/renderer/ui/network-panel.ts)
 
@@ -227,7 +235,8 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 2. A LAN party goes live with a valid code, with the embedded helper as its planner, and stops.
 3. `crossOriginIsolated` is true.
 4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel retains all 200 test speakers, updates membership and hides when stopped. The title is AppX DJ Set.
-5. The shared mobile view renders native-shaped snapshots, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data.
+5. The shared mobile view renders native-shaped snapshots, draws cached joined state before a delayed poll, focuses and reveals the code fallback, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data. Long graph labels use two safe text lines.
+6. The speaker overview counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
 
@@ -266,11 +275,12 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
 
 Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)). Run the DJ app against the festival (`npm run start:festival -w appx-simulator`, then **Remote helper** `ws://127.0.0.1:8788/ws`) to see a 131-speaker party.
 
-1. **A party overview for a busy DJ.** At festival scale the speaker list is 131 chips. Summarize by state instead: playing (aligned and on the wavefront), covered by the PA (`late`), thinned (`excluded`), over budget (`infeasible`), and waiting, with the longest planned delay against the 3 s budget. Expand to the list on demand. The network map already scales (the smoke test renders 200 peers).
-2. **Transmission (§10).** Encode 20 ms Opus frames with WebCodecs, stamp them with reference-clock presentation times (after the clock-authority decision), and send them as datagrams (WebTransport or WebRTC data channels) rather than the helper's WebSocket fan-out: TCP froze 15.0 s per phone-minute at the drop, datagrams over the Bluetooth mesh 0.74 s.
-3. **Keep the PA live.** The PA's look-ahead stays 0: the DJ hears the music at once, and the live zone around the booth is covered by the PA (§10.1). A look-ahead remains a planner option, never the default.
-4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).
-5. **Delivery health per speaker.** Once phones report their delivery bound and freezes, show the few speakers that freeze and why (cell, no Bluetooth neighbour), not a number per chip.
-6. **Calibration probes (§7)** from the PA at scheduled reference-clock instants, and the TypeScript clock-sync implementation with shared vectors.
-7. **Guests' loudspeakers in the overview.** The simulator's garden (`npm run start:garden -w appx-simulator`) shows why the DJ needs to see them: a guest's PA top or boombox at full volume echoes over half the area around it, and the planner may silence a whole delay stack or, far from the PA, plan it 0.39 s early. Once phones report their route kind (Bluetooth or cable) and their output check, flag the loud external routes, which ones the planner excluded and why, and any component planned without a PA observation.
-8. **Time the PA from its program.** The PA's near-ultrasonic announce is planned for about 140 m (`announceRangeM`) and reached no microphone 130 m out in the garden, while its music is clearly audible there; far phones need a PA observation from the program (§7's continuous refinement) or the planner has no wavefront for them.
+The speaker overview is implemented (2026-09-27): acknowledged plans are "Ready to play", silent and unsuccessful states have separate counts, the longest planned delay is shown, and individual chips expand on demand. Infeasible plans are labelled "Cannot align" because infeasibility can also mean an incompatible window or non-convergence, not only exceeding the budget. Verified with 19 DJ tests/typechecks, the Electron smoke test and a 900 px browser review of 130 simulated speaker states without horizontal overflow. Native shells were not rerun for the shared mobile changes.
+
+1. **Transmission (§10).** Encode 20 ms Opus frames with WebCodecs, stamp them with reference-clock presentation times (after the clock-authority decision), and send them as datagrams (WebTransport or WebRTC data channels) rather than the helper's WebSocket fan-out: TCP froze 15.0 s per phone-minute at the drop, datagrams over the Bluetooth mesh 0.74 s.
+2. **Keep the PA live.** The PA's look-ahead stays 0: the DJ hears the music at once, and the live zone around the booth is covered by the PA (§10.1). A look-ahead remains a planner option, never the default.
+3. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).
+4. **Delivery health per speaker.** Once phones report their delivery bound and freezes, show the few speakers that freeze and why (cell, no Bluetooth neighbour), not a number per chip.
+5. **Calibration probes (§7)** from the PA at scheduled reference-clock instants, and the TypeScript clock-sync implementation with shared vectors.
+6. **Guests' loudspeakers in the overview.** The simulator's garden (`npm run start:garden -w appx-simulator`) shows why the DJ needs to see them: a guest's PA top or boombox at full volume echoes over half the area around it, and the planner may silence a whole delay stack or, far from the PA, plan it 0.39 s early. Once phones report their route kind (Bluetooth or cable) and their output check, flag the loud external routes, which ones the planner excluded and why, and any component planned without a PA observation.
+7. **Time the PA from its program.** The PA's near-ultrasonic announce is planned for about 140 m (`announceRangeM`) and reached no microphone 130 m out in the garden, while its music is clearly audible there; far phones need a PA observation from the program (§7's continuous refinement) or the planner has no wavefront for them.

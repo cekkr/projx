@@ -25,7 +25,10 @@ export function renderPlayer(root, { party, player }) {
   connectButton.addEventListener('click', () => {
     const target = selectedParty(snapshot, selectedCode);
     if (target?.reachable) void join(target.sessionCode);
-    else if (!unsupported) { codeSection.open = true; codeInput.focus(); }
+    else if (!unsupported) {
+      codeSection.open = true;
+      revealCode();
+    }
   });
   const hero = h('section', { class: 'hero party-map' }, heroBody, graph.element, mapNote, selection, connectButton);
   const setList = h('ul', { class: 'sets' });
@@ -42,7 +45,7 @@ export function renderPlayer(root, { party, player }) {
   hero.append(leaveButton);
   leaveButton.addEventListener('click', () => void leave());
 
-  let snapshot = null;
+  let snapshot = party.snapshot ?? null;
   let unsupported = false;
   let pendingCode = null;
   let leaving = false;
@@ -57,6 +60,15 @@ export function renderPlayer(root, { party, player }) {
   let timer;
   let stopped = false;
 
+  function revealCode() {
+    if (stopped || !codeSection.open) return;
+    codeInput.focus({ preventScroll: true });
+    codeForm.scrollIntoView({ block: 'nearest' });
+  }
+  codeSection.addEventListener('toggle', () => {
+    if (codeSection.open && !codeSection.contains(document.activeElement)) revealCode();
+  });
+
   async function poll() {
     clearTimeout(timer);
     const current = ++generation;
@@ -69,6 +81,7 @@ export function renderPlayer(root, { party, player }) {
       if (current !== generation || stopped) return;
       if (error?.code === 'unknown_method') {
         unsupported = true;
+        snapshot = null;
         draw();
         return;
       }
@@ -129,7 +142,10 @@ export function renderPlayer(root, { party, player }) {
     }
     leaving = false;
     if (snapshot) snapshot = { ...snapshot, joined: null };
-    if (!stopped) await poll();
+    if (!stopped) {
+      draw();
+      await poll();
+    }
   }
 
   // Rebuild only when the content changes, so a tap is never lost to a redraw between polls.

@@ -82,6 +82,89 @@ describe('createPartySource', () => {
   test('uses simulated parties in a desktop browser', () => {
     assert.equal(createPartySource({ platform: 'browser' }).preview, true);
   });
+
+  test('keeps the normalized last snapshot in launch memory, including in browser previews', async () => {
+    for (const platform of ['ios', 'android', 'browser']) {
+      const raw = { location: 'ready', sets: [near], joined: { ...near, sync: 'in_sync',
+        peerMap: { nearby: [{ peerId: 'friend', name: 'Alex', sync: 'in_sync', x: 123 }], fartherCount: 9 } } };
+      const source = createPartySource({ platform, call: async () => raw }, { preview: () => ({ nearby: async () => raw }) });
+      assert.equal(source.snapshot, null);
+      const result = await source.nearby();
+      assert.deepEqual(source.snapshot, result);
+      assert.ok(!JSON.stringify(source.snapshot).includes('123'));
+      assert.equal(createPartySource({ platform }).snapshot, null);
+    }
+  });
+
+  test('an older poll cannot overwrite the latest snapshot', async () => {
+    const replies = [];
+    const source = createPartySource({ platform: 'ios', call: () => new Promise((resolve) => replies.push(resolve)) });
+    const old = source.nearby();
+    const current = source.nearby();
+    replies[1]({ location: 'ready', sets: [second] });
+    await current;
+    replies[0]({ location: 'ready', sets: [near] });
+    await old;
+    assert.equal(source.snapshot.sets[0].sessionCode, second.sessionCode);
+  });
+
+  test('leave clears cached peer identities and ignores polls across the operation', async () => {
+    const joined = { location: 'ready', sets: [near], joined: { ...near, sync: 'in_sync',
+      peerMap: { nearby: [{ peerId: 'friend', name: 'Alex', sync: 'in_sync' }] } } };
+    const replies = [];
+    let delayed = false;
+    let finishLeave;
+    const source = createPartySource({ platform: 'android', call: (method) => {
+      if (method === 'party.leave') return new Promise((resolve) => { finishLeave = resolve; });
+      return delayed ? new Promise((resolve) => replies.push(resolve)) : Promise.resolve(joined);
+    } });
+    await source.nearby();
+    delayed = true;
+    const old = source.nearby();
+    const leaving = source.leave();
+    const during = source.nearby();
+    finishLeave({});
+    await leaving;
+    assert.equal(source.snapshot.joined, null);
+    for (const resolve of replies) resolve(joined);
+    await Promise.all([old, during]);
+    assert.equal(source.snapshot.joined, null);
+    assert.ok(!JSON.stringify(source.snapshot).includes('friend'));
+  });
+
+  test('successful joins replace previous identities; failed operations retain known state', async () => {
+    let fail = false;
+    const source = createPartySource({ platform: 'ios', call: async (method) => {
+      if (method === 'party.nearby') return { location: 'ready', sets: [near, second], joined: { ...near, sync: 'in_sync' } };
+      if (fail) throw new Error('offline');
+      return {};
+    } });
+    await source.nearby();
+    fail = true;
+    await assert.rejects(source.leave(), /offline/);
+    await assert.rejects(source.join(second.sessionCode), /offline/);
+    assert.equal(source.snapshot.joined.sessionCode, near.sessionCode);
+    fail = false;
+    await source.join(second.sessionCode);
+    assert.deepEqual(source.snapshot.joined, { ...second, sync: 'joining' });
+    await source.join('UNKNOWN');
+    assert.equal(source.snapshot.joined, null);
+  });
+
+  test('temporary discovery errors retain the last state; unavailable discovery clears it', async () => {
+    let code = null;
+    const source = createPartySource({ platform: 'ios', call: async () => {
+      if (code) throw Object.assign(new Error('Unavailable'), { code });
+      return { location: 'ready', sets: [near], joined: { ...near, sync: 'in_sync' } };
+    } });
+    await source.nearby();
+    code = 'offline';
+    await assert.rejects(source.nearby());
+    assert.equal(source.snapshot.joined.sync, 'in_sync');
+    code = 'unknown_method';
+    await assert.rejects(source.nearby());
+    assert.equal(source.snapshot, null);
+  });
 });
 
 describe('preview party', () => {

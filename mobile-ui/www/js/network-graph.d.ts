@@ -11,7 +11,8 @@ export interface NetworkLink { source: string; target: string; kind?: 'connected
 export interface NetworkModel { nodes: NetworkNode[]; links: NetworkLink[]; centerId: string; label: string }
 export function layoutNetwork(nodes: NetworkNode[], links: NetworkLink[], centerId: string): {
   size: number;
-  nodes: (NetworkNode & { x: number; y: number; connections: number })[];
+  nodes: (NetworkNode & { x: number; y: number; connections: number; labelLines: string[];
+    labelBox: { x: number; y: number; width: number; height: number } })[];
   links: NetworkLink[];
 };
 export function createNetworkGraph(onSelect?: (id: string) => void): {

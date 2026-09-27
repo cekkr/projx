@@ -30,14 +30,82 @@ export function layoutNetwork(nodes, links, centerId) {
       positions.set(id, { x: center + radius * Math.cos(angle), y: center + radius * Math.sin(angle) });
     });
   }
+  const placed = [...unique.values()].map((node) => ({ ...node, ...positions.get(node.id), connections: graph.getNeighbors(node.id).length }));
+  const edges = graph.edges.map(({ u, v }) => ({
+    source: u, target: v,
+    kind: links.find((link) => link.source === u && link.target === v)?.kind ?? 'connected',
+  }));
+  placeLabels(placed, edges, size, centerId);
   return {
     size,
-    nodes: [...unique.values()].map((node) => ({ ...node, ...positions.get(node.id), connections: graph.getNeighbors(node.id).length })),
-    links: graph.edges.map(({ u, v }) => ({
-      source: u, target: v,
-      kind: links.find((link) => link.source === u && link.target === v)?.kind ?? 'connected',
-    })),
+    nodes: placed,
+    links: edges,
   };
+}
+
+// Two short lines keep party names readable. Full names remain in the accessible description.
+function labelLines(label) {
+  const chars = [...label];
+  if (chars.length <= 17) return [label];
+  const prefix = chars.slice(0, 17).join('');
+  const space = prefix.lastIndexOf(' ');
+  const split = space >= 7 ? space : 17;
+  const rest = chars.slice(split).join('').trim();
+  return [chars.slice(0, split).join('').trim(), [...rest].length > 17 ? `${[...rest].slice(0, 16).join('')}…` : rest];
+}
+
+function overlaps(a, b) {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+function crossesBox(from, to, box) {
+  // Clip the edge against the label rectangle. UI geometry only.
+  let lo = 0;
+  let hi = 1;
+  for (const [start, delta, min, max] of [
+    [from.x, to.x - from.x, box.x, box.x + box.width],
+    [from.y, to.y - from.y, box.y, box.y + box.height],
+  ]) {
+    if (delta === 0) { if (start < min || start > max) return false; }
+    else {
+      const a = (min - start) / delta;
+      const b = (max - start) / delta;
+      lo = Math.max(lo, Math.min(a, b));
+      hi = Math.min(hi, Math.max(a, b));
+      if (lo > hi) return false;
+    }
+  }
+  return true;
+}
+
+function placeLabels(nodes, links, size, centerId) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const boxes = [];
+  // Placement must remain stable even when peer reports arrive in a different order.
+  const ordered = [...nodes].sort((a, b) => (a.id === b.id ? 0 : a.id === centerId ? -1 : b.id === centerId ? 1
+    : (a.ring === 'inner' ? 0 : 1) - (b.ring === 'inner' ? 0 : 1) || a.id.localeCompare(b.id)));
+  for (const node of ordered) {
+    const lines = labelLines(node.label);
+    const width = Math.max(...lines.map((line) => [...line].reduce((sum, char) => sum + (char.codePointAt(0) > 255 ? 14 : /[MW@]/.test(char) ? 11 : /[il., ']/.test(char) ? 4 : 8), 0))) + 8;
+    const height = lines.length * 14 + 4;
+    const candidates = [
+      [-width / 2, 27], [-width / 2, -27 - height],
+      [28, -height / 2], [-28 - width, -height / 2],
+      [-width / 2 - 24, 27], [-width / 2 + 24, 27],
+      [-width / 2 - 24, -27 - height], [-width / 2 + 24, -27 - height],
+    ].map(([dx, dy]) => ({ x: node.x + dx, y: node.y + dy, width, height }));
+    const score = (box) => {
+      let cost = box.x < 4 || box.y < 4 || box.x + width > size - 4 || box.y + height > size - 4 ? 10000 : 0;
+      cost += boxes.filter((other) => overlaps(box, other)).length * 1000;
+      cost += nodes.filter((other) => overlaps(box, { x: other.x - 14, y: other.y - 14, width: 28, height: 28 })).length * 1000;
+      cost += links.filter((edge) => crossesBox(byId.get(edge.source), byId.get(edge.target), box)).length * 10;
+      return cost;
+    };
+    const best = candidates.reduce((best, next) => score(next) < score(best) ? next : best);
+    node.labelBox = best;
+    node.labelLines = lines;
+    boxes.push(best);
+  }
 }
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -83,10 +151,15 @@ export function createNetworkGraph(onSelect = () => {}) {
           'aria-label': node.description ?? node.label,
           ...(node.selectable ? { tabindex: 0, 'aria-pressed': String(node.id === selectedId) } : {}),
         });
+        const label = svg('text', { x: node.labelBox.x - node.x + node.labelBox.width / 2,
+          y: node.labelBox.y - node.y + 13, 'text-anchor': 'middle', class: 'graph-label' });
+        node.labelLines.forEach((line, index) => label.append(svg('tspan', {
+          x: node.labelBox.x - node.x + node.labelBox.width / 2, dy: index === 0 ? 0 : 14,
+        }, line)));
         group.append(svg('title', {}, node.description ?? node.label),
           svg('circle', { r: 23, class: 'graph-hit' }),
           svg('circle', { r: node.id === model.centerId ? 12 : 9, class: 'graph-dot' }),
-          svg('text', { y: 35, 'text-anchor': 'middle', class: 'graph-label' }, node.label.length > 17 ? `${node.label.slice(0, 16)}…` : node.label));
+          label);
         if (node.selectable) {
           group.addEventListener('click', () => onSelect(node.id));
           group.addEventListener('keydown', (event) => {

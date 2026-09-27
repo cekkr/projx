@@ -7,6 +7,7 @@ import { createNetworkGraph } from 'appx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
 import { renderPlayer } from 'appx-mobile-ui/www/js/views/player.js';
+import { renderParty } from './ui/party-panel.ts';
 
 const TEST_BIN = 43;
 const TONE_AMPLITUDE = 0.5;
@@ -47,6 +48,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     graph.update(model);
     const peer = graph.element.querySelector<SVGGElement>('[data-node-id="peer"]')!;
     check(graph.element.querySelectorAll('.graph-edge').length === 1 && !graph.element.querySelector('img'), 'graph draws graph-js edges and treats peer labels as text');
+    check(peer.querySelectorAll('.graph-label tspan').length === 2, 'long graph labels use two safe text lines');
     peer.focus();
     peer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     check(selected === 'peer', 'graph supports keyboard selection');
@@ -75,12 +77,74 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     check(false, `network UI: ${String(error)}`);
   }
 
+  try {
+    let current = { ...idleStatus(), state: 'live' as const, peers: Array.from({ length: 130 }, (_, i) => ({
+      peerId: `p${i}`, role: 'speaker' as const, name: `Phone ${i}`,
+    })) };
+    let push!: (status: typeof current) => void;
+    const view = renderParty({ ...api, party: {
+      status: async () => current, start: async () => current, stop: async () => idleStatus(),
+      onStatus: (listener) => { push = listener; return () => {}; },
+    } });
+    await Promise.resolve();
+    check(view.speakers.querySelector('.speaker-overview')!.textContent!.includes('130Waiting')
+      && view.speakers.querySelectorAll('.speaker-list li').length === 0,
+    'festival overview counts all 130 speakers and leaves their individual list collapsed');
+    const details = view.speakers.querySelector<HTMLDetailsElement>('.speaker-details')!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    check(view.speakers.querySelectorAll('.speaker-list li').length === 130, 'expanding the speaker list keeps every member');
+    current = { ...current, peers: current.peers.slice(1) };
+    push(current);
+    check(details.open && view.speakers.querySelectorAll('.speaker-list li').length === 129,
+      'live membership updates preserve the expanded list and remove departed speakers');
+    view.bar.querySelector<HTMLButtonElement>('.main-action')!.click();
+    push(current);
+    check(view.bar.querySelector('.main-action')!.textContent === 'Click again to stop',
+      'overview updates preserve the two-click stop confirmation');
+    view.bar.querySelector<HTMLButtonElement>('.main-action')!.click();
+    await Promise.resolve();
+    check(details.hidden && !details.open && view.speakers.querySelectorAll('.speaker-list li').length === 0,
+      'stopping clears the speaker overview and individual list');
+  } catch (error) {
+    check(false, `speaker overview UI: ${String(error)}`);
+  }
+
   // The same mobile view ships in both WebViews; exercise it with native-shaped replies.
   const mobileRoot = document.createElement('div');
   document.body.append(mobileRoot);
   let cleanupMobile: (() => void) | undefined;
   try {
     const set = { sessionCode: 'K7M2QX', name: 'Test party', speakerCount: 2, reachable: true };
+    const cached = { location: 'ready', sets: [set], joined: { ...set, sync: 'in_sync' } };
+    cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: false, declined: new Set() }, party: {
+      preview: false, snapshot: cached, nearby: () => new Promise(() => {}), join: async () => {}, leave: async () => {},
+    } });
+    check(mobileRoot.textContent!.includes('In sync') && !mobileRoot.textContent!.includes('Looking for parties')
+      && mobileRoot.querySelector<HTMLButtonElement>('.connect-party')!.hidden
+      && !mobileRoot.querySelector<HTMLButtonElement>('button.secondary.connect-party')!.hidden,
+    'returning from Settings draws the cached joined state before a delayed poll answers');
+    cleanupMobile();
+    mobileRoot.replaceChildren();
+
+    cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: false, declined: new Set() }, party: {
+      preview: false, snapshot: { location: 'ready', sets: [], joined: null },
+      nearby: () => new Promise(() => {}), join: async () => {}, leave: async () => {},
+    } });
+    const codeForm = mobileRoot.querySelector<HTMLFormElement>('.code-form')!;
+    let scrolled = 0;
+    codeForm.scrollIntoView = () => { scrolled++; };
+    const codeSection = mobileRoot.querySelector<HTMLDetailsElement>('.code')!;
+    const codeInput = codeForm.querySelector('input')!;
+    mobileRoot.querySelector<HTMLButtonElement>('.connect-party')!.click();
+    check(codeSection.open && document.activeElement === codeInput && scrolled === 1,
+      'the code fallback opens, focuses and scrolls its input into view');
+    codeInput.blur();
+    codeSection.dispatchEvent(new Event('toggle'));
+    check(document.activeElement === codeInput && scrolled === 2, 'opening the code disclosure also reveals its input');
+    cleanupMobile();
+    mobileRoot.replaceChildren();
+
     let joins = 0;
     let releaseJoin!: () => void;
     const gate = new Promise<void>((resolve) => { releaseJoin = resolve; });

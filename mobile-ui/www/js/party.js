@@ -8,18 +8,55 @@ import { createPreviewParty } from './preview-party.js';
 export const POLL_INTERVAL_MS = 2_000;
 
 /**
- * Returns `{ preview, nearby(), join(sessionCode), leave() }`. Inside the apps it calls the native
+ * Returns `{ preview, snapshot, nearby(), join(sessionCode), leave() }`. Inside the apps it calls the native
  * bridge; in a desktop browser it returns simulated data so the screens can be previewed.
  */
 export function createPartySource(bridge, { preview = createPreviewParty } = {}) {
-  if (bridge.platform === 'browser') {
-    return { preview: true, ...preview() };
-  }
-  return {
-    preview: false,
-    nearby: async () => normalizeSnapshot(await bridge.call('party.nearby')),
+  const browser = bridge.platform === 'browser';
+  const source = browser ? preview() : {
+    nearby: () => bridge.call('party.nearby'),
     join: (sessionCode) => bridge.call('party.join', { sessionCode }),
     leave: () => bridge.call('party.leave'),
+  };
+  let snapshot = null;
+  let generation = 0;
+  let request = 0;
+  let changing = 0;
+
+  async function change(action, joined) {
+    ++generation;
+    ++changing;
+    try {
+      const result = await action();
+      if (snapshot) snapshot = { ...snapshot, joined };
+      return result;
+    } finally {
+      --changing;
+      ++generation;
+    }
+  }
+
+  return {
+    preview: browser,
+    // Launch-only memory: routing to Settings must not erase the last known party state.
+    get snapshot() { return snapshot; },
+    async nearby() {
+      const current = generation;
+      const latest = ++request;
+      try {
+        const next = normalizeSnapshot(await source.nearby());
+        if (current === generation && latest === request && !changing) snapshot = next;
+        return next;
+      } catch (error) {
+        if (current === generation && latest === request && !changing && error?.code === 'unknown_method') snapshot = null;
+        throw error;
+      }
+    },
+    join: (sessionCode) => {
+      const set = snapshot?.sets.find((set) => set.sessionCode === sessionCode);
+      return change(() => source.join(sessionCode), set ? { ...set, sync: 'joining' } : null);
+    },
+    leave: () => change(() => source.leave(), null),
   };
 }
 
