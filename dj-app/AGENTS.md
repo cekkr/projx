@@ -249,8 +249,8 @@ Run from the repository root.
 ```sh
 npm ci                                  # all workspaces
 node node_modules/electron/install.js      # fetch the Electron binary (checksum-verified) if dist/ is missing
-npm run check -w appx-dj-app            # typecheck + Node tests (verified 2026-09-25)
-npm run smoke -w appx-dj-app            # headless end-to-end run (verified 2026-09-25, macOS arm64)
+npm run check -w appx-dj-app            # typecheck + Node tests (verified 2026-09-27)
+npm run smoke -w appx-dj-app            # headless end-to-end run (verified 2026-09-27, macOS arm64)
 npm start -w appx-dj-app                # run the app
 ```
 

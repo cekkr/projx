@@ -166,7 +166,7 @@ function deliveryTable(outcomes: readonly DeliveryOutcome[]): string {
 }
 
 /** How the planned devices play: their plan (the PA at 0 without one), with clock and latency errors. */
-function plannedPlayback(scene: Scene, report: CalibrationReport, delays: ReadonlyMap<string, number>): Map<string, Playback> {
+export function plannedPlayback(scene: Scene, report: CalibrationReport, delays: ReadonlyMap<string, number>): Map<string, Playback> {
   const playback = new Map<string, Playback>();
   for (const device of scene.devices) {
     const delay = delays.get(device.id) ?? (device.kind === 'pa' ? 0 : undefined);

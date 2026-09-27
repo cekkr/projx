@@ -203,8 +203,8 @@ The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachab
 Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio writes it. Use a Gradle JDK of 17 or newer; from a terminal, `JAVA_HOME` can point at Android Studio's bundled runtime (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
 
 ```sh
-./gradlew :core:test          # JVM unit tests (verified 2026-09-26)
-./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-26; release also assembles)
+./gradlew :core:test          # JVM unit tests (verified 2026-09-27)
+./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-27; release also assembles)
 ./gradlew :app:installDebug   # needs a device or emulator (verified 2026-09-26 on the Pixel_10_Pro AVD, Android 17)
 ./gradlew :app:lintDebug      # Android lint (first run 2026-09-26: 11 warnings, no errors)
 ```
@@ -217,7 +217,7 @@ Driving a simulated phone of the venue simulator from a debug build on the emula
 adb shell am start -n com.appx.app/.MainActivity --es appx.simulator.url http://10.0.2.2:8790 --es appx.simulator.device f40
 ```
 
-The extras are read only in `onCreate`. After `installDebug` or `adb install -r` the system restarts the app a moment later without them, and an `am start` that reaches that running instance is dropped ("intent has been delivered to currently running top-most instance"), so the screen shows "Coming soon". Wait a few seconds, `adb shell am force-stop com.appx.app`, then start it. Scene phones are `p1`–`p10` (hill), `f1`–`f130` (festival), and `g1`–`g10` (garden). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, settings and system back, and the party-code form with the keyboard up. `adb shell input tap`, `input text`, and `exec-out screencap` drive it reliably; `uiautomator dump` sees nothing inside the WebView.
+The extras are read only in `onCreate`. After `installDebug` or `adb install -r` the system restarts the app a moment later without them, and an `am start` that reaches that running instance is dropped ("intent has been delivered to currently running top-most instance"), so the screen shows "Coming soon". Wait a few seconds, `adb shell am force-stop com.appx.app`, then start it. Scene phones are `p1`–`p10` (hill), `f1`–`f130` (festival), and `g1`–`g10` (garden). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, settings and system back, and the party-code form with the keyboard up. Verified again 2026-09-27 on the garden's `g6` (the excluded PA top: "Tuning in to the room…", the known gap for excluded phones) and leave; `adb install -r`, a few seconds, `am force-stop`, then `am start` delivered the extras. `adb shell input tap`, `input text`, and `exec-out screencap` drive it reliably; `uiautomator dump` sees nothing inside the WebView.
 
 Lint's first run (2026-09-26), 11 warnings: `OldTargetApi` (targetSdk 36), `RequiresFeature` twice in `WebAppHost` (a false positive: `check(WebViewFeature.isFeatureSupported(…))` guards both calls, but lint only recognizes an `if`), `AndroidGradlePluginVersion` twice (Gradle 9.8.0, AGP 9.4.1), `GradleDependency` three times (core-ktx 1.19.1, activity-ktx 1.13.0, webkit 1.17.1), `NewerVersionAvailable` (Kotlin 2.4.20), `DataExtractionRules` (`allowBackup` is deprecated on Android 12+), and `MissingApplicationIcon`. Upgrades need approval (root rules).
 

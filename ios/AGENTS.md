@@ -167,13 +167,13 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-09-26: 9 suites, 42 tests pass)
+# Core tests on macOS (verified 2026-09-27: 9 suites, 42 tests pass)
 swift test --package-path ios/Packages/AppXCore
 
 # Validate a hand-edited project file
 plutil -lint ios/AppX.xcodeproj/project.pbxproj
 
-# Build the app (verified 2026-09-26 for an iPhone 17 simulator, iOS 27; use -destination 'platform=iOS Simulator,id=<udid>' to install it)
+# Build the app (verified 2026-09-27 for an iPhone 17 simulator, iOS 27; use -destination 'platform=iOS Simulator,id=<udid>' to install it)
 xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platform=iOS Simulator' build
 ```
 
@@ -195,7 +195,7 @@ Driving a simulated phone of the venue simulator from a Debug build on the iOS S
 xcrun simctl launch booted com.appx.app -AppXSimulatorURL http://127.0.0.1:8790 -AppXSimulatorDevice f40
 ```
 
-Scene phones are `p1`–`p10` on the hill, `f1`–`f130` in the festival, and `g1`–`g10` in the garden (for example `g6`, the PA top the planner excludes, and `g5`, a boombox facing the stage). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, pick and connect, settings and back, and the party-code form.
+Scene phones are `p1`–`p10` on the hill, `f1`–`f130` in the festival, and `g1`–`g10` in the garden (for example `g6`, the PA top the planner excludes, and `g5`, a boombox facing the stage). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, pick and connect, settings and back, and the party-code form. Verified again 2026-09-27 on the garden's `g5` (a Debug build from `xcodebuild -destination 'platform=iOS Simulator,id=<udid>' -derivedDataPath <dir>`, launched with `simctl launch`): in sync, leave (the planner re-planned the garden without it), and connect again (the same plan).
 
 Driving the app by hand: a bridge call through the link takes about a second, so check the screen a second after a tap (`xcrun simctl io booted screenshot` reads it reliably); screenshots taken at once can show the state before the tap, which looks like a missed tap.
 

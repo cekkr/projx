@@ -1,0 +1,769 @@
+// Reference maps for docs/graph: the seeded scenes calibrated and planned in process exactly as
+// RESULTS.md does, drawn as PNG maps (sync spread, echo risk, level, tone, the calibration round, the
+// festival's delivery states) and animated GIFs (sound fronts with and without §9, the festival's
+// wavefront, the garden's guests joining one by one). Pure: the same code and scenes give the same
+// bytes; src/results/maps-main.ts writes them.
+
+import type { Dsp } from 'appx-dsp';
+import { oracleCalibration } from '../calibration/oracle.ts';
+import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
+import { runSoundings } from '../calibration/sounding.ts';
+import { planInProcess, type InProcessPlan } from '../transport/compare.ts';
+import { arrivalsAt, metricsFor, toneAt, type Playback } from '../world/field.ts';
+import { festivalScene } from '../world/festival.ts';
+import { gardenScene } from '../world/garden.ts';
+import { isPrimary, sourceOf, type Path } from '../world/propagation.ts';
+import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
+import { heightAt, onGround } from '../world/terrain.ts';
+import { encodeGif, encodePng, Raster, textWidth, type Rgb } from './image.ts';
+import { plannedPlayback } from './report.ts';
+
+export const MAPS_COMMAND = 'npm run maps -w appx-simulator';
+
+export interface MapImage {
+  /** File name in docs/graph. */
+  file: string;
+  title: string;
+  /** What the image shows, for docs/graph/README.md. */
+  caption: string;
+  bytes: Uint8Array;
+}
+
+// ---- colours -----------------------------------------------------------------------------------
+
+const GREEN: Rgb = [74, 222, 128];
+const YELLOW: Rgb = [251, 191, 36];
+const RED: Rgb = [248, 113, 113];
+const BLUE: Rgb = [96, 165, 250];
+const SLATE: Rgb = [148, 163, 184];
+const CYAN: Rgb = [34, 211, 238];
+const ORANGE: Rgb = [251, 146, 60];
+const AMBER: Rgb = [255, 196, 87];
+const WHITE: Rgb = [241, 240, 245];
+const MUTED: Rgb = [151, 148, 166];
+const INK: Rgb = [16, 15, 22];
+const PANEL: Rgb = [24, 23, 32];
+
+type Stops = ReadonlyArray<readonly [number, Rgb]>;
+
+function ramp(stops: Stops, value: number): Rgb {
+  if (value <= stops[0]![0]) return stops[0]![1];
+  for (let i = 1; i < stops.length; i++) {
+    const [v1, c1] = stops[i]!;
+    if (value <= v1) {
+      const [v0, c0] = stops[i - 1]!;
+      const t = (value - v0) / (v1 - v0);
+      return [0, 1, 2].map((c) => Math.round(c0[c]! + (c1[c]! - c0[c]!) * t)) as unknown as Rgb;
+    }
+  }
+  return stops.at(-1)![1];
+}
+
+/** The dashboard's overlays (web/dashboard.js), with the same stops. */
+const SPREAD: Stops = [[0, GREEN], [2, YELLOW], [10, RED]];
+const ECHO: Stops = [[-20, YELLOW], [0, RED]];
+const LEVEL: Stops = [[50, BLUE], [80, GREEN], [100, YELLOW], [115, RED]];
+const TONE: Stops = [[-30, BLUE], [-12, SLATE], [0, GREEN], [12, YELLOW]];
+/** Level a set of speakers adds over the PA alone, dB. */
+const ADDED: Stops = [[0, BLUE], [3, GREEN], [6, YELLOW], [12, RED]];
+
+/** Colours of planner states (the dashboard's delivery colours, plus aligned and excluded). */
+const STATE_COLORS: Record<string, Rgb> = {
+  aligned: GREEN, wavefront: CYAN, late: ORANGE, infeasible: RED, excluded: [190, 90, 120], incoherent: [190, 90, 120],
+  unmeasured: MUTED, waiting: MUTED, rejected: RED,
+};
+
+// ---- scenes, calibrated and planned --------------------------------------------------------------
+
+interface Planned {
+  scene: Scene;
+  report: CalibrationReport;
+  plan: InProcessPlan;
+  playback: Map<string, Playback>;
+  states: Map<string, string>;
+}
+
+function rendered(scene: Scene, dsp: Dsp): Planned {
+  const { gps, altitude } = coarseLocation(scene, scene.devices);
+  const coarse = new Map(scene.devices.map((device, index) => [device.id, { ...gps[index]!, z: altitude[index]! }]));
+  const report = runCalibration(scene, dsp, { soundings: runSoundings(scene, dsp, { coarse }) });
+  return planned(scene, report, 'ideal', 'tcp');
+}
+
+function planned(scene: Scene, report: CalibrationReport, mode: Scene['network']['mode'], transport: Scene['network']['transport']): Planned {
+  const phones = scene.devices.filter((device) => device.kind === 'phone').map((device) => device.id);
+  const plan = planInProcess(scene, report, phones, mode, transport);
+  return {
+    scene, report, plan, playback: plannedPlayback(scene, report, plan.delays),
+    states: new Map(plan.status.speakers.map((speaker) => [speaker.peerId, speaker.state])),
+  };
+}
+
+const onlyPa = (scene: Scene, playback: ReadonlyMap<string, Playback>) =>
+  new Map([...playback].filter(([id]) => scene.devices.find((device) => device.id === id)?.kind === 'pa'));
+
+// ---- fields on a grid ----------------------------------------------------------------------------
+
+interface Grid {
+  nx: number;
+  ny: number;
+  values: Float64Array;
+}
+
+type Metric = 'spreadMs' | 'echoDb' | 'levelDb' | 'toneDb';
+
+/** Where no late copy arrives: far under the echo overlay's −20 dB, so its edges interpolate. */
+const NO_ECHO_DB = -60;
+
+/** A metric on an nx × ny grid of listener positions (cell centres, row 0 at the south edge). */
+function grid(scene: Scene, playback: ReadonlyMap<string, Playback>, metric: Metric, nx: number, ny: number): Grid {
+  const { bounds } = scene.terrain;
+  const values = new Float64Array(nx * ny);
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const x = bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX);
+      const y = bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY);
+      const point = onGround(scene.terrain, x, y, LISTENER_HEIGHT_M);
+      let value: number;
+      if (metric === 'toneDb') value = toneAt(scene, playback, point);
+      else {
+        const arrivals = arrivalsAt(scene, playback, point);
+        value = arrivals.length ? metricsFor(arrivals)[metric] : NaN;
+      }
+      values[j * nx + i] = Number.isFinite(value) ? value : metric === 'echoDb' && !Number.isNaN(value) ? NO_ECHO_DB : NaN;
+    }
+  }
+  return { nx, ny, values };
+}
+
+/** Bilinear value at scene coordinates. */
+function sample(scene: Scene, field: Grid, x: number, y: number): number {
+  const { bounds } = scene.terrain;
+  const u = ((x - bounds.minX) / (bounds.maxX - bounds.minX)) * field.nx - 0.5;
+  const v = ((y - bounds.minY) / (bounds.maxY - bounds.minY)) * field.ny - 0.5;
+  const i0 = Math.max(0, Math.min(field.nx - 1, Math.floor(u)));
+  const j0 = Math.max(0, Math.min(field.ny - 1, Math.floor(v)));
+  const i1 = Math.min(field.nx - 1, i0 + 1);
+  const j1 = Math.min(field.ny - 1, j0 + 1);
+  const fu = Math.max(0, Math.min(1, u - i0));
+  const fv = Math.max(0, Math.min(1, v - j0));
+  const at = (i: number, j: number) => field.values[j * field.nx + i]!;
+  const corners = [[at(i0, j0), (1 - fu) * (1 - fv)], [at(i1, j0), fu * (1 - fv)], [at(i0, j1), (1 - fu) * fv], [at(i1, j1), fu * fv]] as const;
+  let sum = 0;
+  let weight = 0;
+  for (const [value, w] of corners) {
+    if (Number.isNaN(value)) continue;
+    sum += value * w;
+    weight += w;
+  }
+  return weight > 0 ? sum / weight : NaN;
+}
+
+// ---- drawing a venue -----------------------------------------------------------------------------
+
+interface View {
+  scene: Scene;
+  width: number;
+  height: number;
+  toX(x: number): number;
+  toY(y: number): number;
+  metresPerPixel: number;
+}
+
+function view(scene: Scene, width: number): View {
+  const { bounds } = scene.terrain;
+  const spanX = bounds.maxX - bounds.minX;
+  const spanY = bounds.maxY - bounds.minY;
+  const height = Math.round((width * spanY) / spanX);
+  return {
+    scene, width, height, metresPerPixel: spanX / width,
+    toX: (x) => ((x - bounds.minX) / spanX) * width,
+    toY: (y) => ((bounds.maxY - y) / spanY) * height,
+  };
+}
+
+/** Terrain as a hillshade with a darker line at every metre (as the dashboard draws it). */
+function terrain(v: View): Raster {
+  const { scene, width, height } = v;
+  const { bounds } = scene.terrain;
+  const raster = new Raster(width, height);
+  const heights = new Float64Array((width + 2) * (height + 2));
+  const at = (i: number, j: number) => heights[(j + 1) * (width + 2) + (i + 1)]!;
+  for (let j = -1; j <= height; j++) {
+    for (let i = -1; i <= width; i++) {
+      const x = bounds.minX + ((i + 0.5) / width) * (bounds.maxX - bounds.minX);
+      const y = bounds.maxY - ((j + 0.5) / height) * (bounds.maxY - bounds.minY);
+      heights[(j + 1) * (width + 2) + (i + 1)] = heightAt(scene.terrain, x, y);
+    }
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  for (const value of heights) {
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
+  const step = v.metresPerPixel;
+  for (let j = 0; j < height; j++) {
+    for (let i = 0; i < width; i++) {
+      const z = at(i, j);
+      const shade = 0.85 + (0.9 / step) * ((at(i - 1, j) - at(i + 1, j)) + (at(i, j - 1) - at(i, j + 1))) * 0.5;
+      const contour = max - min >= 1 && (Math.floor(z) !== Math.floor(at(i + 1, j)) || Math.floor(z) !== Math.floor(at(i, j + 1)));
+      const t = (z - min) / (max - min || 1);
+      const base = [22 + (112 - 22) * t, 48 + (98 - 48) * t, 34 + (64 - 34) * t];
+      const k = Math.max(0.5, Math.min(1.4, shade)) * (contour ? 0.7 : 1);
+      raster.data.set([Math.round(base[0]! * k), Math.round(base[1]! * k), Math.round(base[2]! * k), 255], (j * width + i) * 4);
+    }
+  }
+  return raster;
+}
+
+function overlay(v: View, raster: Raster, field: Grid, color: (value: number) => [Rgb, number] | null): void {
+  const { bounds } = v.scene.terrain;
+  for (let j = 0; j < v.height; j++) {
+    for (let i = 0; i < v.width; i++) {
+      const x = bounds.minX + ((i + 0.5) / v.width) * (bounds.maxX - bounds.minX);
+      const y = bounds.maxY - ((j + 0.5) / v.height) * (bounds.maxY - bounds.minY);
+      const value = sample(v.scene, field, x, y);
+      if (Number.isNaN(value)) continue;
+      const painted = color(value);
+      if (painted) raster.blend(i, j, painted[0], painted[1]);
+    }
+  }
+}
+
+function structures(v: View, raster: Raster): void {
+  for (const structure of v.scene.structures) {
+    const points = structure.footprint.map((point) => [v.toX(point.x), v.toY(point.y)] as const);
+    const closed = structure.kind === 'building';
+    if (closed) {
+      const xs = points.map(([x]) => x);
+      const ys = points.map(([, y]) => y);
+      for (let j = Math.floor(Math.min(...ys)); j <= Math.ceil(Math.max(...ys)); j++) {
+        for (let i = Math.floor(Math.min(...xs)); i <= Math.ceil(Math.max(...xs)); i++) {
+          if (inside(points, i, j)) raster.blend(i, j, [52, 50, 64], 0.85);
+        }
+      }
+    }
+    for (let k = 0; k < points.length - (closed ? 0 : 1); k++) {
+      const [x0, y0] = points[k]!;
+      const [x1, y1] = points[(k + 1) % points.length]!;
+      raster.line(x0, y0, x1, y1, [200, 198, 210], 0.9, 2);
+    }
+  }
+}
+
+function inside(points: ReadonlyArray<readonly [number, number]>, x: number, y: number): boolean {
+  let result = false;
+  for (let a = 0, b = points.length - 1; a < points.length; b = a++) {
+    const [xa, ya] = points[a]!;
+    const [xb, yb] = points[b]!;
+    if ((ya > y) !== (yb > y) && x < ((xb - xa) * (y - ya)) / (yb - ya) + xa) result = !result;
+  }
+  return result;
+}
+
+interface DeviceStyle {
+  color?: (id: string) => Rgb;
+  labels?: boolean;
+  radius?: number;
+}
+
+/** The PA (a square with its axis), the reference (a ring), phones (discs), and external speakers. */
+function devices(v: View, raster: Raster, style: DeviceStyle = {}): void {
+  const radius = style.radius ?? 3;
+  for (const device of v.scene.devices) {
+    const x = v.toX(device.x);
+    const y = v.toY(device.y);
+    if (device.kind === 'pa') {
+      const rad = (device.facingDeg * Math.PI) / 180;
+      raster.line(x, y, x + 16 * Math.sin(rad), y - 16 * Math.cos(rad), WHITE, 0.9, 2);
+      raster.rect(x - 5, y - 5, 11, 11, INK);
+      raster.rect(x - 4, y - 4, 9, 9, WHITE);
+      if (style.labels !== false) raster.text(x + 8, y + 6, 'PA', WHITE);
+      continue;
+    }
+    if (device.kind === 'reference') {
+      raster.ring(x, y, 4, WHITE, 0.9, 2);
+      continue;
+    }
+    const color = style.color?.(device.id) ?? GREEN;
+    if (device.external) {
+      const source = sourceOf(device);
+      const sx = v.toX(source.x);
+      const sy = v.toY(source.y);
+      raster.line(x, y, sx, sy, color, 0.7, 1);
+      raster.rect(sx - 3, sy - 3, 7, 7, INK);
+      raster.rect(sx - 2, sy - 2, 5, 5, color);
+    }
+    raster.disc(x, y, radius + 1, INK);
+    raster.disc(x, y, radius, color);
+    if (style.labels !== false) raster.text(x + radius + 3, y - 3, device.id, WHITE);
+  }
+}
+
+/** A scale bar of `metres` in the bottom-left corner of a panel. */
+function scaleBar(v: View, raster: Raster, metres: number): void {
+  const length = metres / v.metresPerPixel;
+  const y = v.height - 10;
+  raster.rect(8, y - 12, length + 8, 18, INK, 0.6);
+  raster.line(12, y, 12 + length, y, WHITE, 1, 2);
+  raster.line(12, y - 3, 12, y + 3, WHITE);
+  raster.line(12 + length, y - 3, 12 + length, y + 3, WHITE);
+  raster.text(16, y - 10, `${metres} M`, WHITE);
+}
+
+// ---- figures -------------------------------------------------------------------------------------
+
+interface PanelSpec {
+  title: string;
+  draw: (v: View) => Raster;
+}
+
+const MARGIN = 12;
+const TITLE_H = 26;
+
+/** Panels side by side, each titled, over a legend and a footer line. */
+function figure(heading: string, v: View, panels: readonly PanelSpec[], legend: ((raster: Raster, x: number, y: number) => void) | null, footer: string): Raster {
+  const width = MARGIN + panels.length * (v.width + MARGIN);
+  const height = TITLE_H + 16 + v.height + (legend ? 44 : 8) + 18;
+  const raster = new Raster(width, height, PANEL);
+  raster.text(MARGIN, 8, heading, WHITE, 2);
+  panels.forEach((panel, p) => {
+    const x = MARGIN + p * (v.width + MARGIN);
+    raster.text(x, TITLE_H + 4, panel.title, MUTED);
+    raster.paste(panel.draw(v), x, TITLE_H + 16);
+  });
+  const below = TITLE_H + 16 + v.height + 8;
+  if (legend) legend(raster, MARGIN, below);
+  raster.text(MARGIN, height - 14, footer, MUTED);
+  return raster;
+}
+
+function colorBar(stops: Stops, from: number, to: number, ticks: readonly number[], unit: string, label: string) {
+  return (raster: Raster, x: number, y: number) => {
+    const width = 260;
+    for (let i = 0; i < width; i++) raster.rect(x + i, y, 1, 12, ramp(stops, from + ((to - from) * i) / (width - 1)));
+    for (const tick of ticks) {
+      const tx = x + ((tick - from) / (to - from)) * (width - 1);
+      raster.line(tx, y + 12, tx, y + 16, WHITE);
+      const text = `${tick}`;
+      raster.text(tx - textWidth(text) / 2, y + 19, text, WHITE);
+    }
+    raster.text(x + width + 10, y + 2, `${unit}  ${label}`, WHITE);
+  };
+}
+
+function stateLegend(states: readonly string[], counts?: ReadonlyMap<string, number>) {
+  return (raster: Raster, x: number, y: number) => {
+    let cursor = x;
+    let row = y;
+    for (const state of states.filter((entry) => !counts || (counts.get(entry) ?? 0) > 0)) {
+      const text = counts ? `${state} ${counts.get(state)}` : state;
+      const width = 14 + textWidth(text) + 14;
+      if (cursor > x && cursor + width > raster.width - MARGIN) {
+        cursor = x;
+        row += 14;
+      }
+      raster.disc(cursor + 5, row + 6, 5, STATE_COLORS[state] ?? MUTED);
+      raster.text(cursor + 14, row + 3, text, WHITE);
+      cursor += width;
+    }
+  };
+}
+
+function mapPanel(p: Planned, field: Grid, color: (value: number) => [Rgb, number] | null, style: DeviceStyle = {}) {
+  return (v: View) => {
+    const raster = terrain(v);
+    overlay(v, raster, field, color);
+    structures(v, raster);
+    devices(v, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, ...style });
+    scaleBar(v, raster, 50);
+    return raster;
+  };
+}
+
+const spreadColor = (value: number): [Rgb, number] => [ramp(SPREAD, value), 0.6];
+const echoColor = (value: number): [Rgb, number] | null => (value < -20 ? null : [ramp(ECHO, value), (60 + (140 * (value + 20)) / 20) / 255]);
+const levelColor = (value: number): [Rgb, number] => [ramp(LEVEL, value), 0.55];
+const toneColor = (value: number): [Rgb, number] => [ramp(TONE, value), 0.6];
+const addedColor = (value: number): [Rgb, number] | null => (value < 0.5 ? null : [ramp(ADDED, value), Math.min(0.8, 0.25 + value / 12)]);
+
+/** `a − b` cell by cell. */
+function difference(a: Grid, b: Grid): Grid {
+  return { nx: a.nx, ny: a.ny, values: a.values.map((value, k) => value - b.values[k]!) };
+}
+
+const asMap = (record: Record<string, Playback>) => new Map(Object.entries(record));
+
+function share(field: Grid, test: (value: number) => boolean): number {
+  let count = 0;
+  let total = 0;
+  for (const value of field.values) {
+    if (Number.isNaN(value)) continue;
+    total++;
+    if (test(value)) count++;
+  }
+  return total ? count / total : 0;
+}
+
+const pct = (value: number) => `${Math.round(value * 100)}%`;
+
+function hillMaps(hill: Planned): MapImage[] {
+  const { scene, report } = hill;
+  const v = view(scene, 400);
+  const [nx, ny] = [100, 75];
+  const none = asMap(report.playback.none);
+  const estimated = asMap(report.playback.estimated);
+  const pa = onlyPa(scene, hill.playback);
+  const spread = { none: grid(scene, none, 'spreadMs', nx, ny), estimated: grid(scene, estimated, 'spreadMs', nx, ny), planned: grid(scene, hill.playback, 'spreadMs', nx, ny) };
+  const echo = { none: grid(scene, none, 'echoDb', nx, ny), planned: grid(scene, hill.playback, 'echoDb', nx, ny), pa: grid(scene, pa, 'echoDb', nx, ny) };
+  const level = { pa: grid(scene, pa, 'levelDb', nx, ny), estimated: grid(scene, estimated, 'levelDb', nx, ny), planned: grid(scene, hill.playback, 'levelDb', nx, ny) };
+  const added = { estimated: difference(level.estimated, level.pa), planned: difference(level.planned, level.pa) };
+  const phonesIn = (playback: ReadonlyMap<string, Playback>) => [...playback.keys()].filter((id) => id !== 'pa').join(', ');
+  const tone = { pa: grid(scene, pa, 'toneDb', nx, ny), planned: grid(scene, hill.playback, 'toneDb', nx, ny) };
+  const within2 = (field: Grid) => pct(share(field, (value) => value <= 2));
+  const echoes = (field: Grid) => pct(share(field, (value) => value >= -10));
+  const states = ['aligned', 'wavefront', 'late', 'excluded', 'unmeasured'];
+  const legendStates = stateLegend(states);
+  const images: MapImage[] = [
+    {
+      file: 'hill-spread.png', title: 'Hill: sync spread',
+      caption: `How far apart the speakers a listener hears (within 10 dB of the loudest) arrive, at 1 kHz. Without alignment every phone plays at once; §3 aligns everything for the dance floor from the calibration round; §9 plans every speaker from what the microphones measured together. Spread ≤ 2 ms over ${within2(spread.none)}, ${within2(spread.estimated)}, and ${within2(spread.planned)} of the hill. §3 is greener because fewer phones play: only those whose distance to the dance floor it measured (${phonesIn(estimated)}), where §9 plays ${phonesIn(hill.playback)}. A §9 phone is in step with the PA downstream of itself; upstream, a hundred metres off, it arrives about 200 ms after the PA and within 10 dB of it (the Bluetooth speaker of p8 south-west of the hill): the red areas, and the level optimizer's job (Planned).`,
+      bytes: encodePng(figure('HILL: SYNC SPREAD', v, [
+        { title: `NO ALIGNMENT (<=2 MS: ${within2(spread.none)})`, draw: mapPanel(hill, spread.none, spreadColor) },
+        { title: `§3 FOR THE DANCE FLOOR (${within2(spread.estimated)})`, draw: mapPanel(hill, spread.estimated, spreadColor) },
+        { title: `§9 PLANNED (${within2(spread.planned)})`, draw: mapPanel(hill, spread.planned, spreadColor) },
+      ], colorBar(SPREAD, 0, 12, [0, 2, 5, 10], 'MS', 'GREEN 0 - YELLOW 2 - RED >= 10'), 'DOTS: PLANNER STATE OF EACH PHONE. SEEDED HILL, CLOCK SYNC 0.3 X RESIDUALS.')),
+    },
+    {
+      file: 'hill-echo.png', title: 'Hill: echo risk',
+      caption: `A copy of the program more than 50 ms after the first, within 20 dB of the loudest (yellow −20 dB, red 0 dB). Strong echoes (within 10 dB) cover ${echoes(echo.pa)} of the hill with the PA alone, ${echoes(echo.none)} with every phone playing at once, and ${echoes(echo.planned)} with the §9 plans.`,
+      bytes: encodePng(figure('HILL: ECHO RISK', v, [
+        { title: `PA ALONE (STRONG: ${echoes(echo.pa)})`, draw: mapPanel(hill, echo.pa, echoColor) },
+        { title: `NO ALIGNMENT (${echoes(echo.none)})`, draw: mapPanel(hill, echo.none, echoColor) },
+        { title: `§9 PLANNED (${echoes(echo.planned)})`, draw: mapPanel(hill, echo.planned, echoColor) },
+      ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY OVER THE LOUDEST'), 'ECHO: A COPY > 50 MS LATE WITHIN 20 DB. STRONG: WITHIN 10 DB.')),
+    },
+    {
+      file: 'hill-level.png', title: 'Hill: level regulation',
+      caption: `The music level with the PA alone, and what the phones add to it (dB over the PA alone, 1 kHz). §3 attenuates every phone by its distance to the dance floor (gains ≤ 0, never below −24 dB); the §9 planner sends neutral gains today (\`gainDb\` 0; the level optimizer is Planned), so its phones play at the level their users set. The phones add 3 dB or more over ${pct(share(added.planned, (value) => value >= 3))} of the hill at neutral gains and ${pct(share(added.estimated, (value) => value >= 3))} with §3's gains: they matter only next to themselves.`,
+      bytes: encodePng(figure('HILL: LEVEL REGULATION', v, [
+        { title: 'PA ALONE (DB SPL)', draw: mapPanel(hill, level.pa, levelColor) },
+        { title: 'ADDED BY PHONES, §3 GAINS (DB)', draw: mapPanel(hill, added.estimated, addedColor) },
+        { title: 'ADDED BY PHONES, §9 NEUTRAL GAINS (DB)', draw: mapPanel(hill, added.planned, addedColor) },
+      ], (raster, x, y) => {
+        colorBar(LEVEL, 50, 115, [50, 80, 100, 115], 'DB SPL', '')(raster, x, y);
+        colorBar(ADDED, 0, 12, [0, 3, 6, 12], 'DB', 'ADDED')(raster, x + v.width + MARGIN, y);
+      }, 'LEVEL AT 1 KHZ, LISTENER 1.6 M ABOVE THE GROUND. COMPENSATION NEVER AMPLIFIES.')),
+    },
+    {
+      file: 'hill-tone.png', title: 'Hill: tone',
+      caption: 'Treble (8 kHz) minus bass (100 Hz) for a program equal in both: blue is dull (air, walls, diffraction over the hill), green faithful, yellow thin (phones play no bass). Behind the buildings only the bass comes through.',
+      bytes: encodePng(figure('HILL: TONE', v, [
+        { title: 'PA ALONE', draw: mapPanel(hill, tone.pa, toneColor) },
+        { title: '§9 PLANNED', draw: mapPanel(hill, tone.planned, toneColor) },
+      ], colorBar(TONE, -30, 12, [-30, -12, 0, 12], 'DB', 'TREBLE MINUS BASS'), 'TONE: 8 KHZ MINUS 100 HZ AT EACH LISTENER.')),
+    },
+    {
+      file: 'hill-calibration.png', title: 'Hill: calibration round',
+      caption: calibrationCaption(report),
+      bytes: encodePng(figure('HILL: CALIBRATION ROUND', view(scene, 640), [
+        { title: `CODED ANNOUNCES, ${report.slots} SLOTS, ${pct(report.detectionRate)} OF LINKS DETECTED`, draw: (w) => calibrationPanel(hill, w) },
+      ], (raster, x, y) => {
+        let cursor = x;
+        for (const [color, text] of [[GREEN, 'TWO-WAY'], [BLUE, 'ONE-WAY'], [RED, 'REJECTED BY GPS GATE'], [WHITE, 'X ESTIMATED POSITION']] as const) {
+          raster.rect(cursor, y + 5, 16, 3, color);
+          cursor += 22 + raster.text(cursor + 22, y + 2, text, WHITE) + 16;
+        }
+        legendStates(raster, x, y + 20);
+      }, 'LINE LABELS: RANGE ERROR IN CM. DOTS: PLANNER STATE.')),
+    },
+  ];
+  images.push({
+    file: 'hill-wavefront.gif', title: 'Hill: sound fronts',
+    caption: 'Every playing speaker\'s direct sound spreading over the hill (amber: the PA, cyan: phones; brightness is the level relative to the loudest arrival there, within 20 dB). Left, every phone plays at once and its sound runs ahead of the PA\'s; right, with the §9 plans each phone waits until the PA\'s front reaches it and the two fronts leave together.',
+    bytes: wavefrontGif(scene, [['NO ALIGNMENT', none], ['§9 PLANNED', hill.playback]], 360, 1.15, 0.02, 'HILL'),
+  });
+  return images;
+}
+
+function calibrationCaption(report: CalibrationReport): string {
+  const ranged = report.pairs.filter((pair) => pair.estimatedM !== null && !pair.rejected);
+  const errors = ranged.map((pair) => Math.abs(pair.errorM!)).sort((a, b) => a - b);
+  const median = errors.length ? errors[errors.length >> 1]! : 0;
+  return `The seeded hill's round: coded announces in ${report.slots} slots detect ${pct(report.detectionRate)} of emitter–receiver combinations; ${ranged.length} of ${report.pairs.length} pairs are ranged (${ranged.filter((pair) => pair.method === 'two-way').length} two-way), median error ${Math.round(median * 100)} cm, ${report.announce?.misidentified ?? 0} detections naming the wrong speaker. Crosses mark each device's estimated position (SMACOF, then Procrustes onto GPS).`;
+}
+
+function calibrationPanel(p: Planned, v: View): Raster {
+  const raster = terrain(v);
+  structures(v, raster);
+  const at = (id: string) => p.scene.devices.find((device) => device.id === id)!;
+  for (const pair of p.report.pairs) {
+    const a = at(pair.a);
+    const b = at(pair.b);
+    const ranged = pair.estimatedM !== null;
+    if (!ranged && !pair.rejected) continue;
+    const color = pair.rejected ? RED : pair.method === 'two-way' ? GREEN : BLUE;
+    raster.line(v.toX(a.x), v.toY(a.y), v.toX(b.x), v.toY(b.y), color, 0.85, 2, pair.rejected ? 5 : 0);
+    if (ranged && !pair.rejected && pair.errorM !== null) {
+      const text = `${Math.round(Math.abs(pair.errorM) * 100)}`;
+      const mx = (v.toX(a.x) + v.toX(b.x)) / 2;
+      const my = (v.toY(a.y) + v.toY(b.y)) / 2;
+      raster.rect(mx - textWidth(text) / 2 - 2, my - 5, textWidth(text) + 3, 10, INK, 0.75);
+      raster.text(mx - textWidth(text) / 2, my - 3, text, color);
+    }
+  }
+  devices(v, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, radius: 4 });
+  for (const device of p.report.devices) {
+    const { x, y } = device.position.estimated;
+    const px = v.toX(x);
+    const py = v.toY(y);
+    raster.line(px - 4, py - 4, px + 4, py + 4, WHITE, 0.9, 1);
+    raster.line(px - 4, py + 4, px + 4, py - 4, WHITE, 0.9, 1);
+  }
+  scaleBar(v, raster, 50);
+  return raster;
+}
+
+// ---- the garden ----------------------------------------------------------------------------------
+
+function gardenMaps(garden: Planned): MapImage[] {
+  const { scene } = garden;
+  const v = view(scene, 360);
+  const [nx, ny] = [90, 78];
+  const pa = onlyPa(scene, garden.playback);
+  const echo = { pa: grid(scene, pa, 'echoDb', nx, ny), planned: grid(scene, garden.playback, 'echoDb', nx, ny) };
+  const level = { pa: grid(scene, pa, 'levelDb', nx, ny), planned: grid(scene, garden.playback, 'levelDb', nx, ny) };
+  const echoes = (field: Grid) => pct(share(field, (value) => value >= -10));
+  const playing = [...garden.playback.keys()].filter((id) => id !== 'pa');
+  const images: MapImage[] = [
+    {
+      file: 'garden-echo.png', title: 'Garden: guests\' loudspeakers and echoes',
+      caption: `The garden with the PA alone and with every guest speaker the planner accepted (${playing.join(', ')}) on its plan at full level. Strong echoes cover ${echoes(echo.pa)} of the garden with the PA alone and ${echoes(echo.planned)} with the guests: a speaker on the PA's wavefront is in step only downstream of itself. The PA top, the subwoofer and the column are excluded (the planner silences the delay stack).`,
+      bytes: encodePng(figure('GARDEN: ECHO RISK', v, [
+        { title: `PA ALONE (STRONG: ${echoes(echo.pa)})`, draw: mapPanel(garden, echo.pa, echoColor) },
+        { title: `PA + PLANNED GUESTS (${echoes(echo.planned)})`, draw: mapPanel(garden, echo.planned, echoColor) },
+      ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY OVER THE LOUDEST'), 'SQUARES: GUESTS\' LOUDSPEAKERS ON THEIR PHONES. NEUTRAL GAINS.')),
+    },
+    {
+      file: 'garden-level.png', title: 'Garden: level',
+      caption: 'Music level with the PA alone and with the planned guests at full level (the planner sends neutral gains; the echo-safe level of each guest speaker is in simulator/RESULTS.md, "Speakers against the PA").',
+      bytes: encodePng(figure('GARDEN: LEVEL', v, [
+        { title: 'PA ALONE', draw: mapPanel(garden, level.pa, levelColor) },
+        { title: 'PA + PLANNED GUESTS', draw: mapPanel(garden, level.planned, levelColor) },
+      ], colorBar(LEVEL, 50, 115, [50, 80, 100, 115], 'DB SPL', 'BLUE 50 - GREEN 80 - YELLOW 100 - RED 115'), 'LEVEL AT 1 KHZ.')),
+    },
+  ];
+  // The guests join one at a time, each on its plan: the echo map after each.
+  const frames: Raster[] = [];
+  const order = ['pa', ...playing];
+  for (let n = 1; n <= order.length; n++) {
+    const subset = new Map(order.slice(0, n).map((id) => [id, garden.playback.get(id)!]));
+    const field = grid(scene, subset, 'echoDb', 60, 52);
+    const name = scene.devices.find((device) => device.id === order[n - 1])!.name.toUpperCase();
+    const title = n === 1 ? 'PA ALONE' : `+ ${order[n - 1]!.toUpperCase()} ${name}`;
+    frames.push(figure('GARDEN: GUESTS JOIN ONE BY ONE', v, [
+      { title: `${title} (STRONG ECHO: ${echoes(field)})`, draw: mapPanel({ ...garden, states: new Map([...garden.states].filter(([id]) => subset.has(id))) }, field, echoColor) },
+    ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'ECHO RISK'), 'EACH GUEST ON ITS §9 PLAN AT FULL LEVEL.'));
+  }
+  images.push({
+    file: 'garden-guests.gif', title: 'Garden: guests join one by one',
+    caption: 'The echo-risk map as each planned guest speaker joins the PA on its §9 plan at full level. The boombox turned back at the stage (g5) adds the most: its sound reaches the dance floor late.',
+    bytes: encodeGif(frames, 140, 300),
+  });
+  return images;
+}
+
+// ---- the festival --------------------------------------------------------------------------------
+
+function festivalMaps(festival: Planned): MapImage[] {
+  const { scene } = festival;
+  const v = view(scene, 480);
+  const pa = scene.devices.find((device) => device.kind === 'pa')!;
+  const phones = scene.devices.filter((device) => device.kind === 'phone');
+  const counts = new Map<string, number>();
+  for (const phone of phones) {
+    const state = festival.states.get(phone.id) ?? 'unmeasured';
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  const rings = [50, 150, 300, 500, 700, 1_030];
+  const base = (w: View) => {
+    const raster = terrain(w);
+    structures(w, raster);
+    for (const radius of rings) {
+      raster.ring(w.toX(pa.x), w.toY(pa.y), radius / w.metresPerPixel, WHITE, 0.25, 1);
+      raster.text(w.toX(pa.x) + radius / w.metresPerPixel * 0.7071 + 2, w.toY(pa.y) - radius / w.metresPerPixel * 0.7071 - 8, `${radius}`, MUTED);
+    }
+    return raster;
+  };
+  const states = ['aligned', 'wavefront', 'late', 'excluded', 'infeasible', 'unmeasured'];
+  const legend = stateLegend(states, counts);
+  const images: MapImage[] = [{
+    file: 'festival-delivery.png', title: 'Festival: who plays',
+    caption: `The 130-phone festival planned in process (oracle calibration, \`${scene.network.mode}\` delivery over \`${scene.network.transport}\`): ${counts.get('late') ?? 0} phones near the stage are late (the PA covers them), ${counts.get('wavefront') ?? 0} play on the PA's wavefront, ${counts.get('aligned') ?? 0} are aligned with measured neighbours, ${counts.get('excluded') ?? 0} are thinned (one per group of friends), and ${counts.get('infeasible') ?? 0} in the parking lot are beyond the 3 s budget. Rings every band of distance from the PA, in metres.`,
+    bytes: encodePng(figure('FESTIVAL: WHO PLAYS', v, [{
+      title: '130 PHONES BY PLANNER STATE',
+      draw: (w) => {
+        const raster = base(w);
+        devices(w, raster, { color: (id) => STATE_COLORS[festival.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 2.5 });
+        scaleBar(w, raster, 200);
+        return raster;
+      },
+    }], legend, 'OFFLOAD OVER DATAGRAMS, 3 S BUDGET.')),
+  }];
+  // The PA's first arrival on a grid, then its front and every phone starting when it passes.
+  const [nx, ny] = [160, 200];
+  const arrival = paArrivalGrid(scene, pa.id, nx, ny);
+  const step = 0.05;
+  const frames: Raster[] = [];
+  const background = base(v);
+  devices({ ...v, scene: { ...scene, devices: [pa] } }, background);
+  const start = new Map([...festival.plan.delays].map(([id, delay]) => [id, delay + (festival.playback.get(id)?.timingErrorS ?? 0)]));
+  for (let t = 0; t <= 3.0001; t += step) {
+    const raster = background.clone();
+    frontLayer(v, raster, arrival, t, 0.06, AMBER);
+    for (const phone of phones) {
+      const x = v.toX(phone.x);
+      const y = v.toY(phone.y);
+      const state = festival.states.get(phone.id) ?? 'unmeasured';
+      const begin = start.get(phone.id);
+      if (begin !== undefined && t >= begin) {
+        const radius = Math.min(30, (t - begin) * 343) / v.metresPerPixel;
+        raster.ring(x, y, radius + 2, CYAN, 0.5 * (1 - Math.min(1, (t - begin) / 0.4)), 1);
+        raster.disc(x, y, 3, CYAN);
+      } else {
+        raster.disc(x, y, 2.5, STATE_COLORS[state] ?? MUTED, state === 'late' || state === 'infeasible' || state === 'excluded' ? 1 : 0.45);
+      }
+    }
+    frames.push(figure('FESTIVAL: PLAYING ON THE PA\'S WAVEFRONT', v, [{ title: `T = ${t.toFixed(2)} S AFTER THE PA`, draw: () => raster }],
+      stateLegend(['aligned', 'wavefront', 'late', 'excluded', 'infeasible']), 'AMBER: THE PA\'S FRONT. CYAN: A PHONE STARTS AS THE FRONT PASSES.'));
+  }
+  images.push({
+    file: 'festival-wavefront.gif', title: 'Festival: playing on the wavefront',
+    caption: 'The PA\'s sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan), within the 3 s budget. Phones in the live zone stay orange (late: the PA covers them), thinned phones stay dark red, and the parking lot beyond 1 030 m is over budget (red).',
+    bytes: encodeGif(frames, 10, 250),
+  });
+  return images;
+}
+
+/** First primary arrival of one speaker at every grid cell (seconds after it plays; NaN where silent). */
+function paArrivalGrid(scene: Scene, id: string, nx: number, ny: number): Grid {
+  const playback = new Map([[id, { delayS: 0, gainDb: 0, timingErrorS: 0 }]]);
+  const { bounds } = scene.terrain;
+  const values = new Float64Array(nx * ny);
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const point = onGround(scene.terrain, bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX), bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY), LISTENER_HEIGHT_M);
+      const first = arrivalsAt(scene, playback, point, undefined, {}).filter((arrival) => isPrimary(arrival.kind as Path['kind']));
+      values[j * nx + i] = first.length ? Math.min(...first.map((arrival) => arrival.timeS)) : NaN;
+    }
+  }
+  return { nx, ny, values };
+}
+
+function frontLayer(v: View, raster: Raster, arrival: Grid, t: number, trailS: number, color: Rgb): void {
+  const { bounds } = v.scene.terrain;
+  for (let j = 0; j < v.height; j++) {
+    for (let i = 0; i < v.width; i++) {
+      const x = bounds.minX + ((i + 0.5) / v.width) * (bounds.maxX - bounds.minX);
+      const y = bounds.maxY - ((j + 0.5) / v.height) * (bounds.maxY - bounds.minY);
+      const at = sample(v.scene, arrival, x, y);
+      if (Number.isNaN(at) || t < at) continue;
+      raster.blend(i, j, color, 0.85 * Math.exp(-(t - at) / trailS));
+    }
+  }
+}
+
+// ---- sound fronts of every speaker ---------------------------------------------------------------
+
+/**
+ * Side-by-side panels of every playing speaker's direct-sound front: a speaker's first primary arrival
+ * at each cell, plus its playback delay and timing error; brightness by its level against the loudest
+ * arrival there (within 20 dB), with a short trail behind the front.
+ */
+function wavefrontGif(scene: Scene, modes: ReadonlyArray<readonly [string, ReadonlyMap<string, Playback>]>, width: number, durationS: number, stepS: number, name: string): Uint8Array {
+  const v = view(scene, width);
+  const [nx, ny] = [Math.round(width / 2), Math.round(v.height / 2)];
+  const { bounds } = scene.terrain;
+  const ids = [...new Set(modes.flatMap(([, playback]) => [...playback.keys()]))];
+  // Per speaker and cell: the path's arrival time (without delay) and level.
+  const base = new Map(ids.map((id) => [id, { time: new Float64Array(nx * ny).fill(NaN), level: new Float64Array(nx * ny).fill(-Infinity) }]));
+  const zero = new Map(ids.map((id) => [id, { delayS: 0, gainDb: 0, timingErrorS: 0 }]));
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const point = onGround(scene.terrain, bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX), bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY), LISTENER_HEIGHT_M);
+      for (const arrival of arrivalsAt(scene, zero, point, undefined, {})) {
+        if (!isPrimary(arrival.kind as Path['kind'])) continue;
+        const entry = base.get(arrival.deviceId)!;
+        const k = j * nx + i;
+        if (Number.isNaN(entry.time[k]!) || arrival.timeS < entry.time[k]!) entry.time[k] = arrival.timeS;
+        entry.level[k] = Math.max(entry.level[k]!, arrival.levelDb);
+      }
+    }
+  }
+  const backgrounds = modes.map(() => {
+    const raster = terrain(v);
+    structures(v, raster);
+    return raster;
+  });
+  const frames: Raster[] = [];
+  const kindOf = (id: string) => scene.devices.find((device) => device.id === id)!.kind;
+  for (let t = 0; t <= durationS + 1e-9; t += stepS) {
+    const panels = modes.map(([title, playback], m) => ({
+      title: `${title}  T = ${Math.round(t * 1000)} MS`,
+      draw: () => {
+        const raster = backgrounds[m]!.clone();
+        for (let j = 0; j < v.height; j++) {
+          for (let i = 0; i < v.width; i++) {
+            const ci = Math.min(nx - 1, Math.floor((i / v.width) * nx));
+            const cj = Math.min(ny - 1, Math.floor(((v.height - 1 - j) / v.height) * ny));
+            const k = cj * nx + ci;
+            let loudest = -Infinity;
+            for (const [id, play] of playback) loudest = Math.max(loudest, base.get(id)!.level[k]! + play.gainDb);
+            const glow: number[] = [0, 0, 0];
+            for (const [id, play] of playback) {
+              const entry = base.get(id)!;
+              const level = entry.level[k]! + play.gainDb;
+              if (!(level >= loudest - 20)) continue;
+              const since = t - (entry.time[k]! + play.delayS + play.timingErrorS);
+              if (!(since >= 0)) continue;
+              const weight = 10 ** ((level - loudest) / 20) * Math.exp(-since / 0.04);
+              const color = kindOf(id) === 'pa' ? AMBER : CYAN;
+              for (let c = 0; c < 3; c++) glow[c]! += color[c]! * weight;
+            }
+            const strength = Math.min(1, Math.max(glow[0]!, glow[1]!, glow[2]!) / 255);
+            if (strength > 0.02) raster.blend(i, j, glow.map((value) => Math.min(255, value / Math.max(strength, 1e-9))) as unknown as Rgb, 0.85 * strength);
+          }
+        }
+        devices(v, raster, { color: (id) => (playback.has(id) ? CYAN : MUTED), labels: false });
+        return raster;
+      },
+    }));
+    frames.push(figure(`${name}: SOUND FRONTS`, v, panels, null, 'AMBER: THE PA. CYAN: PHONES. BRIGHTNESS: LEVEL AGAINST THE LOUDEST ARRIVAL (WITHIN 20 DB).'));
+  }
+  return encodeGif(frames, Math.round(stepS * 400), 250);
+}
+
+// ---- everything ----------------------------------------------------------------------------------
+
+export function buildMaps(dsp: Dsp): MapImage[] {
+  const hill = rendered(scaleClockSync(hillScene(), DEFAULT_CLOCK_SYNC_SCALE), dsp);
+  const garden = rendered(scaleClockSync(gardenScene(), DEFAULT_CLOCK_SYNC_SCALE), dsp);
+  const festivalScaled = scaleClockSync(festivalScene(), DEFAULT_CLOCK_SYNC_SCALE);
+  const festival = planned(festivalScaled, oracleCalibration(festivalScaled), festivalScaled.network.mode, festivalScaled.network.transport);
+  return [...hillMaps(hill), ...gardenMaps(garden), ...festivalMaps(festival)];
+}
+
+/** docs/graph/README.md: every image with its caption. */
+export function mapsIndex(images: readonly MapImage[]): string {
+  return [
+    '# Reference maps',
+    '',
+    `Generated by \`${MAPS_COMMAND}\` from the simulator's seeded scenes (hill, garden, festival), calibrated and planned in process exactly as [\`simulator/RESULTS.md\`](../../simulator/RESULTS.md), with clock sync at ${DEFAULT_CLOCK_SYNC_SCALE} × each scene's residuals. Do not edit by hand. The acoustic model is first order (see [\`simulator/AGENTS.md\`](../../simulator/AGENTS.md)); the maps guide design, they do not certify a venue. Colours follow the simulator dashboard. North is up.`,
+    '',
+    ...images.flatMap((image) => [`## ${image.title}`, '', `![${image.title}](${image.file})`, '', image.caption, '']),
+    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), and every 50 ms shown for 100 ms (festival).',
+    '',
+  ].join('\n');
+}
+

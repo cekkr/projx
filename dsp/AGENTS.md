@@ -180,7 +180,7 @@ Run from the repository root (npm workspaces).
 
 ```sh
 npm run build -w appx-dsp   # assembly → build/appx-dsp.wasm (+ .wat)
-npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-26)
+npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-27)
 ```
 
 Inspect the generated code in `build/appx-dsp.wat` when optimizing.

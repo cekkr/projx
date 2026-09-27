@@ -22,6 +22,7 @@ The **simulator** is a development tool, never shipped. It stands in for the par
 - **A festival at scale (`--scene festival`):** one stage PA and 130 phones in groups of friends, from the dance floor to a parking lot 1 080 m away (beyond the 3 s budget), with two crowded cell masts. Calibration there is the **oracle** (true first arrivals with the measured errors), so 130 devices plan in milliseconds.
 - **Program delivery ([`PROTOCOL.md` §10](../docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented), Planned in product):** Opus frames to every phone over a crowded cell (queueing, loss, TCP retransmission and head-of-line blocking, or datagrams; handovers) and over a Bluetooth mesh (the DJ laptop's seed, repair, offload to elected feeders). Each phone's delivery bound becomes its §9 window minimum; the planned delays are then played through a crowd rush, and freezes counted. Every mode and transport is compared in process.
 - **Listening:** the dashboard plays a track as a listener at any point hears it: every playing speaker's paths there (direct, diffracted, through and around structures, the ground bounce, echoes) with its planned delay, its level in each §9 band, and where it comes from, rendered as stereo impulse responses ([`auralize.ts`](src/world/auralize.ts)), with each phone muted while its §10 delivery run is frozen. Tracks stream from a local file the simulator was started with (`--music <file>`, any length: an album of an hour and a half plays and seeks), random Apple Music previews (30 s, fetched only on request), or a file picked in the browser. Switch between the plans, the PA alone, and no alignment, and mute any speaker, to hear what AppX adds and where it echoes.
+- **Reference maps:** `npm run maps -w appx-simulator` draws the seeded scenes, calibrated and planned as in [`RESULTS.md`](RESULTS.md), into [`docs/graph`](../docs/graph/README.md): sync spread, echo risk, level regulation, tone and the calibration round on the hill; echoes and level in the garden; who plays at the festival (PNG); and the sound fronts with and without §9, the festival's wavefront, and the garden's guests joining one by one (GIF).
 - **A dashboard:** a map with terrain contours, structures, and every loudspeaker's axis (a ring for one facing up, dashed for down) and Bluetooth speaker; sync-spread, echo-risk, level, tone, and sound-direction overlays; party reach circles; draggable devices; the selected phone's screen; calibration, weighting, output-check, Doppler, air, and clock-sync settings; the calibration report with each device's plan and weight; the output check per device; and the alignment at every measuring microphone.
 
 **Status:** implemented and tested (`npm run check -w appx-simulator`), and verified in a browser preview. The acoustic model is a first-order engineering model, not a room-acoustics solver. Its results guide design decisions; they do not certify an installation.
@@ -86,6 +87,12 @@ Guests' loudspeakers (the garden and the sweep; figures in [`RESULTS.md`](RESULT
 - **The planner silences the delay stack.** The PA top and the subwoofer beside it are two phones 6 m apart, each nearer its own loudspeaker: like two friends' phones, no delays are coherent at both microphones, so both are excluded (with the terrace column), and the back lawn gets nothing.
 - **A component the PA's announce never reached is planned at 0 ms.** Planned without the subwoofer, the PA top and the lone phone form a component with no PA observation (19 kHz does not carry 130 m; the PA's music, about 75 dB there, does): the top is `aligned` at 0.0 ms and the phone at 168 ms, although the PA's sound reaches them at 390–395 ms. They would play 0.39 s ahead of the PA. The planner's "latest speaker at 0" anchor is only right where the PA cannot be heard at all; a PA observation from the program (the continuous refinement of §7) or a rule to wait for one is needed.
 - **"In sync" says nothing about a speaker's aim.** The boombox turned back at the stage is planned and its phone reads "In sync", though the sweep shows it is the worst-placed speaker there.
+- **A guest's speaker can make §9 worse than no alignment for its neighbours.** At the table mini (`g2`) the PA, `g2` and the stage-facing boombox (`g5`) are audible together; with `g5` on its plan they arrive 281 ms apart, against 135 ms unaligned, because `g5` is in step only downstream of itself. Driven live from the iOS app (2026-09-27): `g5` leaving took `g2` to 0 ms, and rejoining brought 281 ms back. The planner accepts `g5` (its own microphone is aligned); only a level plan or excluding it helps. The garden's echo map ([`docs/graph`](../docs/graph/README.md#garden-guests-loudspeakers-and-echoes)) shows the same over the whole lawn.
+
+Reference maps (the hill; figures in [`docs/graph/README.md`](../docs/graph/README.md), generated):
+
+- **Six planned phones at full level echo upstream.** §9 halves the strong echoes of every phone playing at once, yet leaves about twice the PA alone's: a planned phone about a hundred metres upstream of itself arrives about 200 ms after the PA within 10 dB (the meadow's Bluetooth speaker south-west of the hill). §3 for the dance floor looks better only because it plays three speakers (the others are unmeasured there).
+- **Level regulation is local.** Phones add 3 dB or more only near themselves, even at neutral gains, and with §3's attenuation almost nowhere; at neutral gains the meadow's Bluetooth speaker adds 6–12 dB over a wide area, which is where the echoes are.
 
 ## Local Rules
 
@@ -102,7 +109,7 @@ Guests' loudspeakers (the garden and the sweep; figures in [`RESULTS.md`](RESULT
   - `src/world` and `src/calibration` are pure.
   - `src/party/simulation.ts` owns state and helper connections (Node's built-in `WebSocket`).
   - `src/server/app.ts` owns HTTP and has no process-level side effects.
-  - [`src/main.ts`](src/main.ts), [`src/results/main.ts`](src/results/main.ts), and the local experiment entry points [`src/experiments/main.ts`](src/experiments/main.ts) / [`decode-macos.swift`](src/experiments/decode-macos.swift) own process/file I/O. The Swift utility only decodes a bounded excerpt through the system codec; resampling and filtering remain in Wasm. [`src/server/music.ts`](src/server/music.ts) is the only one that reaches the internet; `main.ts` creates it and passes it to `startSimulator`.
+  - [`src/main.ts`](src/main.ts), [`src/results/main.ts`](src/results/main.ts), [`src/results/maps-main.ts`](src/results/maps-main.ts), and the local experiment entry points [`src/experiments/main.ts`](src/experiments/main.ts) / [`decode-macos.swift`](src/experiments/decode-macos.swift) own process/file I/O. The Swift utility only decodes a bounded excerpt through the system codec; resampling and filtering remain in Wasm. [`src/server/music.ts`](src/server/music.ts) is the only one that reaches the internet; `main.ts` creates it and passes it to `startSimulator`.
 - **Loopback only.** The simulator and its helper bind `127.0.0.1`. The API validates every body (64 KiB limit, ranges in `updateSettings`), and static routes cannot leave `web/` or `mobile-ui/www`.
 - **One outbound request, on demand.** Only `POST /api/music/random` reaches the internet: Apple's public iTunes Search API and the preview it names, both on `https://*.apple.com`, without redirects, 10 s timeouts and an 8 MB cap. Nothing about the user is sent (a random genre word). Previews stay in memory (the last four) and are never written to disk; the dashboard credits Apple Music and links to the track. Tests use a fake source and never reach the network.
 - **The dashboard is display only.** [`web/dashboard.js`](web/dashboard.js) draws API values and computes no acoustics; [`web/listen.js`](web/listen.js) plays a track through the impulse responses the API renders (convolution, delays, mutes) and computes no acoustics either. It builds DOM with `h()` (text nodes), and its CSP allows only `'self'`.
@@ -114,7 +121,7 @@ Guests' loudspeakers (the garden and the sweep; figures in [`RESULTS.md`](RESULT
 
 Workspace `appx-simulator`: private, `"type": "module"`, Node ≥ 24.
 
-- **Scripts:** `start` (builds `appx-dsp`, then `node src/main.ts`), `test` (builds `appx-dsp`, then `node --test`), `typecheck`, `check`.
+- **Scripts:** `start` (builds `appx-dsp`, then `node src/main.ts`), `start:festival`, `start:garden`, `results` (RESULTS.md), `maps` (docs/graph), `experiment:pcm` ([`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md)), `test` (builds `appx-dsp`, then `node --test`), `typecheck`, `check`.
 - **Dependencies:** `appx-dsp`, `appx-mobile-ui`, `appx-node-helper` (workspaces). **Dev dependencies:** `typescript`, `@types/node`.
 
 ### [`tsconfig.json`](tsconfig.json)
@@ -134,6 +141,9 @@ Generated by `npm run results -w appx-simulator`; never edit it by hand. The hil
 - [`report.ts`](src/results/report.ts): `buildResults(dsp)` builds RESULTS.md. Pure and deterministic: the seeded scenes at `DEFAULT_CLOCK_SYNC_SCALE`, the hill rendered (`runCalibration` with output checks), the festival by the oracle, both planned in process (`planInProcess`, `compareDelivery`).
 - [`speakers.ts`](src/results/speakers.ts): `speakerSections(dsp, table)`: the garden rendered and planned in process (again without the subwoofer, `g7`), and the sweep through `coverageAgainstPa` and `echoSafeGain` (one speaker `SWEEP_DISTANCE_M` 80 m out; the echo-safe gain at 40, 80, and 160 m).
 - [`main.ts`](src/results/main.ts): writes the file, or with `--check` exits 1 when it is stale.
+- [`image.ts`](src/results/image.ts): `Raster` (RGBA, blending, rectangles, lines, discs, rings, `paste`, and `text` in a built-in 5 × 7 font), `encodePng` (truecolour through `node:zlib`'s deflate, `crc32`), and `encodeGif` (looping, a median-cut palette of 255 colours, `lzw`, unchanged pixels transparent after the first frame). Pure; no dependency.
+- [`maps.ts`](src/results/maps.ts): `buildMaps(dsp)` returns every reference map (`MapImage`: file, title, caption with its figures, bytes) from the seeded scenes, calibrated and planned as `buildResults` does (`plannedPlayback` from `report.ts`): the dashboard's overlays and colours on a hillshade, structures, devices coloured by planner state, a scale bar, and a colour bar. Grids are sampled with `arrivalsAt`/`metricsFor`/`toneAt` (100 × 75 on the hill) and interpolated. `mapsIndex(images)` writes `docs/graph/README.md`. Pure and deterministic.
+- [`maps-main.ts`](src/results/maps-main.ts): `npm run maps` writes the images and the index to [`docs/graph`](../docs/graph) (about 30 s).
 
 ### [`src/server/app.ts`](src/server/app.ts)
 
@@ -321,6 +331,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - `peer-map.test.ts`: nearby boundary, farther identity/geometry removal, movement privacy, missing coordinates and location denial.
 - `delivery.test.ts`: the festival's size and extent, ideal and deterministic runs, TCP ordering against datagram loss, concealment, freeze intervals matching the counted freezes, offload taking phones off the cells and the laptop's seed, and the comparison at the drop (datagrams over offload freeze under a fifth of TCP to every phone; a live zone and the 3 s budget in every mode).
 - `results.test.ts`: RESULTS.md matches `buildResults`.
+- `image.test.ts`: `crc32`'s check value; a PNG's rows and chunk checksums; LZW round trips (through a dictionary reset); an animated GIF's loop, delays and transparent unchanged pixels, decoded frame by frame; the font.
 - `festival.test.ts`: end to end through the helper with 130 phones: all join, every one is planned and acknowledged; late near the PA, `wavefront` phones within 5 ms of the true arrival, delays within windows and 3 s, far phones over 1.4 s, few freezes, fewer phones on the cells; phone screens in sync or calibrating; switching to TCP and the comparison route.
 - `speakers.test.ts`: coverage orders, a horn's two apertures in any direction (tilted up included), a 360° speaker, placements (aim vectors, volume never above full, no codec on a cable); against the PA, a speaker turned back echoes more and reinforces less than one aimed with the flow, a phone barely matters, an omni speaker ignores its aim; the echo-safe margin constant with distance and a PA top 160 m out below −24 dB; and the garden round: every route's latency within its route bias, and the subwoofer's bass found without the announce band.
 - `auralize.test.ts`: the band filters add up to one impulse; a speaker's arrival offset, level, side (left or right), and band balance (a phone's missing bass) in its impulse response; nobody playing renders nothing.
@@ -331,7 +342,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
 Run from the repository root.
 
 ```sh
-npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-26)
+npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-27: 92 tests)
 npm start -w appx-simulator       # dashboard on http://127.0.0.1:8790, helper on ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator   # the 130-phone festival (or SIM_SCENE=festival)
 npm run start:garden -w appx-simulator     # guests' loudspeakers (or SIM_SCENE=garden)
@@ -339,6 +350,7 @@ npm run start:garden -w appx-simulator -- --music ~/Music/set.mp3   # with a loc
 # Then open the dashboard and press Play in the Listen panel (or pick "Random Apple Music track" or a file);
 # "Random point" jumps within a long track; click empty ground to move the listener.
 npm run results -w appx-simulator          # regenerate RESULTS.md (about 16 s); add -- --check to only compare
+npm run maps -w appx-simulator             # regenerate the reference maps in docs/graph (about 30 s)
 ```
 
 Testing the DJ app against the simulator:
@@ -349,7 +361,7 @@ Testing the DJ app against the simulator:
 
 The DJ app's party takes the booth PA, and simulated phones join it and appear in its speaker list. The Claude Code preview entries `simulator` and `simulator-festival` in [`.claude/launch.json`](../.claude/launch.json) run `npm`, so `npm` must be on the launcher's PATH.
 
-Testing the phone apps against the simulator (debug builds; [`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only); verified 2026-09-26 on both platforms with the festival): start the simulator, then launch the app so it drives one scene phone (it takes over that phone from the auto player; its screen appears after the first 2 s poll):
+Testing the phone apps against the simulator (debug builds; [`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only); verified 2026-09-26 on both platforms with the festival, and 2026-09-27 with the garden: iOS on `g5`, Android on `g6`, leave and rejoin re-planned): start the simulator, then launch the app so it drives one scene phone (it takes over that phone from the auto player; its screen appears after the first 2 s poll):
 
 ```sh
 adb shell am start -n com.appx.app/.MainActivity --es appx.simulator.url http://10.0.2.2:8790 --es appx.simulator.device f40
@@ -378,6 +390,7 @@ xcrun simctl launch booted com.appx.app -AppXSimulatorURL http://127.0.0.1:8790 
 - **Weights:** roles are recomputed each round without hysteresis. Followers' playback is computed from the true flow plus noise, not from a simulated correlation of the program. Groups are planned like leaders; the group decision (P2P model §51.5) is open.
 - **Guests' loudspeakers:** the sweep is one speaker at a time, direct sound only, at one frequency; several speakers' echoes add up, and reflections and the ground change the picture. The garden's stack is two phones on two cables (one amplifier on one phone would be one route). The dashboard's labels overlap for devices a few metres apart (the stack).
 - **Listening:** first-order paths at six band levels, not a room simulation: no reverberation tail, no Doppler, no loudspeaker distortion, and a crude stereo image (no head-related filtering, front and back told apart only by level). Followers play from their computed playback, not from a simulated lock to the flow. Apple Music gives 30 s previews only (a long local track is better for testing); the DJ app's captured audio is not a source yet (transmission is not implemented).
+- **Maps:** `docs/graph` is regenerated by hand (`npm run maps`) in the change that moves the model; unlike `RESULTS.md`, no test compares the images, since deflate output may differ between Node releases. Grids are 2.5–5 m, so small features (a phone's own few metres) are interpolated; the GIFs show direct sound only (no echoes) and slow time down.
 - **Tests:** no browser tests of the dashboard (the listening panel was checked by hand and with an offline render in a browser preview).
 
 ## Next steps

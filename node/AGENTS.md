@@ -191,7 +191,7 @@ Run from the repository root. Requires Node ≥ 24.
 
 ```sh
 npm ci                                            # all workspaces, from the root lockfile
-npm run check -w appx-node-helper                 # typecheck + all tests (verified 2026-09-25)
+npm run check -w appx-node-helper                 # typecheck + all tests (verified 2026-09-27)
 npm start -w appx-node-helper                     # 127.0.0.1:8787
 APPX_HOST=0.0.0.0 npm start -w appx-node-helper   # serve the LAN
 curl http://127.0.0.1:8787/health

@@ -1,6 +1,6 @@
 // `npm run results -w appx-simulator`: regenerates RESULTS.md from the seeded scenes. With `--check` it
-// only reports whether the file is current (exit code 1 when it is not). Besides src/main.ts, the only
-// simulator file that prints, touches the file system, or exits.
+// only reports whether the file is current (exit code 1 when it is not). Like src/main.ts, maps-main.ts and
+// the experiment entry points, it owns process and file I/O; report.ts is pure.
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
