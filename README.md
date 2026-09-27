@@ -1,6 +1,8 @@
 # appx
 Distributed Destroying of Sound
 
+![](https://github.com/cekkr/appx/blob/main/docs/graph/hill-wavefront.gif?raw=true)
+
 AppX turns a DJ's computer and the guests' phones into one distributed sound system: the DJ app creates the party and transmits the music, and every phone joins as a speaker, with synchronized timing, automatic acoustic calibration, and level alignment.
 
 - [`dj-app/`](dj-app) — DJ desktop app (Electron): party control, multi-input capture, analysis
