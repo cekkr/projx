@@ -216,7 +216,8 @@ export class Simulation {
   #field = new Map<PlaybackMode, FieldMap>();
   #listen: { key: string; view: ListenView } | null = null;
   #delivery: DeliveryRun | null = null;
-  #deliveryView: { version: number; view: DeliveryView } | null = null;
+  /** Also keyed on the planner's status: a round where every phone is `late` sends no plan, so no ack bumps the version. */
+  #deliveryView: { version: number; status: AcousticStatus | null; view: DeliveryView } | null = null;
   #comparison: { version: number; outcomes: DeliveryOutcome[] } | null = null;
   #wavefront = new Map<string, number>();
   #terrainGrid: { nx: number; ny: number; heights: number[] } | null = null;
@@ -653,7 +654,7 @@ export class Simulation {
   delivery(): DeliveryView | null {
     const run = this.#delivery;
     if (!run) return null;
-    if (this.#deliveryView?.version === this.#version) return this.#deliveryView.view;
+    if (this.#deliveryView?.version === this.#version && this.#deliveryView.status === this.#plannerStatus) return this.#deliveryView.view;
     const clients = new Map(this.#alignmentClients());
     const pa = this.#pa;
     const delays = new Map<string, number>();
@@ -688,7 +689,7 @@ export class Simulation {
       summary: summarizeDelivery(this.scene, run, delays, states),
       cells: run.cells, links: run.links, devices,
     };
-    this.#deliveryView = { version: this.#version, view };
+    this.#deliveryView = { version: this.#version, status: this.#plannerStatus, view };
     return view;
   }
 

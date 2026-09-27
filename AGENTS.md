@@ -223,7 +223,7 @@ Simulator (development tool):
 - **DJ app:** in **Remote helper** mode it connects to the embedded helper. Its session takes the booth PA, and simulated phones auto-join it through the §8 reach rule.
 - **Phone UI:** `/phone/?device=<id>` serves `mobile-ui/www` with `phone-bridge.js`, which defines `AppXNative`. The planned `party.*` bridge calls go to `POST /api/bridge`, which `Simulation.bridge` answers.
 - **Calibration:** `runSoundings` (the per-band output check) and then `runCalibration` render each microphone recording, detect the signals with the `appx-dsp` `xcorr` kernel (after resampling, for moving devices), estimate, and score against the ground truth. The dashboard draws the report and the field maps.
-- **Scenes:** the hill (default), the festival (`--scene festival`: 130 phones, oracle calibration), and the garden (`--scene garden`: guests' loudspeakers of every kind, rendered calibration).
+- **Scenes:** the hill (default), the festival (`--scene festival`: 130 phones, oracle calibration), the garden (`--scene garden`: guests' loudspeakers of every kind, rendered calibration), and the booth (`--scene booth`: four phones next to the DJ on a Bluetooth chain, for driving several phone apps at once).
 - **Delivery (§10):** `simulateDelivery` measures each booth phone's delivery bound (cells, TCP or datagrams, Bluetooth mesh), which becomes its window minimum; `compareDelivery` plans every mode in process.
 - **Alignment:** every booth device reports to the helper's planner. With `weighting: 'follow'`, `classifySpeakers` and `followFlow` ([`weights.ts`](simulator/src/party/weights.ts)) keep followers out of the reports and play them in step with the leaders' flow.
 
@@ -310,7 +310,7 @@ Android shell and `:core` handbook. Scope: [`android/`](android).
 Claude Code preview-pane servers:
 
 - `mobile-ui` serves `mobile-ui/www` on `127.0.0.1:8080`, where the page runs in browser-preview mode without a bridge.
-- `simulator` runs `npm start -w appx-simulator` (dashboard on `127.0.0.1:8790`), `simulator-festival` the 130-phone festival, and `simulator-garden` the guests' loudspeakers. `npm` must be on the launcher's PATH (it is not on this machine; start the simulator from a shell and open the URL).
+- `simulator` runs `npm start -w appx-simulator` (dashboard on `127.0.0.1:8790`), `simulator-festival` the 130-phone festival, `simulator-garden` the guests' loudspeakers, and `simulator-booth` the booth. `npm` must be on the launcher's PATH (it is not on this machine; start the simulator from a shell and open the URL).
 
 ### [`README.md`](README.md)
 
@@ -553,6 +553,7 @@ npm start -w appx-node-helper       # standalone helper on 127.0.0.1:8787
 npm start -w appx-simulator         # venue simulator: dashboard 127.0.0.1:8790, helper ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator  # the 130-phone festival
 npm run start:garden -w appx-simulator    # guests' loudspeakers of every kind
+npm run start:booth -w appx-simulator     # four phones next to the DJ on a Bluetooth chain
 npm run start:garden -w appx-simulator -- --music ~/Music/set.mp3   # and a local track for the Listen panel
 npm run results -w appx-simulator   # regenerate simulator/RESULTS.md (checked by the simulator's tests)
 npm run maps -w appx-simulator      # regenerate the reference maps in docs/graph (PNG and GIF)
@@ -567,6 +568,8 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ```
 
 Verification record:
+
+- **Four phone apps on the booth's Bluetooth mesh (2026-09-27):** `npm run check -w appx-simulator` passes (94 tests, with `booth.test.ts`). The booth scene ran with two iOS apps (iPhone 17 on `b1`, iPhone Air on `b3`; Debug, iOS 27 Simulator) and two Android apps (two read-only Pixel 10 Pro emulators on `b2` and `b4`, Android 17), every one joined and reading "covered". The mesh formed the laptop → `b1`/`b2` → `b3` → `b4` chain; `b3` leaving from its screen cut `b4` off Bluetooth (bound 154 → 237 ms), and reconnecting restored it. The exchange is the simulator's delivery model: neither app has a Bluetooth stack, and the iOS Simulator has no Bluetooth. Fixed from the run: the simulator's delivery view stayed `waiting` when every phone was `late` (no plan, so no version bump).
 
 - **The appointment field and equalization (2026-09-27):** the helper planner follows P2P §56 (energy weights, echo guards, per-band equalization of intruders, silent speakers, waiting far groups, direction-aware wavefronts); 65 helper tests, 19 DJ app tests, 92 simulator tests, the Swift (42) and Kotlin cores unchanged and passing. `RESULTS.md` and the reference maps regenerated (new: the appointment field of the hill and the garden). Whole-field comparison against the first slice: the garden's strong echoes 69 % → 12 % (five guests playing, three with band cuts; PA alone 8 %), the festival's 11 % → 10 % (63 of 130 phones playing, 65 before), the hill unchanged (41 %: its echoes fall where no microphone listens).
 
@@ -604,7 +607,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Phone bridge client, player discovery logic, graph model, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
 | FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
-| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, guests' loudspeakers (apertures, placements, the sweep against the PA, the garden's routes), the generated [`RESULTS.md`](simulator/RESULTS.md) being current, the reference maps' PNG and GIF encoders | [`simulator/test/`](simulator/test) |
+| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, guests' loudspeakers (apertures, placements, the sweep against the PA, the garden's routes), the booth's Bluetooth chain, the generated [`RESULTS.md`](simulator/RESULTS.md) being current, the reference maps' PNG and GIF encoders | [`simulator/test/`](simulator/test) |
 | Debug simulator link validation | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt` |
 | DJ party service (both planner modes), app:// protocol and security headers, speaker-state overview | [`dj-app/test/`](dj-app/test), including [`speaker-overview.test.ts`](dj-app/test/speaker-overview.test.ts) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
