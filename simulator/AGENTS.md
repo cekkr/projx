@@ -14,6 +14,7 @@ The **simulator** is a development tool, never shipped. It stands in for the par
   - Every recording is rendered with noise, and signals are detected with the `appx-dsp` cross-correlation kernels (its reference bank for announces). A microphone that moves, or hears a moving device, reads its recording at candidate rates with the `dsp` resampler first (P2P model §53). The estimators recover distances, output latencies, source levels, positions and directions, the §3 alignment, and the §9 observations. Everything is scored against the ground truth, including which speaker each detection was attributed to.
 - **Output check (P2P model §52):** each device sounds one soft chirp per §9 band through the route it plays through. Its own microphone and its neighbours measure the route's latency, the bands it plays, per-band levels (per-band relevance for §9), audible-band timing for routes the announces cannot use, and the loudspeaker's axis.
 - **PCM experiment:** [`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md) documents a local track rendered into every simulated microphone, with 20.1–22.5 kHz pairing signals, audible output checks disabled, false-positive controls, the real helper planner, accepted-speaker program playback, and audible-band leakage measurements. This optional experiment does not change the default calibration or the dashboard's listening model.
+- **Codec experiment:** [`CODEC_EXPERIMENTS.md`](CODEC_EXPERIMENTS.md) measures SinWhisky (the `dsp` kernel) as the upsampler of a decimated stream, as a predictor, and as a timing refiner for a program correlated at a low rate. It also measures the experimental SWC codec against Opus (WebCodecs in the DJ app's Electron, optional). The subjects are a synthetic dance loop and an optional local excerpt, with WAV files to listen to. Tool only; no contract changes.
 - **Spatial alignment end to end ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)):** after each round every booth device reports to the party's planner (the embedded helper by default), verifies and acknowledges its plan, and ramps to the accepted delay and plays its band gains (the appointment field of P2P §56: intruders are equalized per band). The `planned` playback (maps, listening) and the "Where §9 aligned" table show the result against the truth, judging which speakers are audible together under those gains.
 - **Speaker weights (P2P model §51):** with `weighting: 'follow'` only leaders are planned. Followers play in step with the leaders' flow at their own microphones, in time and in level, with no plan and no clock sync. Islands (too far from any flow) and groups (crowds) are planned.
 - **Phones running the real mobile UI:** `mobile-ui/www` is served unchanged, with a simulated native bridge that answers the planned `party.*` methods ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)) for a chosen scene phone.
@@ -314,6 +315,18 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - [`test/program.test.ts`](test/program.test.ts): FIR reconstruction, custom-band fractional arrival/code identity, linear cancellation and nonlinear residual, transient music rejection, oversampled ultrasonic harmonic anti-aliasing and WAV/sample validation.
 - `CalibrationOptions.render`, `announceBand`, `minimumCoherence`, and `onDetection` are optional experiment hooks. `SimulationOptions.calibrationOptions(scene, dsp)` creates a fresh renderer each round; `outputCheck: false` disables audible soundings. Defaults preserve the original simulator and `RESULTS.md`.
 
+### Codec experiment files
+
+- [`src/experiments/codec-bench.ts`](src/experiments/codec-bench.ts): pure apart from timings. It contains:
+  - `danceLoop(seconds, seed)` (a deterministic 124 BPM loop at −3 dBFS);
+  - reference interpolators (`linearRead`, `cubicRead`, `sincRead`), and `lowpass`, `convolve`, `bandLimited`, `decimate`;
+  - metrics: `snrDb`, and `logSpectralDistance` (third octaves 100 Hz–20 kHz, a 60 dB floor per frame; judges envelopes, not perception);
+  - the four comparisons: `compareUpsamplers`, `comparePredictors`, `compareTiming` (a known program in noise, correlated at 48/rate kHz, the peak refined four ways), and `runCodec` (SWC frame by frame through the Wasm codec, aligned by its delay);
+  - `align` for a reference codec's priming delay.
+- [`src/experiments/codec.ts`](src/experiments/codec.ts): the entry point (`npm run experiment:codec`). Arguments: `--out`, an optional `--pcm`/`--sample-rate`/`--title` excerpt, `--seconds` (4–60), and `--opus`. It writes `report.md`, `results.json`, and WAV files, and owns file and process I/O.
+- [`src/experiments/opus/`](src/experiments/opus): `main.cjs` and `page.html` round-trip PCM through WebCodecs' Opus in a hidden Electron window, the DJ app's own Electron found through `require('electron')`. Local files only; used only with `--opus`.
+- [`test/codec.test.ts`](test/codec.test.ts): the loop is deterministic; SWC at a 16 kHz core runs at 30–70 kbit/s with 11.1 ms of delay; choosing per block never predicts worse; a program correlated at 8 kHz is timed within 100 µs (sinc under 10 µs RMS).
+
 ### [`web/`](web)
 
 - [`index.html`](web/index.html) and [`dashboard.css`](web/dashboard.css): the dashboard page (dark, CSP `'self'`).
@@ -342,6 +355,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - `delivery.test.ts`: the festival's size and extent, ideal and deterministic runs, TCP ordering against datagram loss, concealment, freeze intervals matching the counted freezes, offload taking phones off the cells and the laptop's seed, and the comparison at the drop (datagrams over offload freeze under a fifth of TCP to every phone; a live zone and the 3 s budget in every mode).
 - `results.test.ts`: RESULTS.md matches `buildResults`.
 - `image.test.ts`: `crc32`'s check value; a PNG's rows and chunk checksums; LZW round trips (through a dictionary reset); an animated GIF's loop, delays and transparent unchanged pixels, decoded frame by frame; the font.
+- `codec.test.ts`: the codec experiment's bench (see [Codec experiment files](#codec-experiment-files)).
 - `booth.test.ts`: the booth's mesh is the laptop-to-`b4` chain, each phone at its hop with most frames first over Bluetooth and a bound under three quarters of the cell's, `b4` a relay under offload; end to end, all four join, are `late`, and the delivery view shows it.
 - `festival.test.ts`: end to end through the helper with 130 phones: all join, every one is planned and acknowledged; late near the PA, `wavefront` phones never later than the true arrival and at most the 20 ms cap ahead of it, delays within windows and 3 s, far phones over 1.4 s, few freezes, fewer phones on the cells; phone screens in sync or calibrating; switching to TCP and the comparison route.
 - `speakers.test.ts`: coverage orders, a horn's two apertures in any direction (tilted up included), a 360° speaker, placements (aim vectors, volume never above full, no codec on a cable); against the PA, a speaker turned back echoes more and reinforces less than one aimed with the flow, a phone barely matters, an omni speaker ignores its aim; the echo-safe margin constant with distance and a PA top 160 m out below −24 dB; and the garden round: every route's latency within its route bias, and the subwoofer's bass found without the announce band.
@@ -353,7 +367,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
 Run from the repository root.
 
 ```sh
-npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-27: 94 tests)
+npm run check -w appx-simulator   # typecheck + tests (verified 2026-09-27: 98 tests)
 npm start -w appx-simulator       # dashboard on http://127.0.0.1:8790, helper on ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator   # the 130-phone festival (or SIM_SCENE=festival)
 npm run start:garden -w appx-simulator     # guests' loudspeakers (or SIM_SCENE=garden)
@@ -363,6 +377,7 @@ npm run start:garden -w appx-simulator -- --music ~/Music/set.mp3   # with a loc
 # "Random point" jumps within a long track; click empty ground to move the listener.
 npm run results -w appx-simulator          # regenerate RESULTS.md (about 16 s); add -- --check to only compare
 npm run maps -w appx-simulator             # regenerate the reference maps in docs/graph (about 30 s)
+npm run experiment:codec -w appx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate 44100] [--opus]   # CODEC_EXPERIMENTS.md
 ```
 
 Testing the DJ app against the simulator:

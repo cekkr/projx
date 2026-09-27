@@ -2,7 +2,7 @@
 
 Scope: everything under `dsp/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 9 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
+`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 32 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
 
 The same module runs in:
 
@@ -20,7 +20,9 @@ This is the project's "write generic code, compile it for speed" layer.
   - The block level meter.
   - Band-limited cross-correlation for calibration probes (`xcorr*`: GCC-PHAT or matched filter, analytic envelope, first-peak search), with a bank of references for coded announces (`xcorrBank*`).
   - Band-limited fractional resampling (`resample*`): reading a block at `start + n·step`, for Doppler- and drift-matched detection (P2P model §53.3) and, later, the §9.6 playback resampler.
-- The cross-correlation and resampling kernels' first user is the simulator; no product code calls them yet.
+  - SinWhisky (`sw*`, **experimental**): R. Cecchini's 2014 circle interpolation, faithful to the recovered original, at any rate, and its circle continued one step as a predictor.
+  - SWC (`swc*`, **experimental**): a low-latency program codec built on SinWhisky. [`simulator/CODEC_EXPERIMENTS.md`](../simulator/CODEC_EXPERIMENTS.md) measures it against Opus: Opus needs fewer bits, and SWC is faster with 1 ms-class delay.
+- The cross-correlation, resampling, SinWhisky, and SWC kernels' first user is the simulator; no product code calls them yet.
 - **Planned** (see [Planned kernels](#planned-kernels)): the transport codec, dynamics processing, and ML.
 
 ## Compute tiering (project rule)
@@ -70,7 +72,7 @@ Editor typing for AssemblyScript sources (extends `assemblyscript/std/assembly.j
 
 ### [`assembly/index.ts`](assembly/index.ts)
 
-The export surface: `linearToDb`, the `fft*` functions, the `meter*` functions, the `resample*` functions, and the `xcorr*` functions.
+The export surface: `linearToDb`, the `fft*` functions, the `meter*` functions, the `resample*` functions, the `sw*` (SinWhisky) and `swc*` (SWC codec) functions, and the `xcorr*` functions.
 
 ### [`assembly/fft.ts`](assembly/fft.ts)
 
@@ -137,6 +139,71 @@ Band-limited fractional resampling: output[n] = the input read at position `star
 - **Key symbols:** `resampleRun(length, count, start, step)` (returns `false` for sizes beyond the buffers or `step` outside [0.5, 1.05]: reading faster aliases content near Nyquist into the band), `resampleInputPtr`, `resampleOutputPtr`, `resampleMaxInput`, `resampleMaxOutput`, `resampleHalfTaps` (32). The table is built on first use.
 - **Tests:** [`test/resample.test.ts`](test/resample.test.ts): exact copies at whole positions, fractional reads of 1–21 kHz sines within −60 dB, a chirp compressed by a 1.5 m/s approach restored across chunk edges, zeros outside the input, and argument validation.
 
+### [`assembly/sinwhisky.ts`](assembly/sinwhisky.ts)
+
+SinWhisky: through every three consecutive samples passes one circle. Values between samples are read along the arcs of the two circles over the interval, blended by a sine window.
+
+- **Fidelity:** follows the recovered 2014 C (`simpleWhisky`, in the `sinwhisky.py` repository's `original/`), not the later generated variant:
+  - x is scaled by the triplet's range (the "aperture", unbounded);
+  - arcs are read at equal angles, `y = oY + r·sin θ`;
+  - the window is the original finite one, `sin(π(s·q + 1)/(2q + 2))` at local position s ∈ [0, 2] with q outputs per interval.
+  - It reproduces the white paper's page-8 example to 4·10⁻⁶ (the paper printed single precision).
+- **Repairs of the recovered source:** a straight or flat triplet reads its line (the original dropped the line's intercept), two samples read linearly, and one sample is itself.
+- **Any rate:** reading at `start + m·step` with q = 1/step generalizes the original's integer zoom (step 1/(zoom + 1) is exactly it). So the same arcs serve any rate change.
+- **Static memory:** `input` (8192 f32), `output` (16384 f32), and two cached triplets: about 96 KB.
+- **Key symbols:**
+  - `swRead(length, count, start, step, q)`, `swInputPtr`, `swOutputPtr`, `swMaxInput`, and `swMaxOutput`.
+  - `swCircleNext(y0, y1, y2)`: the circle continued by one more equal angle, from a dot and a cross product (no trigonometry, bit-exact on IEEE 754).
+  - Shared with SWC: `swFit`, `swEvaluate`, `swWeight`, `swFitInterval` (reuses the previous interval's second circle), and `swInterval`.
+- **Tests:** [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts):
+  - the paper's example, and the original's equal-angle arc for `[0, 1, 0]`;
+  - the repairs (lines, flat input, two samples, one);
+  - parity with an independent double-precision reference at four rates, and whole samples kept exactly;
+  - chunked reads equal to one read;
+  - `swCircleNext` against the trigonometric continuation;
+  - argument validation.
+- **What it is and is not good for** ([`CODEC_EXPERIMENTS.md`](../simulator/CODEC_EXPERIMENTS.md)):
+  - As an upsampler it lands between linear and cubic interpolation, about 70 dB short of a windowed sinc on band-limited signals, so do not use it where precision matters (the resampler is for that).
+  - Its circle is the best fixed predictor on smooth music.
+
+### [`assembly/swc.ts`](assembly/swc.ts)
+
+SWC, an **experimental** low-latency program codec: mono at 48 kHz, frames of 1–20 ms, each decodable on its own.
+
+- **Encoder:**
+  1. Low-passes (Kaiser sinc, 16·D taps a side) and keeps one sample in D: a 48, 24, 16, or 12 kHz core.
+  2. Chooses the frame's predictor with the least open-loop residual: the previous sample, order-2 or order-3 polynomials, or SinWhisky's circle (`swCircleNext`).
+  3. Quantizes in a closed loop with one step per frame (in quarter-octave steps). Warm-up samples use lower orders, so no frame depends on another.
+  4. Optional noise feedback (encoder only, no bits) shapes the noise like the frame's order-10 LPC envelope weighted by γ. The step then follows the LPC residual.
+  5. Floors the noise target 40 dB under the full-band input (and at −100 dBFS), so a nearly empty core costs little.
+  6. Codes residuals with Rice codes: the first sample alone, then two halves. `ZERO_PARTITION` (parameter 31) marks a partition of zeros.
+  7. For D > 1, sends the high band (0.45 of the core's rate to 20 kHz, D log-spaced bands, two biquad high-passes and one low-pass each) as an energy envelope: two values per frame in 1.5 dB steps, the first absolute and the second a delta.
+- **Decoder:**
+  - Rebuilds the core, reads it at 48 kHz with SinWhisky (two core samples of look-ahead), and adds each band's xorshift noise through the same filters at the envelope's level, ramped.
+  - Clamps its output to full scale.
+  - `swcConceal` fades a lost frame's core to silence and the high band out.
+  - A packet that does not parse (wrong rate, truncated, garbage) is concealed. Every read is bounds-checked, and escapes cap Rice quotients.
+- **Delay:** the frame plus 16·D + 2·D samples (`swcDelay`): 10.0–11.5 ms with 10 ms frames.
+- **Packet:** 2 bits D − 1, 2 bits predictor, 6 bits step exponent, 3 × 5 bits Rice parameters, the residuals, then the envelope (7 bits per band, then Rice deltas). Not a contract: nothing outside `dsp` and the experiment reads it.
+- **Static memory:** about 82 KB (encoder history, core, LPC, and packet buffers; decoder packet, core, and output), separate for the encoder and the decoder, so one instance can do both.
+- **Key symbols:**
+  - Encoder: `swcEncoderInit(d, frame, snrDb, gamma)`, `swcEncoderInputPtr`, `swcEncode()` (bytes into `swcPacketPtr`, or −1), and `swcLastPredictor`.
+  - Decoder: `swcDecoderInit(d, frame)`, `swcDecoderPacketPtr`, `swcDecode(length)` (into `swcDecoderOutputPtr`; −1 conceals), and `swcConceal`.
+  - Also `swcDelay(d)`, `swcMaxFrame`, and `swcMaxPacket`.
+- **Tests:** [`test/swc.test.ts`](test/swc.test.ts):
+  - every rate round-trips with the requested noise;
+  - at 48 kHz every sample is within half a step (the encoder and decoder stay in lockstep);
+  - shaping keeps a quiet band quiet (ten times less noise there);
+  - smooth material chooses the circle;
+  - frames decode on their own, and a loss fades without disturbing the next frame;
+  - the high band returns within 3 dB;
+  - garbage, truncated, and wrong-rate packets never trap and never exceed full scale;
+  - options are validated.
+- **Common mistakes:**
+  - Adding state that one frame's decoding needs from another: it breaks loss recovery.
+  - Making the decoder's arithmetic differ from the encoder's in the prediction loop. It must stay trigonometry-free (hence `swCircleNext`), with the same ±8 clamp on both sides.
+  - Judging the decimated modes by waveform SNR: their high band is rebuilt noise by design. Use the log-spectral distance and listen.
+
 ### [`assembly/meter.ts`](assembly/meter.ts)
 
 Stateless block analysis. `meterAnalyze(frames)` over `block` (up to 4096 frames) stores the peak (`meterPeak`) and sum of squares (`meterSumSquares`). Callers accumulate per channel, so a single instance serves any channel count.
@@ -163,12 +230,21 @@ Wrapper class `Dsp`.
   - `computeXcorr(phat)`, `xcorrMax`, `xcorrMean`, `xcorrFirstPeak` (`CorrelationPeak | null`), and `minXcorrSize`/`maxXcorrSize`.
   - `setXcorrBand`, `addXcorrBankReference` (`{ slot, energy }`), `xcorrBankCount`, `xcorrBankLimits`, `transformXcorrBlock`, and `computeXcorrBank(slot, phat)`; each throws `RangeError` on invalid use.
   - `resampler` (the fixed `{ input, output, halfTaps }` views), `resample(length, count, start, step)` (no allocation; returns the output view; `RangeError` on invalid use), and `warp(signal, step, start?, count?)`, which resamples a whole signal chunk by chunk and allocates its result (not for the audio thread).
+  - SinWhisky:
+    - `sinWhisky` (the fixed `{ input, output }` views) and `swRead(length, count, start, step, q = 1/step)` (no allocation).
+    - `sinWhiskyRead(signal, step, start?, count?, q?)`: whole signals, chunked with two samples of overlap so the result equals one read. It allocates.
+    - `circleNext(y0, y1, y2)`.
+  - SWC:
+    - `configureSwcEncoder({ rate, frame, snrDb, shaping })` returns the input view, and `encodeSwc()` returns a packet view valid until the next call (copy it). `swcLastPredictor` (an index into `SWC_PREDICTORS`).
+    - `configureSwcDecoder(rate, frame)` returns the output view, and `decodeSwc(packet | null)` returns `{ output, ok }` (null conceals).
+    - `swcDelay(rate)`.
+    - None of these allocates, except the configure calls' subarray views.
   - `DspExports` types the raw module.
 - **Common mistakes:** Holding a `spectrum` view across a later `configureFft` with a different size. The view's length is then wrong.
 
-### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts)
+### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts), [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts), [`test/swc.test.ts`](test/swc.test.ts)
 
-`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, cross-correlation, and resampling.
+`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, and SWC.
 
 ### [`tsconfig.json`](tsconfig.json)
 
@@ -180,7 +256,7 @@ Run from the repository root (npm workspaces).
 
 ```sh
 npm run build -w appx-dsp   # assembly → build/appx-dsp.wasm (+ .wat)
-npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-27)
+npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-27: 36 tests)
 ```
 
 Inspect the generated code in `build/appx-dsp.wat` when optimizing.
@@ -192,5 +268,6 @@ Each item below needs a reference implementation and parity tests when added.
 - **Real-input FFT** for `xcorr`: it transforms real signals with a complex FFT today. Add it only if profiling shows a need.
 - **Probe signal generation:** exponential sine sweep or MLS, deterministic across platforms.
 - **Dynamics:** a limiter/compressor for the DJ master bus. This is audio dynamics, not data compression.
-- **Transport codec:** use platform Opus (tier 4) rather than a hand-written kernel.
+- **Transport codec:** use platform Opus (tier 4), at 48–64 kbit/s with 10 ms frames ([`CODEC_EXPERIMENTS.md`](../simulator/CODEC_EXPERIMENTS.md)). SWC (above) is an experimental, dependency-free alternative with 1 ms-class delay and less compute, but it needs about 1.3 times Opus's bits on dance music and several times more on orchestral music. Adopting it would take a contract in `docs/`, native ports of its bit-exact prediction loop (or the Wasm runtime on phones), and listening tests.
+- **Program timing at a low rate:** correlate the known program with the microphone at 4–8 kHz and refine the peak by sinc interpolation (µs precision at a fraction of the work; `CODEC_EXPERIMENTS.md` §3), for §7's continuous refinement.
 - **ML features:** onset/beat detection and loudness (EBU R128) as kernels. Model inference goes through an ML runtime (tier 4); which model and for what purpose is still to be decided.

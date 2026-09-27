@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Opus reference</title>
+<script>
+// Runs in the experiment's hidden Electron window only (Node integration, local files, no network).
+const { readFileSync, writeFileSync } = require('node:fs');
+async function run(job) {
+  const pcm = new Float32Array(readFileSync(job.input).buffer.slice(0));
+  const frame = Math.round(48000 * job.frameMs / 1000);
+  const chunks = [];
+  let bytes = 0;
+  const encoder = new AudioEncoder({
+    output: (chunk) => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); bytes += data.length; chunks.push({ data, timestamp: chunk.timestamp, type: chunk.type }); },
+    error: (error) => { throw error; },
+  });
+  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: job.kbps * 1000, opus: { frameDuration: job.frameMs * 1000, complexity: 10 } });
+  const started = performance.now();
+  for (let i = 0; i + frame <= pcm.length; i += frame) {
+    encoder.encode(new AudioData({ format: 'f32', sampleRate: 48000, numberOfFrames: frame, numberOfChannels: 1, timestamp: i * 1e6 / 48000, data: pcm.subarray(i, i + frame) }));
+  }
+  await encoder.flush();
+  const encoded = performance.now();
+  const out = new Float32Array(pcm.length + 48000);
+  let position = 0;
+  const decoder = new AudioDecoder({
+    output: (audio) => { const samples = new Float32Array(audio.numberOfFrames); audio.copyTo(samples, { planeIndex: 0, format: 'f32-planar' }); out.set(samples.subarray(0, Math.max(0, Math.min(samples.length, out.length - position))), position); position += samples.length; audio.close(); },
+    error: (error) => { throw error; },
+  });
+  decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+  for (const chunk of chunks) decoder.decode(new EncodedAudioChunk({ type: chunk.type, timestamp: chunk.timestamp, data: chunk.data }));
+  await decoder.flush();
+  const decoded = performance.now();
+  writeFileSync(job.output, Buffer.from(out.buffer, 0, Math.min(position, out.length) * 4));
+  return { kbps: job.kbps, frameMs: job.frameMs, actualKbps: bytes * 8 / (pcm.length / 48000) / 1000, encodeNs: (encoded - started) * 1e6 / pcm.length, decodeNs: (decoded - encoded) * 1e6 / pcm.length };
+}
+</script>

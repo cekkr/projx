@@ -22,6 +22,22 @@ export {
   resampleOutputPtr,
   resampleRun,
 } from './resample';
+export { swCircleNext, swInputPtr, swMaxInput, swMaxOutput, swOutputPtr, swRead } from './sinwhisky';
+export {
+  swcConceal,
+  swcDecode,
+  swcDecoderInit,
+  swcDecoderOutputPtr,
+  swcDecoderPacketPtr,
+  swcDelay,
+  swcEncode,
+  swcEncoderInit,
+  swcEncoderInputPtr,
+  swcLastPredictor,
+  swcMaxFrame,
+  swcMaxPacket,
+  swcPacketPtr,
+} from './swc';
 export {
   xcorrBankAdd,
   xcorrBankCompute,

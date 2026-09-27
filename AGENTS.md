@@ -42,6 +42,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - The simulator's festival: 130 phones through the real helper, with a prototype of hybrid internet + Bluetooth delivery.
   - The simulator's guests' loudspeakers: a catalogue of kinds (mini, 360°, boombox, PA top, column, subwoofer) by power, aperture, and aim, a garden party with one of each, and a sweep of one speaker at a time against the PA.
   - Reference maps generated from the simulator's seeded scenes into [`docs/graph`](docs/graph/README.md) (PNG and GIF).
+  - **Experimental:** SinWhisky (circle interpolation, faithful to the recovered 2014 original) and SWC, a low-latency program codec built on it, as `dsp` kernels, measured against Opus in the simulator's [codec experiment](simulator/CODEC_EXPERIMENTS.md). Opus stays the planned codec.
   - A debug-only link that lets the real iOS and Android apps drive a simulated phone ([`BRIDGE.md` §5](docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)).
 - **Not implemented:** audio transmission (and so the Bluetooth mesh and the datagram transport of §10), phone playback, clock sync over the network, automatic calibration in the apps (only the simulator's prototype), phones sending alignment reports, and ML.
 - Nothing has been released.
@@ -344,15 +345,20 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Tests:** the smoke test (a tone through the real worklet and WebAssembly).
 - **Gaps:** Per-device channel count may be capped by Chromium. Loopback capture of DJ software is not wired.
 
-### DSP kernels — Implemented (FFT, meter, probe cross-correlation, resampling)
+### DSP kernels — Implemented (FFT, meter, probe cross-correlation, resampling); SinWhisky and SWC experimental
 
 - **Owners:** [`dsp/assembly/`](dsp/assembly), [`dsp/src/index.ts`](dsp/src/index.ts).
 - **Behavior:**
   - The `xcorr` kernel correlates a recording with the calibration probe in a band: GCC-PHAT or matched filter, analytic envelope, noise floor, and first-arrival peak with sub-sample refinement. Its reference bank correlates one transformed block with up to 16 coded announces.
   - The `resample` kernel reads a block at fractional positions `start + n·step` (64-tap windowed sinc), so a recording can be read at the rate that undoes a moving device's Doppler before correlation.
   - The simulator uses both; no product code does yet.
-- **Tests:** [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts), [`dsp/test/xcorr.test.ts`](dsp/test/xcorr.test.ts), [`dsp/test/resample.test.ts`](dsp/test/resample.test.ts).
-- **Gaps:** real-input FFT, dynamics, and SIMD.
+  - **Experimental:**
+    - The `sw*` kernel reads a signal along SinWhisky's circles at any rate (faithful to the recovered 2014 C, with its defects repaired).
+    - `swCircleNext` continues a circle one step without trigonometry.
+    - The `swc*` kernel is SWC, a codec with a decimated core (48/24/16/12 kHz), a predictor chosen per frame among polynomials and the circle, encoder-only noise shaping, Rice codes, a noise-rebuilt high band, and 10 ms frames that decode on their own.
+    - [`CODEC_EXPERIMENTS.md`](simulator/CODEC_EXPERIMENTS.md) measures both. Opus needs fewer bits (SWC needs about 1.3 times its bits on dance music, more on orchestral). SWC encodes and decodes faster than Opus through WebCodecs (up to several times at 48 kHz) and has 1 ms-class delay. SinWhisky interpolates between linear and cubic, and its circle is the best fixed predictor on smooth music.
+- **Tests:** [`dsp/test/dsp.test.ts`](dsp/test/dsp.test.ts), [`dsp/test/xcorr.test.ts`](dsp/test/xcorr.test.ts), [`dsp/test/resample.test.ts`](dsp/test/resample.test.ts), [`dsp/test/sinwhisky.test.ts`](dsp/test/sinwhisky.test.ts), [`dsp/test/swc.test.ts`](dsp/test/swc.test.ts).
+- **Gaps:** real-input FFT, dynamics, and SIMD. SWC has not been listened to on phones, and its high band is noise only.
 
 ### Venue simulator — Implemented (development tool)
 
@@ -496,6 +502,13 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Rule:** when the output check and the announce disagree on a route's latency by more than 20 ms, the output check wins (it timed the route in bands it plays).
 - **Status:** fixed in the simulator's prototype; carry it into the §7 port.
 
+### Pitfall: SinWhisky where precision matters
+
+- **Symptom:** timing or resampling errors of several µs or tens of dB, although the circles look smooth.
+- **Cause:** a circle through three samples is not the band-limited signal. As an upsampler SinWhisky lands between linear and cubic interpolation, about 70 dB under a windowed sinc. As a peak refiner it is biased (3–4 times the parabola's error).
+- **Rule:** use the `resample` kernel (windowed sinc) for precision reading, and sinc or parabolic refinement for timing. Use SinWhisky where its error hides under a codec's noise, and its circle as a predictor ([`CODEC_EXPERIMENTS.md`](simulator/CODEC_EXPERIMENTS.md)).
+- **Status:** measured; regression risk.
+
 ### Pitfall: TCP for the program
 
 - **Symptom:** speakers freeze for seconds when a cell gets busy, although most frames arrive.
@@ -558,6 +571,7 @@ npm run start:garden -w appx-simulator -- --music ~/Music/set.mp3   # and a loca
 npm run results -w appx-simulator   # regenerate simulator/RESULTS.md (checked by the simulator's tests)
 npm run maps -w appx-simulator      # regenerate the reference maps in docs/graph (PNG and GIF)
 npm run experiment:pcm -w appx-simulator -- --scene garden --pcm <mono f32> --sample-rate 44100 --out <dir>   # simulator/PCM_EXPERIMENTS.md
+npm run experiment:codec -w appx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate 44100] [--opus]       # simulator/CODEC_EXPERIMENTS.md
 
 # iOS
 swift test --package-path ios/Packages/AppXCore
@@ -568,6 +582,12 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ```
 
 Verification record:
+
+- **SinWhisky and the SWC codec (2026-09-27):**
+  - `npm run check` passes for `dsp` (36 tests, 15 new: SinWhisky 7, SWC 8) and the simulator (98, with `codec.test.ts`). The DJ app smoke test passes with the larger module (about 32 KB, about 180 KB more static memory per instance).
+  - The codec experiment ran on the dance loop and a Beethoven excerpt with Opus through WebCodecs. Its tables are in [`simulator/CODEC_EXPERIMENTS.md`](simulator/CODEC_EXPERIMENTS.md).
+  - The SinWhisky kernel reproduces the white paper's page-8 example to 4·10⁻⁶.
+  - The phone apps were not run; nothing they use changed.
 
 - **Four phone apps on the booth's Bluetooth mesh (2026-09-27):** `npm run check -w appx-simulator` passes (94 tests, with `booth.test.ts`). The booth scene ran with two iOS apps (iPhone 17 on `b1`, iPhone Air on `b3`; Debug, iOS 27 Simulator) and two Android apps (two read-only Pixel 10 Pro emulators on `b2` and `b4`, Android 17), every one joined and reading "covered". The mesh formed the laptop → `b1`/`b2` → `b3` → `b4` chain; `b3` leaving from its screen cut `b4` off Bluetooth (bound 154 → 237 ms), and reconnecting restored it. The exchange is the simulator's delivery model: neither app has a Bluetooth stack, and the iOS Simulator has no Bluetooth. Fixed from the run: the simulator's delivery view stayed `waiting` when every phone was `late` (no plan, so no version bump).
 
@@ -606,8 +626,8 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Spatial alignment in TypeScript (§9 vectors, solver, planner, messages) | [`node/test/spatial.test.ts`](node/test/spatial.test.ts), with the same vectors as the Swift and Kotlin suites |
 | Phone bridge client, player discovery logic, graph model, formatting | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
-| FFT calibration and parity, meter, probe cross-correlation, resampling | [`dsp/test/`](dsp/test) |
-| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, guests' loudspeakers (apertures, placements, the sweep against the PA, the garden's routes), the booth's Bluetooth chain, the generated [`RESULTS.md`](simulator/RESULTS.md) being current, the reference maps' PNG and GIF encoders | [`simulator/test/`](simulator/test) |
+| FFT calibration and parity, meter, probe cross-correlation, resampling, SinWhisky (the paper's example, reference parity), the SWC codec (lockstep, frame independence, loss, untrusted packets) | [`dsp/test/`](dsp/test) |
+| Simulator physics (terrain, structures, ground, devices, directivity), estimators, announces and Doppler detection, the output check, calibration accuracy, speaker weights, the §9 loop end to end, reach rule, server and bridge, §10 delivery and the 130-phone festival, guests' loudspeakers (apertures, placements, the sweep against the PA, the garden's routes), the booth's Bluetooth chain, the codec experiment's bench, the generated [`RESULTS.md`](simulator/RESULTS.md) being current, the reference maps' PNG and GIF encoders | [`simulator/test/`](simulator/test) |
 | Debug simulator link validation | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt` |
 | DJ party service (both planner modes), app:// protocol and security headers, speaker-state overview | [`dj-app/test/`](dj-app/test), including [`speaker-overview.test.ts`](dj-app/test/speaker-overview.test.ts) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w appx-dj-app` |
@@ -670,7 +690,10 @@ Known test gaps:
   1. Clock authority in helper sessions. The helper clock was proposed; in LAN mode it is the DJ app's own process.
   2. How to test reach without sharing precise coordinates: coarse cells, BLE or acoustic proximity, or a combination ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)).
   3. Which ML model(s), and for what purpose.
-  4. "Audio compression": the transport codec (Opus) vs. dynamics processing. Both are planned; confirm priorities.
+  4. "Audio compression": the transport codec (Opus) vs. dynamics processing. Both are planned; confirm priorities. Measured for the codec ([`CODEC_EXPERIMENTS.md`](simulator/CODEC_EXPERIMENTS.md)):
+     - Opus at 48–64 kbit/s with 10 ms frames beats the experimental SWC on bits.
+     - SWC wins on compute and delay.
+     - §10's delivery model still assumes 128 kbit/s and a 26.5 ms encoder; whether to plan at the lower rate is open.
   5. Reach versus probe range: the 100 m reach exceeds the ~50 m range of near-ultrasonic phone probes, measured in the simulator ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)).
   6. Alignment beyond one listening point: the simulator shows echoes across most of the hill when every speaker is aligned for the dance floor.
   7. Dense crowds of phones (P2P §51.5): planning them finds them incoherent, and following smears a few milliseconds for a few dB; a group decision (common offset, level trim, or thinning) is still to be chosen. The planner thins today (one speaker per group of friends).
@@ -688,7 +711,7 @@ Known test gaps:
 
 Each part's own next steps, ordered by the simulator's results, are in [`mobile-ui/AGENTS.md`](mobile-ui/AGENTS.md#next-steps), [`ios/AGENTS.md`](ios/AGENTS.md#next-steps), [`android/AGENTS.md`](android/AGENTS.md#next-steps), and [`dj-app/AGENTS.md`](dj-app/AGENTS.md#next-steps).
 
-1. Transmission: DJ app Opus encoding (WebCodecs) with reference-clock timestamps → helper fan-out → native decode and scheduled playback on phones.
+1. Transmission: DJ app Opus encoding (WebCodecs) with reference-clock timestamps → helper fan-out → native decode and scheduled playback on phones. The codec experiment points to 48–64 kbit/s with 10 ms frames, which fits a Bluetooth mesh's relays better than 128 kbit/s; SWC is the dependency-free fallback to evaluate on phones.
 2. Clock authority decision and implementation, including a TypeScript clock-sync implementation for the DJ app with shared vectors.
 3. Automatic calibration:
    - Port the simulator's prototype into product code, using the `dsp` `xcorr` kernel (done): two-way ranging between phones, one-way from the PA, a location gate, and program cancellation.

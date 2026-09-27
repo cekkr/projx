@@ -26,6 +26,25 @@ export interface DspExports {
   resampleMaxOutput(): number;
   resampleOutputPtr(): number;
   resampleRun(length: number, count: number, start: number, step: number): number;
+  swCircleNext(y0: number, y1: number, y2: number): number;
+  swInputPtr(): number;
+  swMaxInput(): number;
+  swMaxOutput(): number;
+  swOutputPtr(): number;
+  swRead(length: number, count: number, start: number, step: number, q: number): number;
+  swcConceal(): void;
+  swcDecode(length: number): number;
+  swcDecoderInit(rate: number, frame: number): number;
+  swcDecoderOutputPtr(): number;
+  swcDecoderPacketPtr(): number;
+  swcDelay(rate: number): number;
+  swcEncode(): number;
+  swcEncoderInit(rate: number, frame: number, snrDb: number, shaping: number): number;
+  swcEncoderInputPtr(): number;
+  swcLastPredictor(): number;
+  swcMaxFrame(): number;
+  swcMaxPacket(): number;
+  swcPacketPtr(): number;
   xcorrBankAdd(length: number): number;
   xcorrBankCompute(slot: number, phat: number): number;
   xcorrBankCoherence(slot: number, gain: number): number;
@@ -56,6 +75,21 @@ export interface CorrelationPeak {
   value: number;
 }
 
+/** SWC encoder settings (see dsp/AGENTS.md). */
+export interface SwcEncoderOptions {
+  /** Core rate factor: 1, 2, 3, or 4 (a 48, 24, 16, or 12 kHz core). */
+  rate: number;
+  /** Samples per frame at 48 kHz: a multiple of `rate`, 48–960 (1–20 ms). */
+  frame: number;
+  /** Quantization noise under the signal (or under its LPC envelope when shaping), dB, 0–60. */
+  snrDb: number;
+  /** Noise-shaping weight γ, 0 (white) to 0.98. */
+  shaping: number;
+}
+
+/** The predictors SWC chooses from, by the index `swcLastPredictor` reports. */
+export const SWC_PREDICTORS = ['previous', 'order2', 'order3', 'circle'] as const;
+
 export interface BlockLevel {
   /** Largest absolute sample (linear, 1.0 = full scale). */
   peak: number;
@@ -76,6 +110,14 @@ export class Dsp {
   readonly #meterBlock: Float32Array;
   readonly #resampleInput: Float32Array;
   readonly #resampleOutput: Float32Array;
+  readonly #swInput: Float32Array;
+  readonly #swOutput: Float32Array;
+  readonly #swcInput: Float32Array;
+  readonly #swcPacket: Uint8Array;
+  readonly #swcDecoderPacket: Uint8Array;
+  readonly #swcOutput: Float32Array;
+  #swcEncoderFrame = 0;
+  #swcDecoderFrame = 0;
   #fftSpectrum: Float32Array | undefined;
 
   private constructor(instance: WebAssembly.Instance) {
@@ -89,6 +131,13 @@ export class Dsp {
     const buffer = this.#exports.memory.buffer;
     this.#resampleInput = new Float32Array(buffer, this.#exports.resampleInputPtr(), this.#exports.resampleMaxInput());
     this.#resampleOutput = new Float32Array(buffer, this.#exports.resampleOutputPtr(), this.#exports.resampleMaxOutput());
+    this.#swInput = new Float32Array(buffer, this.#exports.swInputPtr(), this.#exports.swMaxInput());
+    this.#swOutput = new Float32Array(buffer, this.#exports.swOutputPtr(), this.#exports.swMaxOutput());
+    const frame = this.#exports.swcMaxFrame(), bytes = this.#exports.swcMaxPacket();
+    this.#swcInput = new Float32Array(buffer, this.#exports.swcEncoderInputPtr(), frame);
+    this.#swcPacket = new Uint8Array(buffer, this.#exports.swcPacketPtr(), bytes);
+    this.#swcDecoderPacket = new Uint8Array(buffer, this.#exports.swcDecoderPacketPtr(), bytes);
+    this.#swcOutput = new Float32Array(buffer, this.#exports.swcDecoderOutputPtr(), frame);
   }
 
   /** Compiles and instantiates from bytes, or instantiates an already compiled module. */
@@ -338,6 +387,98 @@ export class Dsp {
       result.set(this.resample(to - from, frames, first - from, step).subarray(0, frames), n0);
     }
     return result;
+  }
+
+  /** SinWhisky's fixed `input` and `output` views (see swRead). */
+  get sinWhisky(): { input: Float32Array; output: Float32Array } {
+    return { input: this.#swInput, output: this.#swOutput };
+  }
+
+  /**
+   * Reads SinWhisky input[0..length) at positions start + m·step into output[0..count) and returns the
+   * output view, blending with the window of q outputs per interval (1/step by default; step 1/(zoom + 1)
+   * is the original's zoom). Does not allocate. Throws RangeError for sizes beyond the views, a
+   * non-positive step or q, or a non-finite start.
+   */
+  swRead(length: number, count: number, start: number, step: number, q = 1 / step): Float32Array {
+    if (!this.#exports.swRead(length, count, start, step, q)) throw new RangeError('invalid SinWhisky length, count, start, step or q');
+    return this.#swOutput;
+  }
+
+  /**
+   * Reads a whole signal with SinWhisky at start + m·step for m < count (by default every position inside
+   * it), chunk by chunk with two samples of overlap, so the result equals one read of the whole signal.
+   * Allocates the result: not for the audio thread.
+   */
+  sinWhiskyRead(signal: Float32Array, step: number, start = 0, count = Math.max(0, Math.floor((signal.length - 1 - start) / step) + 1), q = 1 / step): Float32Array {
+    const result = new Float32Array(count);
+    const input = this.#swInput;
+    const chunk = Math.min(this.#exports.swMaxOutput(), Math.floor((input.length - 8) / Math.max(step, 1e-9)));
+    for (let m0 = 0; m0 < count; m0 += chunk) {
+      const frames = Math.min(chunk, count - m0);
+      const first = start + m0 * step;
+      const from = Math.max(0, Math.floor(first) - 1);
+      const to = Math.min(signal.length, Math.floor(first + (frames - 1) * step) + 3);
+      input.set(signal.subarray(from, to));
+      result.set(this.swRead(to - from, frames, first - from, step, q).subarray(0, frames), m0);
+    }
+    return result;
+  }
+
+  /** SinWhisky's circle through y0, y1, y2 (unit spacing, range aperture) continued one more equal angle. */
+  circleNext(y0: number, y1: number, y2: number): number {
+    return this.#exports.swCircleNext(y0, y1, y2);
+  }
+
+  /** Configures the SWC encoder and returns its input view (one frame of 48 kHz samples to fill). */
+  configureSwcEncoder(options: SwcEncoderOptions): Float32Array {
+    const { rate, frame, snrDb, shaping } = options;
+    if (!this.#exports.swcEncoderInit(rate, frame, snrDb, shaping)) throw new RangeError('invalid SWC encoder options');
+    this.#swcEncoderFrame = frame;
+    return this.#swcInput.subarray(0, frame);
+  }
+
+  /**
+   * Encodes the frame in the encoder's input view and returns the packet, a view into WebAssembly memory
+   * valid until the next encodeSwc: copy it before keeping it. Does not allocate.
+   */
+  encodeSwc(): Uint8Array {
+    const length = this.#exports.swcEncode();
+    if (length < 0) throw new RangeError('SWC encoder not configured');
+    return this.#swcPacket.subarray(0, length);
+  }
+
+  /** The predictor the last encoded frame chose (an index of SWC_PREDICTORS). */
+  get swcLastPredictor(): number {
+    return this.#exports.swcLastPredictor();
+  }
+
+  /** Configures the SWC decoder (the encoder's rate and frame) and returns its output view. */
+  configureSwcDecoder(rate: number, frame: number): Float32Array {
+    if (!this.#exports.swcDecoderInit(rate, frame)) throw new RangeError('invalid SWC decoder options');
+    this.#swcDecoderFrame = frame;
+    return this.#swcOutput.subarray(0, frame);
+  }
+
+  /**
+   * Decodes one packet (null for a lost one, which is concealed) into the decoder's output view and
+   * returns it; `ok` is false when the packet was lost or did not parse (the frame is then concealed).
+   * Does not allocate.
+   */
+  decodeSwc(packet: Uint8Array | null): { output: Float32Array; ok: boolean } {
+    if (this.#swcDecoderFrame === 0) throw new RangeError('SWC decoder not configured');
+    const output = this.#swcOutput.subarray(0, this.#swcDecoderFrame);
+    if (packet === null || packet.length === 0 || packet.length > this.#swcDecoderPacket.length) {
+      this.#exports.swcConceal();
+      return { output, ok: false };
+    }
+    this.#swcDecoderPacket.set(packet);
+    return { output, ok: this.#exports.swcDecode(packet.length) > 0 };
+  }
+
+  /** SWC's delay beyond the frame (filter plus SinWhisky look-ahead), samples at 48 kHz. */
+  swcDelay(rate: number): number {
+    return this.#exports.swcDelay(rate);
   }
 
   /** Linear amplitude to dBFS with the kernel's −120 dB floor. */
