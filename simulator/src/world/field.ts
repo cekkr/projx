@@ -3,6 +3,7 @@
 // an echo, the overall level, where the loudest sound comes from, and how the tone is distorted
 // (treble against bass, after loudspeakers, air, ground, walls and diffraction have filtered it).
 
+import { bandIndex } from 'appx-node-helper/spatial';
 import { isPrimary, propagate, sourceOf, speakerResponseDb } from './propagation.ts';
 import type { Path } from './propagation.ts';
 import { LISTENER_HEIGHT_M, sumDb, type Scene } from './scene.ts';
@@ -14,6 +15,19 @@ export interface Playback {
   gainDb: number;
   /** Extra lateness in practice (clock-sync residual plus output-latency error), seconds. */
   timingErrorS: number;
+  /**
+   * Its plan's band gains (docs/PROTOCOL.md §9.2), per §9 band: dB ≤ 0, or null for a muted band. Absent
+   * means neutral. Frequencies outside the bands take no band gain.
+   */
+  bandGainsDb?: ReadonlyArray<number | null>;
+}
+
+/** A playback's gain at a frequency: its overall gain plus its band's; null when that band is muted. */
+export function playbackGainDb(play: Playback, frequencyHz: number): number | null {
+  const band = bandIndex(frequencyHz);
+  if (band === undefined || !play.bandGainsDb) return play.gainDb;
+  const bandGain = play.bandGainsDb[band];
+  return bandGain === null ? null : play.gainDb + (bandGain ?? 0);
 }
 
 export interface Arrival {
@@ -62,6 +76,8 @@ export function arrivalsAt(
     const play = playback.get(device.id);
     if (!play) continue;
     if (range !== undefined && device.kind === 'phone' && Math.hypot(device.x - point.x, device.y - point.y) > range) continue;
+    const gain = playbackGainDb(play, frequencyHz);
+    if (gain === null) continue;
     const source = sourceOf(device);
     const response = speakerResponseDb(source, frequencyHz);
     for (const path of propagate(scene, source, point, frequencyHz, options)) {
@@ -69,7 +85,7 @@ export function arrivalsAt(
         deviceId: device.id,
         kind: path.kind,
         timeS: play.delayS + play.timingErrorS + path.delayS,
-        levelDb: source.programLevelDb + play.gainDb + response + path.gainDb,
+        levelDb: source.programLevelDb + gain + response + path.gainDb,
         azimuthDeg: path.azimuthDeg,
       });
     }

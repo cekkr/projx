@@ -61,10 +61,13 @@ test('more than a hundred phones join the stage party and the helper plans every
     assert.ok(device.plannedMs! <= 3_000, JSON.stringify(device));
     assert.ok(device.plannedMs! >= device.minDelayS! * 1000 - 0.001, JSON.stringify(device));
   }
-  // On the wavefront, a phone plays when the PA's sound passes it (to a few milliseconds of GPS-free
-  // one-way timing), which is what makes delays grow outwards to seconds.
+  // On the wavefront, a phone plays when the PA's sound passes it, which is what makes delays grow
+  // outwards to seconds. It is timed where its sound goes (P2P §56.3): averaged with its friends'
+  // microphones, it can only come earlier than the front at its own position (triangle inequality), and
+  // at most 20 ms (the planner's cap, inside the fusion window); never later, to measurement noise.
   for (const device of devices.filter((entry) => entry.state === 'wavefront' && entry.wavefrontMs !== null)) {
-    assert.ok(Math.abs(device.plannedMs! - device.wavefrontMs!) < 5, JSON.stringify(device));
+    const offset = device.plannedMs! - device.wavefrontMs!;
+    assert.ok(offset > -21 && offset < 1, JSON.stringify(device));
   }
   const far = playing.filter((device) => device.distanceM > 500);
   assert.ok(far.length >= 10 && far.every((device) => device.plannedMs! > 1_400), JSON.stringify(far.map((device) => device.plannedMs)));

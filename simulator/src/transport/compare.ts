@@ -3,7 +3,7 @@
 // planner (the helper's, run in process) plans them, and the planned delays are played against the
 // arrivals. Pure; the live party runs the chosen mode through the real helper instead.
 
-import { AcousticPlanner, type AcousticStatus, type AlignmentState } from 'appx-node-helper/spatial';
+import { AcousticPlanner, type AcousticStatus, type AlignmentState, type PlannerOptions } from 'appx-node-helper/spatial';
 import type { CalibrationReport } from '../calibration/run.ts';
 import { arrivalObservations, capabilitiesOf } from '../party/alignment.ts';
 import { firstArrival } from '../calibration/run.ts';
@@ -111,12 +111,15 @@ export interface InProcessPlan {
   run: DeliveryRun;
   /** Planned common delay per member, seconds. */
   delays: Map<string, number>;
+  /** Planned band gains per member (dB, null muted). */
+  gains: Map<string, Array<number | null>>;
   status: AcousticStatus;
 }
 
 /**
  * Delivers and plans the party's phones in process, as the helper would: `report`'s observations, the
  * PA as host, the floor reference as a listener, and each phone's window from its delivery bound.
+ * `plannerOptions` overrides the helper's defaults (`equalize: false` plans delays only).
  */
 export function planInProcess(
   scene: Scene,
@@ -124,6 +127,7 @@ export function planInProcess(
   phoneIds: readonly string[],
   mode: DeliveryMode,
   transport: Transport,
+  plannerOptions: Partial<PlannerOptions> = {},
 ): InProcessPlan {
   const pa = scene.devices.find((device) => device.kind === 'pa');
   const reference = scene.devices.find((device) => device.kind === 'reference');
@@ -132,7 +136,7 @@ export function planInProcess(
   const ids = new Set(members.map((device) => device.id));
   const peerIdOf = (id: string) => (ids.has(id) ? id : undefined);
   const run = simulateDelivery(scene, scene.network, { deviceIds: phoneIds, mode, transport });
-  const planner = new AcousticPlanner();
+  const planner = new AcousticPlanner(plannerOptions);
   for (const device of members) {
     planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
     const entry = run.devices.find((candidate) => candidate.deviceId === device.id);
@@ -145,7 +149,12 @@ export function planInProcess(
     }, 0);
   }
   const plans = planner.solve(0);
-  return { run, delays: new Map([...plans].map(([id, plan]) => [id, plan.delayNanos / 1e9])), status: planner.status() };
+  return {
+    run,
+    delays: new Map([...plans].map(([id, plan]) => [id, plan.delayNanos / 1e9])),
+    gains: new Map([...plans].map(([id, plan]) => [id, [...plan.bandGainDb]])),
+    status: planner.status(),
+  };
 }
 
 /** Every mode and transport for the party's phones, planned in process (`planInProcess`). */

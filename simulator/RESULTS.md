@@ -32,7 +32,7 @@ Planned in process by the helper's planner from the round's observations.
 | Hilltop | unmeasured | — |
 | Behind the hill | unmeasured | — |
 | Under the rock face | aligned | 298.3 ms |
-| Meadow | wavefront | 317.1 ms |
+| Meadow | wavefront | 317.0 ms |
 | Far meadow | unmeasured | — |
 | Parking | unmeasured | — |
 
@@ -70,29 +70,29 @@ Every §10 delivery mode for the same round, through the village mast. The hill'
 
 | Distance | Phones | Playing | Late | Thinned | Undelivered | Over budget | Planned delays | Wavefront error |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0–50 m | 18 | 0 | 17 | 1 | 0 | 0 | — | — |
-| 50–150 m | 29 | 7 | 17 | 4 | 1 | 0 | 310.9 ms – 445.0 ms | 0.45 ms |
-| 150–300 m | 33 | 24 | 0 | 7 | 2 | 0 | 438.3 ms – 826.5 ms | 0.76 ms |
-| 300–500 m | 27 | 19 | 0 | 8 | 0 | 0 | 970.3 ms – 1453.1 ms | 0.72 ms |
-| 500–700 m | 13 | 10 | 0 | 3 | 0 | 0 | 1472.1 ms – 2022.3 ms | 0.72 ms |
-| 700–1030 m | 8 | 5 | 0 | 2 | 1 | 0 | 2262.9 ms – 2881.0 ms | 0.59 ms |
+| 0–50 m | 18 | 0 | 16 | 1 | 0 | 0 | — | — |
+| 50–150 m | 29 | 5 | 21 | 2 | 1 | 0 | 310.9 ms – 414.9 ms | 11.52 ms |
+| 150–300 m | 33 | 24 | 1 | 7 | 2 | 0 | 438.3 ms – 3000.0 ms | 5.53 ms |
+| 300–500 m | 27 | 19 | 0 | 8 | 0 | 0 | 968.8 ms – 1452.9 ms | 5.66 ms |
+| 500–700 m | 13 | 10 | 0 | 3 | 0 | 0 | 1472.0 ms – 2021.7 ms | 1.58 ms |
+| 700–1030 m | 8 | 5 | 0 | 2 | 1 | 0 | 2261.2 ms – 2880.5 ms | 1.07 ms |
 | over 1030 m | 2 | 0 | 0 | 0 | 0 | 2 | — | — |
 
 ### Planner states by area
 
 | Area | Phones | From the PA | States |
 | --- | --- | --- | --- |
-| Dance floor | 28 | 20–64 m | late 28 |
-| Backstage | 6 | 32–54 m | aligned 2, excluded 3, late 1 |
-| Front field | 16 | 107–173 m | aligned 3, excluded 3, late 6, wavefront 4 |
-| Side field | 12 | 150–231 m | excluded 3, late 2, wavefront 7 |
-| Food court | 10 | 241–284 m | aligned 5, excluded 1, wavefront 4 |
-| Bar | 8 | 242–253 m | excluded 2, wavefront 6 |
-| North camping | 14 | 332–436 m | aligned 2, excluded 6, wavefront 6 |
+| Dance floor | 28 | 20–64 m | late 27, unmeasured 1 |
+| Backstage | 6 | 32–54 m | excluded 2, late 4 |
+| Front field | 16 | 107–173 m | aligned 6, excluded 2, late 7, wavefront 1 |
+| Side field | 12 | 150–231 m | aligned 6, excluded 3, late 2, wavefront 1 |
+| Food court | 10 | 241–284 m | aligned 6, excluded 1, wavefront 3 |
+| Bar | 8 | 242–253 m | aligned 4, excluded 2, wavefront 2 |
+| North camping | 14 | 332–436 m | aligned 5, excluded 6, wavefront 3 |
 | West camping | 10 | 427–484 m | excluded 2, wavefront 8 |
 | Far camping | 10 | 497–576 m | aligned 2, excluded 1, wavefront 7 |
 | Edge camping | 6 | 663–694 m | excluded 2, wavefront 4 |
-| Path to parking | 6 | 776–915 m | aligned 2, excluded 2, late 1, wavefront 1 |
+| Path to parking | 6 | 776–915 m | excluded 2, late 1, wavefront 3 |
 | Parking | 4 | 988–1067 m | infeasible 2, wavefront 2 |
 
 ### Delivery modes and transports
@@ -101,13 +101,13 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 
 | Delivery | Transport | Playing | Late | Nearest playing | Farthest late | Frozen per phone | Phones freezing | Via Bluetooth | On cells | Busiest cell |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ideal | — | 71 / 130 | 0 | 32 m | — | 0.00 s/min | 0 | 0 % | 0 | 94 % |
-| internet | tcp | 59 / 130 | 42 | 52 m | 436 m | 15.03 s/min | 44 | 0 % | 130 | 100 % |
-| hybrid | tcp | 63 / 130 | 38 | 52 m | 216 m | 10.95 s/min | 34 | 21 % | 130 | 100 % |
-| offload | tcp | 65 / 130 | 36 | 52 m | 216 m | 4.46 s/min | 48 | 48 % | 78 | 99 % |
-| internet | datagram | 63 / 130 | 40 | 52 m | 155 m | 5.57 s/min | 52 | 0 % | 130 | 100 % |
-| hybrid | datagram | 64 / 130 | 39 | 52 m | 155 m | 4.64 s/min | 31 | 12 % | 130 | 100 % |
-| offload | datagram | 65 / 130 | 38 | 52 m | 131 m | 0.74 s/min | 24 | 47 % | 78 | 99 % |
+| ideal | — | 59 / 130 | 0 | 32 m | — | 0.00 s/min | 0 | 0 % | 0 | 94 % |
+| internet | tcp | 57 / 130 | 47 | 143 m | 436 m | 14.76 s/min | 42 | 0 % | 130 | 100 % |
+| hybrid | tcp | 62 / 130 | 41 | 126 m | 216 m | 10.79 s/min | 33 | 20 % | 130 | 100 % |
+| offload | tcp | 64 / 130 | 39 | 107 m | 216 m | 4.37 s/min | 47 | 46 % | 78 | 99 % |
+| internet | datagram | 60 / 130 | 44 | 130 m | 155 m | 4.77 s/min | 48 | 0 % | 130 | 100 % |
+| hybrid | datagram | 62 / 130 | 42 | 107 m | 155 m | 3.95 s/min | 28 | 12 % | 130 | 100 % |
+| offload | datagram | 63 / 130 | 41 | 107 m | 155 m | 0.49 s/min | 20 | 43 % | 78 | 99 % |
 
 ### Cells in the recommended mode
 
@@ -122,18 +122,34 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 
 "Latency error": the round's estimate of the route's output latency minus the truth; an external route's is biased by its distance from the phone over c, which cancels in playback. "Bands": the §9 bands the output check measured / truly reproduced (40 Hz → 16 kHz). "Axis error": the axis fitted from the bands' balance at the neighbours, from a generic portable speaker's pattern for an external route. "Heard at": other microphones with an observation of it. "PA heard": whether its own microphone timed the PA. "PA arrival": when the PA's sound reaches its loudspeaker (its wavefront).
 
-| Phone | Plays through | Power | Aperture | Aim | Latency error | Bands | Axis error | Heard at | PA heard | Planned | Planned without the sub | PA arrival |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Dance floor phone | its own loudspeaker | 88 dB | 180° × 180° | 177° | 0.1 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 5 | yes | aligned 89.0 ms | aligned 89.0 ms | 89.2 ms |
-| Table mini | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | 135° | 3.3 ms | ▯▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 117.8 ms | aligned 117.8 ms | 121.4 ms |
-| Picnic 360° | 360° Bluetooth speaker (bluetooth) | 98 dB | 360° × 60° | 33° | 5.1 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 212.6 ms | aligned 212.6 ms | 215.0 ms |
-| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° | 9 | yes | aligned 240.3 ms | aligned 240.3 ms | 240.6 ms |
-| Boombox facing the stage | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 180° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 45° | 8 | yes | aligned 263.5 ms | aligned 263.5 ms | 259.6 ms |
-| Back lawn PA top | Active PA top (12" + horn) (wired) | 124 dB | 90° × 50° | 0° | 9.4 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 145° | 10 | no | excluded — | aligned 0.0 ms | 394.7 ms |
-| Back lawn sub | Subwoofer (18") (wired) | 124 dB | 360° × 360° | 2° | 8.9 ms | ▮▯▯▯▯▯ / ▮▮▯▯▯▯ | — | 4 | no | excluded — | — — | 394.9 ms |
-| Terrace column | Column array (1.2 m) (wired) | 118 dB | 120° × 20° | 108° | 2.7 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 49° | 7 | no | excluded — | late — | 375.6 ms |
-| Mini face up on the grass | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | up | 4.5 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 0 | yes | wavefront 254.7 ms | wavefront 254.7 ms | 253.8 ms |
-| Lone phone by the hedge | its own loudspeaker | 88 dB | 180° × 180° | 57° | -0.0 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 4 | no | unmeasured — | aligned 168.1 ms | 392.3 ms |
+| Phone | Plays through | Power | Aperture | Aim | Latency error | Bands | Axis error | Heard at | PA heard | Planned | Band gains | Planned without the sub | PA arrival |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Dance floor phone | its own loudspeaker | 88 dB | 180° × 180° | 177° | 0.1 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 5 | yes | aligned 89.0 ms | − / − / 0 / 0 / 0 / 0 | aligned 89.0 ms | 89.2 ms |
+| Table mini | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | 135° | 3.3 ms | ▯▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 117.8 ms | 0 / 0 / 0 / 0 / -4.4 / 0 | aligned 117.8 ms | 121.4 ms |
+| Picnic 360° | 360° Bluetooth speaker (bluetooth) | 98 dB | 360° × 60° | 33° | 5.1 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 212.6 ms | 0 / 0 / 0 / 0 / -5.5 / -4.5 | aligned 212.6 ms | 215.0 ms |
+| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° | 9 | yes | aligned 240.3 ms | 0 / -11.6 / 0 / -4.2 / -7.1 / -1.4 | aligned 240.3 ms | 240.6 ms |
+| Boombox facing the stage | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 180° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 45° | 8 | yes | excluded — | — | aligned 263.5 ms | 259.6 ms |
+| Back lawn PA top | Active PA top (12" + horn) (wired) | 124 dB | 90° × 50° | 0° | 9.4 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 145° | 10 | no | unmeasured — | — | unmeasured — | 394.7 ms |
+| Back lawn sub | Subwoofer (18") (wired) | 124 dB | 360° × 360° | 2° | 8.9 ms | ▮▯▯▯▯▯ / ▮▮▯▯▯▯ | — | 4 | no | unmeasured — | — | — — | 394.9 ms |
+| Terrace column | Column array (1.2 m) (wired) | 118 dB | 120° × 20° | 108° | 2.7 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 49° | 7 | no | unmeasured — | — | unmeasured — | 375.6 ms |
+| Mini face up on the grass | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | up | 4.5 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 0 | yes | wavefront 254.7 ms | 0 / 0 / 0 / 0 / 0 / 0 | wavefront 254.7 ms | 253.8 ms |
+| Lone phone by the hedge | its own loudspeaker | 88 dB | 180° × 180° | 57° | -0.0 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 4 | no | unmeasured — | — | unmeasured — | 392.3 ms |
+
+"Band gains": the plan's gain per §9 band, dB (0 neutral, − not reproduced or muted): the planner cuts a band where that speaker cannot be timed right and would otherwise be heard (P2P §56.4).
+
+### Where §9 aligned in the garden
+
+At every reporting microphone, the true spread of the first arrivals of the playing speakers audible together there under their planned band gains, with equalization, with delays only (`equalize: false`, the first §9 slice with the echo guard), and unaligned. An empty cell: fewer than two speakers audible together there.
+
+| Microphone | With equalization | Delays only | Unaligned |
+| --- | --- | --- | --- |
+| Dance floor phone | 0.38 ms (Garden PA, Dance floor phone) | 0.38 ms (Garden PA, Dance floor phone) | 89.42 ms (Garden PA, Dance floor phone) |
+| Table mini | 0.00 ms (Garden PA, Table mini) | 0.00 ms (Garden PA, Table mini) | 117.84 ms (Garden PA, Table mini) |
+| Picnic 360° | 0.16 ms (Garden PA, Picnic 360°) |  | 212.43 ms (Garden PA, Picnic 360°) |
+| Boombox with the flow | 0.08 ms (Boombox with the flow, Garden PA) |  | 240.36 ms (Boombox with the flow, Garden PA) |
+| Boombox facing the stage |  |  | 116.83 ms (Garden PA, Boombox with the flow) |
+| Mini face up on the grass | 0.11 ms (Garden PA, Mini face up on the grass) | 0.11 ms (Garden PA, Mini face up on the grass) | 254.63 ms (Garden PA, Mini face up on the grass) |
+| Lone phone by the hedge |  |  | 12.64 ms (Boombox with the flow, Picnic 360°) |
 
 ## Speakers against the PA
 

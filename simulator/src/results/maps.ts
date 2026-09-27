@@ -5,6 +5,7 @@
 // bytes; src/results/maps-main.ts writes them.
 
 import type { Dsp } from 'appx-dsp';
+import type { PlannerOptions } from 'appx-node-helper/spatial';
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
@@ -90,11 +91,11 @@ function rendered(scene: Scene, dsp: Dsp): Planned {
   return planned(scene, report, 'ideal', 'tcp');
 }
 
-function planned(scene: Scene, report: CalibrationReport, mode: Scene['network']['mode'], transport: Scene['network']['transport']): Planned {
+function planned(scene: Scene, report: CalibrationReport, mode: Scene['network']['mode'], transport: Scene['network']['transport'], plannerOptions: Partial<PlannerOptions> = {}): Planned {
   const phones = scene.devices.filter((device) => device.kind === 'phone').map((device) => device.id);
-  const plan = planInProcess(scene, report, phones, mode, transport);
+  const plan = planInProcess(scene, report, phones, mode, transport, plannerOptions);
   return {
-    scene, report, plan, playback: plannedPlayback(scene, report, plan.delays),
+    scene, report, plan, playback: plannedPlayback(scene, report, plan.delays, plan.gains),
     states: new Map(plan.status.speakers.map((speaker) => [speaker.peerId, speaker.state])),
   };
 }
@@ -408,6 +409,9 @@ function share(field: Grid, test: (value: number) => boolean): number {
 
 const pct = (value: number) => `${Math.round(value * 100)}%`;
 
+/** Speakers whose plan cuts at least one band. */
+const cutsOn = (p: Planned) => [...p.playback].filter(([id, play]) => id !== 'pa' && play.bandGainsDb?.some((gain) => gain !== null && gain < 0)).map(([id]) => id);
+
 function hillMaps(hill: Planned): MapImage[] {
   const { scene, report } = hill;
   const v = view(scene, 400);
@@ -428,7 +432,7 @@ function hillMaps(hill: Planned): MapImage[] {
   const images: MapImage[] = [
     {
       file: 'hill-spread.png', title: 'Hill: sync spread',
-      caption: `How far apart the speakers a listener hears (within 10 dB of the loudest) arrive, at 1 kHz. Without alignment every phone plays at once; §3 aligns everything for the dance floor from the calibration round; §9 plans every speaker from what the microphones measured together. Spread ≤ 2 ms over ${within2(spread.none)}, ${within2(spread.estimated)}, and ${within2(spread.planned)} of the hill. §3 is greener because fewer phones play: only those whose distance to the dance floor it measured (${phonesIn(estimated)}), where §9 plays ${phonesIn(hill.playback)}. A §9 phone is in step with the PA downstream of itself; upstream, a hundred metres off, it arrives about 200 ms after the PA and within 10 dB of it (the Bluetooth speaker of p8 south-west of the hill): the red areas, and the level optimizer's job (Planned).`,
+      caption: `How far apart the speakers a listener hears (within 10 dB of the loudest) arrive, at 1 kHz. Without alignment every phone plays at once; §3 aligns everything for the dance floor from the calibration round; §9 plans every speaker from what the microphones measured together. Spread ≤ 2 ms over ${within2(spread.none)}, ${within2(spread.estimated)}, and ${within2(spread.planned)} of the hill. §3 is greener because fewer phones play: only those whose distance to the dance floor it measured (${phonesIn(estimated)}), where §9 plays ${phonesIn(hill.playback)}. A §9 phone is in step with the PA downstream of itself; upstream, a hundred metres off, it arrives about 200 ms after the PA and within 10 dB of it (the Bluetooth speaker of p8 south-west of the hill): the red areas. No microphone listens there, so the planner cannot see it to equalize (P2P §56.4 verifies at microphones only).`,
       bytes: encodePng(figure('HILL: SYNC SPREAD', v, [
         { title: `NO ALIGNMENT (<=2 MS: ${within2(spread.none)})`, draw: mapPanel(hill, spread.none, spreadColor) },
         { title: `§3 FOR THE DANCE FLOOR (${within2(spread.estimated)})`, draw: mapPanel(hill, spread.estimated, spreadColor) },
@@ -446,11 +450,11 @@ function hillMaps(hill: Planned): MapImage[] {
     },
     {
       file: 'hill-level.png', title: 'Hill: level regulation',
-      caption: `The music level with the PA alone, and what the phones add to it (dB over the PA alone, 1 kHz). §3 attenuates every phone by its distance to the dance floor (gains ≤ 0, never below −24 dB); the §9 planner sends neutral gains today (\`gainDb\` 0; the level optimizer is Planned), so its phones play at the level their users set. The phones add 3 dB or more over ${pct(share(added.planned, (value) => value >= 3))} of the hill at neutral gains and ${pct(share(added.estimated, (value) => value >= 3))} with §3's gains: they matter only next to themselves.`,
+      caption: `The music level with the PA alone, and what the phones add to it (dB over the PA alone, 1 kHz). §3 attenuates every phone by its distance to the dance floor (gains ≤ 0, never below −24 dB). The §9 planner cuts a band only where a speaker intrudes at a microphone, off the appointment there (P2P §56.4): on the hill ${cutsOn(hill).length ? `it cuts ${cutsOn(hill).join(', ')}` : 'no microphone hears an intruder, so its phones play at the level their users set'}. The phones add 3 dB or more over ${pct(share(added.planned, (value) => value >= 3))} of the hill with the §9 plans and ${pct(share(added.estimated, (value) => value >= 3))} with §3's gains: they matter only next to themselves, and where no microphone listens (south-west of the hill, the meadow's Bluetooth speaker) the planner cannot see what they add.`,
       bytes: encodePng(figure('HILL: LEVEL REGULATION', v, [
         { title: 'PA ALONE (DB SPL)', draw: mapPanel(hill, level.pa, levelColor) },
         { title: 'ADDED BY PHONES, §3 GAINS (DB)', draw: mapPanel(hill, added.estimated, addedColor) },
-        { title: 'ADDED BY PHONES, §9 NEUTRAL GAINS (DB)', draw: mapPanel(hill, added.planned, addedColor) },
+        { title: 'ADDED BY PHONES, §9 PLANS (DB)', draw: mapPanel(hill, added.planned, addedColor) },
       ], (raster, x, y) => {
         colorBar(LEVEL, 50, 115, [50, 80, 100, 115], 'DB SPL', '')(raster, x, y);
         colorBar(ADDED, 0, 12, [0, 3, 6, 12], 'DB', 'ADDED')(raster, x + v.width + MARGIN, y);
@@ -479,6 +483,7 @@ function hillMaps(hill: Planned): MapImage[] {
       }, 'LINE LABELS: RANGE ERROR IN CM. DOTS: PLANNER STATE.')),
     },
   ];
+  images.push(appointmentMap(hill, 'hill', 'HILL', 400));
   images.push({
     file: 'hill-wavefront.gif', title: 'Hill: sound fronts',
     caption: 'Every playing speaker\'s direct sound spreading over the hill (amber: the PA, cyan: phones; brightness is the level relative to the loudest arrival there, within 20 dB). Left, every phone plays at once and its sound runs ahead of the PA\'s; right, with the §9 plans each phone waits until the PA\'s front reaches it and the two fronts leave together.',
@@ -527,36 +532,39 @@ function calibrationPanel(p: Planned, v: View): Raster {
 
 // ---- the garden ----------------------------------------------------------------------------------
 
-function gardenMaps(garden: Planned): MapImage[] {
+function gardenMaps(garden: Planned, delaysOnly: Planned): MapImage[] {
   const { scene } = garden;
   const v = view(scene, 360);
   const [nx, ny] = [90, 78];
   const pa = onlyPa(scene, garden.playback);
-  const echo = { pa: grid(scene, pa, 'echoDb', nx, ny), planned: grid(scene, garden.playback, 'echoDb', nx, ny) };
+  const echo = { pa: grid(scene, pa, 'echoDb', nx, ny), delaysOnly: grid(scene, delaysOnly.playback, 'echoDb', nx, ny), planned: grid(scene, garden.playback, 'echoDb', nx, ny) };
   const level = { pa: grid(scene, pa, 'levelDb', nx, ny), planned: grid(scene, garden.playback, 'levelDb', nx, ny) };
   const echoes = (field: Grid) => pct(share(field, (value) => value >= -10));
-  const playing = [...garden.playback.keys()].filter((id) => id !== 'pa');
+  const playing = (p: Planned) => [...p.playback.keys()].filter((id) => id !== 'pa');
+  const cuts = playing(garden).filter((id) => garden.playback.get(id)?.bandGainsDb?.some((gain) => gain !== null && gain < 0));
   const images: MapImage[] = [
     {
       file: 'garden-echo.png', title: 'Garden: guests\' loudspeakers and echoes',
-      caption: `The garden with the PA alone and with every guest speaker the planner accepted (${playing.join(', ')}) on its plan at full level. Strong echoes cover ${echoes(echo.pa)} of the garden with the PA alone and ${echoes(echo.planned)} with the guests: a speaker on the PA's wavefront is in step only downstream of itself. The PA top, the subwoofer and the column are excluded (the planner silences the delay stack).`,
+      caption: `Strong echoes (a copy over 50 ms late within 10 dB) with the PA alone (${echoes(echo.pa)} of the garden), with the planner's delays only (\`equalize: false\`: ${playing(delaysOnly).join(', ') || 'no guest'} playing, ${echoes(echo.delaysOnly)}), and with the appointment field and per-band equalization (${playing(garden).join(', ') || 'no guest'} playing, band cuts on ${cuts.join(', ') || 'none'}: ${echoes(echo.planned)}). The first §9 slice, with neither the echo guard nor equalization, planned six guests and left strong echoes on about 69 % (see simulator/AGENTS.md).`,
       bytes: encodePng(figure('GARDEN: ECHO RISK', v, [
         { title: `PA ALONE (STRONG: ${echoes(echo.pa)})`, draw: mapPanel(garden, echo.pa, echoColor) },
-        { title: `PA + PLANNED GUESTS (${echoes(echo.planned)})`, draw: mapPanel(garden, echo.planned, echoColor) },
-      ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY OVER THE LOUDEST'), 'SQUARES: GUESTS\' LOUDSPEAKERS ON THEIR PHONES. NEUTRAL GAINS.')),
+        { title: `DELAYS ONLY (${echoes(echo.delaysOnly)})`, draw: mapPanel(delaysOnly, echo.delaysOnly, echoColor) },
+        { title: `WITH EQUALIZATION (${echoes(echo.planned)})`, draw: mapPanel(garden, echo.planned, echoColor) },
+      ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY OVER THE LOUDEST'), 'SQUARES: GUESTS\' LOUDSPEAKERS ON THEIR PHONES. DOTS: PLANNER STATE.')),
     },
     {
       file: 'garden-level.png', title: 'Garden: level',
-      caption: 'Music level with the PA alone and with the planned guests at full level (the planner sends neutral gains; the echo-safe level of each guest speaker is in simulator/RESULTS.md, "Speakers against the PA").',
+      caption: `Music level at 1 kHz with the PA alone and with the planned guests on their plans' band gains (${cuts.length ? `cuts on ${cuts.join(', ')}` : 'no cuts'}). Gains only ever attenuate; the echo-safe level of each kind of speaker is in simulator/RESULTS.md, "Speakers against the PA".`,
       bytes: encodePng(figure('GARDEN: LEVEL', v, [
         { title: 'PA ALONE', draw: mapPanel(garden, level.pa, levelColor) },
         { title: 'PA + PLANNED GUESTS', draw: mapPanel(garden, level.planned, levelColor) },
       ], colorBar(LEVEL, 50, 115, [50, 80, 100, 115], 'DB SPL', 'BLUE 50 - GREEN 80 - YELLOW 100 - RED 115'), 'LEVEL AT 1 KHZ.')),
     },
+    appointmentMap(garden, 'garden', 'GARDEN', 300),
   ];
   // The guests join one at a time, each on its plan: the echo map after each.
   const frames: Raster[] = [];
-  const order = ['pa', ...playing];
+  const order = ['pa', ...playing(garden)];
   for (let n = 1; n <= order.length; n++) {
     const subset = new Map(order.slice(0, n).map((id) => [id, garden.playback.get(id)!]));
     const field = grid(scene, subset, 'echoDb', 60, 52);
@@ -564,14 +572,114 @@ function gardenMaps(garden: Planned): MapImage[] {
     const title = n === 1 ? 'PA ALONE' : `+ ${order[n - 1]!.toUpperCase()} ${name}`;
     frames.push(figure('GARDEN: GUESTS JOIN ONE BY ONE', v, [
       { title: `${title} (STRONG ECHO: ${echoes(field)})`, draw: mapPanel({ ...garden, states: new Map([...garden.states].filter(([id]) => subset.has(id))) }, field, echoColor) },
-    ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'ECHO RISK'), 'EACH GUEST ON ITS §9 PLAN AT FULL LEVEL.'));
+    ], colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'ECHO RISK'), 'EACH GUEST ON ITS §9 PLAN AND BAND GAINS.'));
   }
   images.push({
     file: 'garden-guests.gif', title: 'Garden: guests join one by one',
-    caption: 'The echo-risk map as each planned guest speaker joins the PA on its §9 plan at full level. The boombox turned back at the stage (g5) adds the most: its sound reaches the dance floor late.',
+    caption: 'The echo-risk map as each guest speaker the planner kept joins the PA, on its §9 delay and band gains.',
     bytes: encodeGif(frames, 140, 300),
   });
   return images;
+}
+
+// ---- the appointment field ("the waving delay", P2P §56) ------------------------------------------
+
+/**
+ * Each listener's local "now" (P2P §56.2): the energy-weighted mean of the first arrivals it hears at
+ * 1 kHz (within 20 dB of the loudest), minus the PA's own arrival there, in seconds. Zero where the PA's
+ * cone rules (the DJ zone); the waves around it are where other speakers carry the sound.
+ */
+function appointmentGrid(scene: Scene, playback: ReadonlyMap<string, Playback>, nx: number, ny: number): Grid {
+  const { bounds } = scene.terrain;
+  const pa = scene.devices.find((device) => device.kind === 'pa')!;
+  const values = new Float64Array(nx * ny).fill(NaN);
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const point = onGround(scene.terrain, bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX), bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY), LISTENER_HEIGHT_M);
+      const first = new Map<string, { timeS: number; levelDb: number }>();
+      for (const arrival of arrivalsAt(scene, playback, point, undefined, {})) {
+        if (!isPrimary(arrival.kind as Path['kind'])) continue;
+        const current = first.get(arrival.deviceId);
+        if (!current || arrival.timeS < current.timeS) first.set(arrival.deviceId, { timeS: arrival.timeS, levelDb: Math.max(arrival.levelDb, current?.levelDb ?? -Infinity) });
+      }
+      const cone = first.get(pa.id);
+      if (!cone || first.size === 0) continue;
+      const loudest = Math.max(...[...first.values()].map((entry) => entry.levelDb));
+      let weight = 0;
+      let sum = 0;
+      for (const entry of first.values()) {
+        if (entry.levelDb < loudest - 20) continue;
+        const power = 10 ** ((entry.levelDb - loudest) / 10);
+        weight += power;
+        sum += power * entry.timeS;
+      }
+      values[j * nx + i] = sum / weight - (cone.timeS - (playback.get(pa.id)?.timingErrorS ?? 0));
+    }
+  }
+  return { nx, ny, values };
+}
+
+/** Behind the PA's cone (blue) or after it (red), milliseconds. */
+const APPOINTMENT: Stops = [[-40, BLUE], [-5, [150, 190, 250]], [0, WHITE], [5, [250, 200, 150]], [40, RED]];
+
+function appointmentMap(p: Planned, file: string, heading: string, width: number): MapImage {
+  const { scene } = p;
+  const v = view(scene, width);
+  const field = appointmentGrid(scene, p.playback, 72, Math.round((72 * v.height) / v.width));
+  const ms = Array.from(field.values).filter((value) => !Number.isNaN(value)).map((value) => value * 1000);
+  const within = (limit: number) => pct(ms.filter((value) => Math.abs(value) <= limit).length / Math.max(1, ms.length));
+  const heat = (w: View) => {
+    const raster = terrain(w);
+    overlay(w, raster, { ...field, values: field.values.map((value) => value * 1000) }, (value) => [ramp(APPOINTMENT, value), 0.75]);
+    structures(w, raster);
+    devices(w, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED });
+    scaleBar(w, raster, 50);
+    return raster;
+  };
+  const surface = (w: View) => surfacePanel(w, field, 40);
+  return {
+    file: `${file}-appointment.png`, title: `${heading[0]}${heading.slice(1).toLowerCase()}: the appointment field (the waving delay)`,
+    caption: `The listeners' local "now" under the plans (P2P §56): at every point the energy-weighted mean of the first arrivals heard at 1 kHz, minus the PA's own arrival there. It is 0 where the PA's zero-latency cone rules (the DJ zone) and waves around the speakers that carry the sound elsewhere: rising (red, later) upstream of a speaker, dipping (blue, earlier) where a speaker leads the masked PA. Left, seen from above; right, the same surface in relief (height: milliseconds against the cone). Within ±1 ms of the cone over ${within(1)} of the ${file === 'hill' ? 'hill' : 'lawn'}, within ±5 ms over ${within(5)}.`,
+    bytes: encodePng(figure(`${heading}: THE APPOINTMENT FIELD`, v, [
+      { title: 'LOCAL NOW MINUS THE PA CONE, FROM ABOVE', draw: heat },
+      { title: 'THE SAME SURFACE IN RELIEF', draw: surface },
+    ], colorBar(APPOINTMENT, -40, 40, [-40, -5, 0, 5, 40], 'MS', 'EARLIER - ON THE CONE - LATER'), 'ENERGY-WEIGHTED FIRST ARRIVALS AT 1 KHZ, WITHIN 20 DB OF THE LOUDEST.')),
+  };
+}
+
+/**
+ * A wireframe of z = field (ms, clamped to ±`clampMs`) over the venue, seen obliquely from the south:
+ * the "waving delay" surface. Lines are drawn back to front, coloured by height.
+ */
+function surfacePanel(v: View, field: Grid, clampMs: number): Raster {
+  const raster = new Raster(v.width, v.height, [18, 17, 26]);
+  const { nx, ny } = field;
+  const scale = (v.width * 0.8) / Math.max(nx, ny * 0.9);
+  const lift = (v.height * 0.28) / clampMs;
+  const project = (i: number, j: number, z: number) => [
+    v.width / 2 + (i - nx / 2) * scale * 0.95 - (j - ny / 2) * scale * 0.25,
+    v.height * 0.62 - (j - ny / 2) * scale * 0.45 - z * lift,
+  ] as const;
+  const at = (i: number, j: number) => {
+    const value = field.values[j * nx + i]!;
+    return Number.isNaN(value) ? NaN : Math.max(-clampMs, Math.min(clampMs, value * 1000));
+  };
+  for (let j = ny - 1; j >= 0; j--) {
+    for (let i = 0; i < nx; i++) {
+      const z = at(i, j);
+      if (Number.isNaN(z)) continue;
+      const [x0, y0] = project(i, j, z);
+      for (const [di, dj] of [[1, 0], [0, 1]] as const) {
+        if (i + di >= nx || j + dj >= ny) continue;
+        const z1 = at(i + di, j + dj);
+        if (Number.isNaN(z1)) continue;
+        const [x1, y1] = project(i + di, j + dj, z1);
+        raster.line(x0, y0, x1, y1, ramp(APPOINTMENT, (z + z1) / 2), 0.85);
+      }
+    }
+  }
+  raster.text(8, v.height - 14, `HEIGHT: +/-${clampMs} MS. SOUTH IN FRONT.`, MUTED);
+  return raster;
 }
 
 // ---- the festival --------------------------------------------------------------------------------
@@ -749,9 +857,10 @@ function wavefrontGif(scene: Scene, modes: ReadonlyArray<readonly [string, Reado
 export function buildMaps(dsp: Dsp): MapImage[] {
   const hill = rendered(scaleClockSync(hillScene(), DEFAULT_CLOCK_SYNC_SCALE), dsp);
   const garden = rendered(scaleClockSync(gardenScene(), DEFAULT_CLOCK_SYNC_SCALE), dsp);
+  const gardenDelaysOnly = planned(garden.scene, garden.report, 'ideal', 'tcp', { equalize: false });
   const festivalScaled = scaleClockSync(festivalScene(), DEFAULT_CLOCK_SYNC_SCALE);
   const festival = planned(festivalScaled, oracleCalibration(festivalScaled), festivalScaled.network.mode, festivalScaled.network.transport);
-  return [...hillMaps(hill), ...gardenMaps(garden), ...festivalMaps(festival)];
+  return [...hillMaps(hill), ...gardenMaps(garden, gardenDelaysOnly), ...festivalMaps(festival)];
 }
 
 /** docs/graph/README.md: every image with its caption. */

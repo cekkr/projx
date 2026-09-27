@@ -128,6 +128,18 @@ No roadmap, ADR (architecture decision record), product specification, contribut
 - The DJ app's capture inputs carry the program music the DJ chose to broadcast. That audio is transmitted to the party, never stored by the helper.
 - Request each permission only when its feature starts, with a purpose string that states this. The helper stores nothing persistently. Peer ids are random per connection, and display names are optional and at most 40 characters.
 
+### The appointment field: zero latency at the DJ, a waving delay elsewhere
+
+Sound is not synchronized to one clock everywhere, and not to one wavefront either ([`P2P` §56](docs/P2P_SoundPropagationProtocol.md#appointment-field), [`PROTOCOL.md` §9.4](docs/PROTOCOL.md#94-solving-the-common-delay-and-the-band-gains)).
+
+- **Every listener has its own "now"**: the moment the program reaches it. Each speaker's sound spreads on its sound cone at the speed of sound (causal, "relativistic-like" geometry: cones and local simultaneity, never time dilation). A plan only chooses when each cone starts; it never bends one.
+- **The DJ zone is zero latency.** The host (the PA) plays at once (window `{0, 0}`), and where it dominates the listeners' now is its own cone. Speakers there that cannot beat it are `late` and silent.
+- **Elsewhere the appointment is the energy-weighted arrival** of what a microphone hears. The resulting delay surface waves over the venue (rising upstream of a speaker, dipping where one leads a masked PA), like `z = sin x + sin y` over a plane, not the PA's cone alone ([`docs/graph`](docs/graph/README.md), "the appointment field").
+- **Direction counts.** A speaker is timed where its sound goes, per band: at every microphone that hears it, weighted by its measured energy there (aim and pattern included, never modelled from a declared orientation), at most 20 ms ahead of the PA's front at its own position.
+- **What timing cannot fix, level does, per band.** An intruder (a speaker off the appointment at a microphone; against the PA, always the speaker) is attenuated in that band until masked there. Bands carry differently and a speaker may be weak in some, so cuts are per band. Gains only come down; below −24 dB the band is muted. Equally loud speakers in conflict are thinned instead.
+- **No appointment, no plan.** A group that hears neither the PA nor its wavefront waits (`unmeasured`) rather than playing ahead of the PA's sound. Silent devices' microphones still count: their listeners hear whoever plays.
+- **Verification happens only at microphones.** Coarse observations still count as echo guards. Between microphones the field is unknown; the reference maps show it, and the planner cannot equalize what no microphone hears.
+
 ### Pure, host-testable cores
 
 - Timing, acoustics, and bridge routing live in [`ios/Packages/AppXCore`](ios/Packages/AppXCore) and [`android/core`](android/core).
@@ -147,7 +159,9 @@ No roadmap, ADR (architecture decision record), product specification, contribut
   - Delay changes follow the quintic ramp with `H = max(15|Δ|/(8·r_max), √(10√3·|Δ|/(3·a_max)))`, rounded up to 1 ns (`r_max` 0.001, `a_max` 0.0005/s). A target that arrives mid-ramp starts when the ramp ends (`DelayTrajectory`).
   - All §9 nanosecond values round **half away from zero**: Swift `.rounded()`, but in Kotlin and JavaScript negative values need `roundHalfAwayFromZero` (`roundToLong` and `Math.round` round half up).
   - The planner is the helper unless the host asks for `"host"` or the helper has `APPX_PLANNER=off`; `session.created.planner` gives the effective one, and a missing value means `"host"`.
-  - Speakers the solver pins at their window minimum and that break coherence are `late` (together, not counted as exclusions). Exclusions are at most 8 per component. A lone speaker, or a component without the host, takes the host's **wavefront** from a masked host observation (σ ≤ 10 ms): `wavefront` state ([`PROTOCOL.md` §9.4](docs/PROTOCOL.md#94-solving-the-common-delay), §10.3). Owned by `planner.ts` / `graph.ts`; the DJ app shows both states.
+  - Weights are energy: `effective² / (σ² + σ₀²)`, with relevance rescaled by the planned band gains and relative to the loudest contributor that still plays at the point. Observations with `κσ > ε_t` are echo guards (no weight; a pair fails when `|Δt| − κσ > ε_t`).
+  - An incoherent pair is resolved in order: **equalization** (the intruder's band cut to be masked, `0.25 · 10^(−1/20)` of the loudest other player, rounded down to 0.1 dB, `null` below −24 dB; never the host, a held member, a speaker at its own microphone, or one in conflict with another speaker at its own microphone; between speakers only one ≥ 3 dB quieter), then `late` (speakers pinned at their window minimum, together, not exclusions), then exclusion (at most 8 per component).
+  - A lone speaker, or a component without the host, takes the host's **wavefront** from a masked host observation at its own microphone (σ ≤ 10 ms), averaged with every other microphone hearing it and the host, energy-weighted, never later than its own front and at most 20 ms ahead (`wavefrontMaxLeadNanos`): `wavefront` state ([`PROTOCOL.md` §9.4](docs/PROTOCOL.md#94-solving-the-common-delay-and-the-band-gains), §10.3). With a host in the session, a component with neither the host nor a wavefront is `unmeasured` (it waits). Owned by `planner.ts` / `graph.ts`; the DJ app shows both states. `PlannerOptions.equalize: false` plans delays only.
 - **Delay budget ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented), Planned beyond the planner):** host window `{0, 0}`, speaker windows from the delivery bound (99.5 % of arrived frames + 20 ms + output latency + decode − PA latency) to 3 s. Frames as datagrams, not TCP, and Bluetooth seed, repair, and offload. Prototyped in [`simulator/src/transport/`](simulator/src/transport).
 - **Untrusted input never reaches a trap:** core `precondition`/`require` failures are programmer errors. The following validate first:
   - Bridge calls: `BridgeRouter` (distance 0–1000 m, temperature −50 to 60 °C, 1–64 speakers).
@@ -188,8 +202,8 @@ Implemented paths:
 - **Spatial alignment ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)):**
   1. Members send `acoustic.report` (derived propagation times, delay window, bands) to the helper. The DJ app reports its PA with the window `{0, 0}`, because AppX does not feed the PA yet.
   2. Helper-planner sessions: `attachSignaling` keeps one `AcousticPlanner` per session, solves when `dueAt()` says so (`solveDifferenceGraph`), sends each changed member its `acoustic.plan`, and pushes `acoustic.status` to the host. Host-planner sessions: the helper forwards reports and acks to the DJ app, whose `PartyService` runs the same planner and sends plans back through the helper.
-  3. Each member verifies its entry (`acceptPlan` in the DJ app; `PlanAcceptance` on phones, not wired yet) and replies `acoustic.ack`. An accepted delay is executed as a `DelayTrajectory` (phones, not wired yet).
-  4. Speakers near the PA whose program cannot beat its wavefront are `late` (silent; the PA covers them). Far speakers nobody hears together with the PA play on its `wavefront` (§10).
+  3. Each member verifies its entry (`acceptPlan` in the DJ app; `PlanAcceptance` on phones, not wired yet) and replies `acoustic.ack`. An accepted delay is executed as a `DelayTrajectory`, and its band gains through the band filters (phones, not wired yet; the simulator plays both).
+  4. Speakers near the PA whose program cannot beat its wavefront are `late` (silent; the PA covers them). Far speakers nobody hears together with the PA play on its `wavefront` (§10), timed where their sound goes. Where a speaker intrudes at a microphone, its band is cut until masked there (the appointment field, P2P §56).
 
 Target party flow (**Planned** beyond the steps marked done):
 
@@ -372,11 +386,12 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 
 - **Behavior:**
   - Members report derived propagation times; one planner per session (the helper by default, the DJ app as fallback) solves every member's common delay on a sparse graph and publishes versioned plan entries.
-  - Components are anchored by fixed members, by the earliest member with an accepted plan, or, failing both, by the latest-arriving speaker at 0 (which recovers §3). Windows (causality, buffer, the undelayable PA) are enforced; incoherent speakers are excluded rather than mis-aligned.
+  - Components are anchored by fixed members, by the earliest member with an accepted plan, by the host's wavefront, or, in the host's own component (or a session without a host), by the latest-arriving speaker at 0 (which recovers §3). A group that hears neither the host nor its wavefront waits. Windows (causality, buffer, the undelayable PA) are enforced.
+  - The appointment field (P2P §56): energy-weighted appointments at every microphone, lone speakers timed where their sound goes, and per-band equalization of intruders before anyone is excluded; incoherent speakers are equalized, then thinned, rather than mis-aligned.
   - Devices verify every plan (hearing-safe gains, band-delay spread, window, version) and realign with rate-limited quintic ramps, never jumps.
 - **Owners:** [`node/src/spatial/`](node/src/spatial) (planner, solver, messages), [`signaling.ts`](node/src/signaling.ts), [`party.ts`](dj-app/src/main/party.ts), and `BandControls` / `DelayTransition` / `AcousticPlan` in both cores.
 - **Tests:** [`node/test/spatial.test.ts`](node/test/spatial.test.ts), [`node/test/server.test.ts`](node/test/server.test.ts), [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts), `BandControlsTests`/`DelayTransitionTests`/`AcousticPlanTests` (Swift) ⇄ `BandControlsTest`/`DelayTransitionTest`/`AcousticPlanTest` (Kotlin), and the DJ app smoke test.
-- **Gaps:** no real device produces observations yet (probe capture, §7), phones have no helper client to send reports or execute plans, the planner sends neutral gains (no level/EQ optimization), and plans cannot be activated at a shared instant (clock authority). The simulator runs the loop with simulated devices.
+- **Gaps:** no real device produces observations yet (probe capture, §7), phones have no helper client to send reports or execute plans (nor audio engines to apply band gains), the planner cuts levels only to mask intruders (no level or tone targets, P2P §19–§22), it verifies only at microphones, and plans cannot be activated at a shared instant (clock authority). The simulator runs the loop with simulated devices and plays their band gains.
 
 ### Program delivery and the delay budget — Planned (planner side implemented; simulator prototype)
 
@@ -455,10 +470,24 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 ### Pitfall: a guest's loudspeaker at full volume
 
 - **Symptom:** one boombox, PA top, or subwoofer brought by a guest makes echoes over half the area around it, though its delay is planned right.
-- **Cause:** a speaker on the PA's wavefront is in step only downstream; upstream listeners hear it up to twice their distance from it over c late. Power, then aim, decides how much goes upstream. The planner sends neutral gains today.
+- **Cause:** a speaker on the PA's wavefront is in step only downstream; upstream listeners hear it up to twice their distance from it over c late. Power, then aim, decides how much goes upstream.
 - **Rule:** plan a level with every delay. Keep a speaker's level towards the PA's side within about 15 dB (at 1 m) of the PA's level where it stands; a speaker that needs more than −24 dB is excluded or muted, never played louder (hearing safety). Test with the simulator's sweep (`simulator/RESULTS.md`, "Speakers against the PA") and the garden's echo map ([`docs/graph`](docs/graph/README.md)).
 - **Seen live (2026-09-27):** in the garden, a boombox facing the stage (`g5`, driven from the iOS app) made a neighbour's planned spread 281 ms against 135 ms unaligned; its leaving brought that point to 0 ms.
-- **Status:** open (the level optimizer is Planned).
+- **Status:** fixed where a microphone hears it: the planner equalizes intruders per band (P2P §56.4); the garden's strong echoes fall from about 69 % to 12 % with five guests playing. Open where no microphone listens, and for level targets beyond masking.
+
+### Pitfall: dropping observations too coarse to verify
+
+- **Symptom:** a speaker is planned "aligned" while a neighbour hears it hundreds of milliseconds late.
+- **Cause:** an observation with `κσ > ε_t` cannot verify a 1 ms alignment, and the planner used to discard it entirely (the garden's boombox at the table speaker: σ 0.61 ms, relevance 0.39, 281 ms late).
+- **Rule:** keep it as an echo guard: it adds no weight, but a pair with it fails when it certainly misses (`|Δt| − κσ > ε_t`).
+- **Status:** fixed; regression risk.
+
+### Pitfall: judging audibility against a silent speaker
+
+- **Symptom:** echoes at the microphone of a device that is late, excluded, or waiting, which the planner calls masked.
+- **Cause:** reported relevances are relative to the loudest contributor there, usually the device's own loudspeaker. When it is silent, its listeners hear whoever plays.
+- **Rule:** rescale relevances to the loudest contributor that still plays (and under the planned gains); speakers that will get no plan are silent inside the solve.
+- **Status:** fixed; regression risk.
 
 ### Pitfall: trusting a route's own announce
 
@@ -538,6 +567,8 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ```
 
 Verification record:
+
+- **The appointment field and equalization (2026-09-27):** the helper planner follows P2P §56 (energy weights, echo guards, per-band equalization of intruders, silent speakers, waiting far groups, direction-aware wavefronts); 65 helper tests, 19 DJ app tests, 92 simulator tests, the Swift (42) and Kotlin cores unchanged and passing. `RESULTS.md` and the reference maps regenerated (new: the appointment field of the hill and the garden). Whole-field comparison against the first slice: the garden's strong echoes 69 % → 12 % (five guests playing, three with band cuts; PA alone 8 %), the festival's 11 % → 10 % (63 of 130 phones playing, 65 before), the hill unchanged (41 %: its echoes fall where no microphone listens).
 
 - **Complete simulation with a local track (2026-09-27):** `npm run check` passes in every workspace (helper 58, dsp 21, DJ app 19, mobile UI 41, simulator 92 tests), the Swift core (42 tests, 9 suites) and the Kotlin core pass, and the DJ app smoke test passes. The garden, hill and festival ran live together (the garden and hill with a 97-minute local Beethoven MP3 for the Listen panel); their rounds, plans and delivery match `simulator/RESULTS.md`. The PCM experiment on two 60 s excerpts of the same track reproduced `PCM_EXPERIMENTS.md` exactly (garden 13/17/0, hill 13/14/0 of 144 arrivals, no wrong arrival, no detection without announces). The iOS app (Debug, iPhone 17, iOS 27 Simulator) drove the garden's `g5` and the Android app (Pixel 10 Pro emulator, Android 17) its `g6` through the debug link: leave and rejoin were re-planned. New reference maps in [`docs/graph`](docs/graph/README.md) (`npm run maps`), checked in a browser (the GIFs decode and loop).
 
@@ -641,8 +672,8 @@ Known test gaps:
   6. Alignment beyond one listening point: the simulator shows echoes across most of the hill when every speaker is aligned for the dance floor.
   7. Dense crowds of phones (P2P §51.5): planning them finds them incoherent, and following smears a few milliseconds for a few dB; a group decision (common offset, level trim, or thinning) is still to be chosen. The planner thins today (one speaker per group of friends).
   8. The §10 transport: datagrams over which protocol (QUIC/WebTransport or WebRTC data channels), the frame format, and the Bluetooth link layer (BLE L2CAP or classic).
-  9. Guests' loudspeakers louder than §9 can tame: a PA top or column 160 m from the PA, or a subwoofer 80 m out, needs more than −24 dB to stop echoing. Exclude it, mute its bands, or tell its owner to turn it down (a manual step the automatic-calibration principle discourages)?
-  10. A far component with no PA observation: the planner anchors its latest speaker at 0 ms, right only where the PA cannot be heard. Wait for a PA observation (keep it `unmeasured`), or time the PA from its program first (§7)? See [`simulator/AGENTS.md`](simulator/AGENTS.md#next-steps).
+  9. Guests' loudspeakers louder than §9 can tame: a PA top or column 160 m from the PA, or a subwoofer 80 m out, needs more than −24 dB to stop echoing. Where a microphone hears it, the planner now mutes the band (P2P §56.4) or thins the speaker; where none does, should its owner be told to turn it down (a manual step the automatic-calibration principle discourages)?
+  10. **Decided:** a far component with no PA observation waits (`unmeasured`) instead of anchoring at 0 ms (P2P §56.5). Timing the PA from its program far out (§7's continuous refinement) is what will let it play.
 - **Decided:** phones keep a DJ mode for later, hidden in Settings. Players are the default, and the DJ desktop app is the host today.
 - The DJ app has no packaging, signing, or update pipeline, and has not been tested on Windows or Linux. Multichannel capture per device may be limited by Chromium.
 - The phone apps have run only on the iOS Simulator and the Android emulator (driving simulated phones), never on a device. An excluded phone's screen reads "Tuning in to the room…" forever, and a speaker aimed back at the PA reads "In sync".
@@ -667,7 +698,8 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 9. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
    - Wire the phones: a helper client that sends `acoustic.report` built from calibration, and executes accepted plans through `DelayTrajectory` in the native audio engines.
    - Adopt the coded announces (PROTOCOL §7 notes) as a contract once validated on real phones: code and colour assignment through the planner, the waveform and phase hash in the cores and `dsp`, and deeper self-cancellation so devices can listen while they sound.
-   - The level and EQ optimizer (P2P §19–§22), then per-band corrections once a device's filters are calibrated; validate the 3 ms trial cap. Start from the simulator's echo-safe margin for guests' loudspeakers, and plan a stack (a subwoofer beside a top) as one speaker.
+   - Beyond masking (P2P §56.4, implemented): level and tone targets (P2P §19–§22), then per-band corrections once a device's filters are calibrated; validate the 3 ms trial cap. Start from the simulator's echo-safe margin for guests' loudspeakers, and plan a stack (a subwoofer beside a top) as one speaker.
+   - Phones apply their plan's band gains through a six-band filter bank that reconstructs the program at 0 dB (P2P §18), never above the level the user set.
    - Group activation at a shared instant, after the clock-authority decision; zone field deformation (P2P §46.5); pilot assignment (P2P §16).
    - Speaker roles (P2P §51): the planner classifies leaders, followers, islands, and groups, and sends followers a "follow" entry with a level cap; followers lock to the leaders' flow from their microphones (a contract change, after validation on real phones).
    - The per-band output check at join (P2P §52.3), with its per-band relevance in §9 reports and measured bands for Bluetooth routes; pilot descriptors shared through the helper or BLE (P2P §53.1); rate-matched detection with the `dsp` resampler, seeded by shared GNSS velocities, and a Doppler-robust code family or frequency pilot (P2P §53.3–§53.4).

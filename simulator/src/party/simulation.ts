@@ -24,7 +24,7 @@ import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world
 import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
-import { AlignmentClient, capabilitiesOf, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
+import { AlignmentClient, audibleTogether, capabilitiesOf, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
 import { nearbySets, type PartyFootprint } from './reach.ts';
 import { privatePeerMap, type LocatedPeer } from './peer-map.ts';
@@ -564,7 +564,7 @@ export class Simulation {
   /**
    * How the booth plays with the delays its devices accepted. A DJ-app PA plays at 0: the DJ app does
    * not feed it, so that is the only delay it accepts. The booth PA is the DJ's live sound, so it plays
-   * at its window minimum before any plan. Gains stay neutral until the planner sets them.
+   * at its window minimum before any plan. Each plays its accepted plan's band gains (P2P §56.4).
    */
   #plannedPlayback(): Map<string, Playback> {
     const playback = new Map<string, Playback>();
@@ -578,7 +578,8 @@ export class Simulation {
       const live = device.kind === 'pa' && this.#booth() ? 0 : null;
       const delayS = client ? client.targetDelayS() ?? live : live;
       if (delayS === null) continue;
-      playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id) });
+      const bandGainsDb = client?.targetBandGainsDb();
+      playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id), ...(bandGainsDb ? { bandGainsDb } : {}) });
     }
     if (following) {
       // Followers in the booth party play in step with the leaders' flow; they need no plan.
@@ -629,14 +630,12 @@ export class Simulation {
         if (isPrimary(arrival.kind as Path['kind'])) first.set(arrival.deviceId, Math.min(first.get(arrival.deviceId) ?? Infinity, arrival.timeS));
       }
       const times = [...first.values()];
-      return Math.round((Math.max(...times) - Math.min(...times)) * 1e6) / 1000;
+      return times.length < 2 ? 0 : Math.round((Math.max(...times) - Math.min(...times)) * 1e6) / 1000;
     };
     const result: AlignmentView['measuredPoints'] = [];
     for (const [deviceId, observations] of Object.entries(report.observations)) {
       const device = this.scene.devices.find((entry) => entry.id === deviceId);
-      const speakers = [...new Set(observations
-        .filter((observation) => observation.relevance >= DEFAULT_PLANNER_OPTIONS.minRelevance)
-        .map((observation) => observation.emitterId))].filter((id) => planned.has(id));
+      const speakers = audibleTogether(observations, (id) => (planned.has(id) ? planned.get(id)!.bandGainsDb : null), DEFAULT_PLANNER_OPTIONS.minRelevance);
       if (!device || speakers.length < 2) continue;
       const subset = (source: ReadonlyMap<string, Playback>) => new Map(speakers.map((id) => [id, source.get(id)!]));
       const unaligned = new Map(speakers.map((id) => [id, { delayS: 0, gainDb: 0, timingErrorS: planned.get(id)!.timingErrorS }]));

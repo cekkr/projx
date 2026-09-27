@@ -63,7 +63,9 @@ export function listenerTaps(scene: Scene, playback: ReadonlyMap<string, Playbac
     const byKey = new Map<string, Tap>();
     for (let band = 0; band < BAND_COUNT; band++) {
       const frequency = bandCentreHz(band);
-      const level = source.programLevelDb + play.gainDb + speakerResponseDb(source, frequency);
+      const bandGain = play.bandGainsDb?.[band];
+      if (bandGain === null) continue; // a muted band plays nothing
+      const level = source.programLevelDb + play.gainDb + (bandGain ?? 0) + speakerResponseDb(source, frequency);
       const seen = new Map<string, number>();
       for (const path of propagate(scene, source, point, frequency, { ground: true, reflections: true })) {
         const base = `${path.kind}:${path.via ?? ''}`;

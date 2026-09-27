@@ -99,6 +99,8 @@ export interface DeviceAlignment {
   targetDelayMs: number | null;
   /** Its delay now (it may be ramping), milliseconds. */
   delayMs: number | null;
+  /** The accepted plan's band gains (dB, null muted or unreproduced); null before a plan. */
+  bandGainsDb: Array<number | null> | null;
 }
 
 export class AlignmentClient {
@@ -107,6 +109,7 @@ export class AlignmentClient {
   #capabilities: SpeakerCapabilities;
   #acceptedVersion = 0;
   #lastPlan: SpeakerPlan | null = null;
+  #acceptedGainsDb: Array<number | null> | null = null;
   #rejection: string | null = null;
   #trajectory: DelayTrajectory | null = null;
   readonly #unsubscribe: () => void;
@@ -159,6 +162,7 @@ export class AlignmentClient {
     }
     this.#rejection = null;
     this.#acceptedVersion = plan.version;
+    this.#acceptedGainsDb = [...plan.bandGainDb];
     const now = this.#now();
     // Not playing yet: start at the target. Playing: ramp there without a jump.
     if (this.#trajectory) this.#trajectory.retarget(plan.delayNanos, now);
@@ -172,6 +176,11 @@ export class AlignmentClient {
     return this.#trajectory ? this.#trajectory.targetDelayNanos / 1e9 : null;
   }
 
+  /** The band gains of the plan it accepted last (dB, null when muted); null before one. */
+  targetBandGainsDb(): Array<number | null> | null {
+    return this.#acceptedGainsDb ? [...this.#acceptedGainsDb] : null;
+  }
+
   status(): DeviceAlignment {
     const now = this.#now();
     return {
@@ -180,10 +189,39 @@ export class AlignmentClient {
       reason: this.#rejection,
       targetDelayMs: this.#trajectory ? this.#trajectory.targetDelayNanos / 1e6 : null,
       delayMs: this.#trajectory ? this.#trajectory.delayNanos(now) / 1e6 : null,
+      bandGainsDb: this.targetBandGainsDb(),
     };
   }
 
   close(): void {
     this.#unsubscribe();
   }
+}
+
+/**
+ * The playing speakers audible together at a reporting microphone under their planned band gains, as
+ * the planner judges it (P2P §56.4): in some band, a speaker's reported relevance times its linear band
+ * gain, relative to the loudest playing contributor there, reaches `minRelevance`. `gainsOf` gives a
+ * speaker's band gains (dB, null muted; undefined neutral), or null when it does not play.
+ */
+export function audibleTogether(
+  observations: readonly Observation[],
+  gainsOf: (deviceId: string) => ReadonlyArray<number | null> | undefined | null,
+  minRelevance: number,
+): string[] {
+  const audible = new Set<string>();
+  for (let band = 0; band < BAND_COUNT; band++) {
+    const played = observations
+      .filter((observation) => observation.band === band && gainsOf(observation.emitterId) !== null)
+      .map((observation) => {
+        const gain = gainsOf(observation.emitterId)?.[band];
+        const linear = gain === null ? 0 : 10 ** ((gain ?? 0) / 20);
+        return { id: observation.emitterId, level: observation.relevance * linear };
+      });
+    const loudest = Math.max(0, ...played.map((entry) => entry.level));
+    for (const entry of played) {
+      if (loudest > 0 && entry.level / loudest >= minRelevance) audible.add(entry.id);
+    }
+  }
+  return [...audible];
 }

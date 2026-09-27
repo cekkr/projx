@@ -1,9 +1,15 @@
 // One session's alignment planner (docs/PROTOCOL.md §9.4): keeps the members' latest reports, solves
-// their common delays, and decides which plan entries to publish. Pure: the caller supplies the clock
-// (monotonic nanoseconds), runs solve() when dueAt() says so, and sends the results. The helper and the
-// DJ app (host-planner sessions) drive the same class.
+// their common delays and band gains, and decides which plan entries to publish. Pure: the caller
+// supplies the clock (monotonic nanoseconds), runs solve() when dueAt() says so, and sends the results.
+// The helper and the DJ app (host-planner sessions) drive the same class.
+//
+// The appointment field (P2P §56, the "waving delay"): the host plays at once, and where it dominates the
+// field is its sound cone. Elsewhere every microphone's appointment is the energy-weighted arrival of
+// what it hears (its local "now"), and each speaker's emission is placed so that its sound meets those
+// appointments wherever it goes, per band. What cannot be timed right at a point is equalized: that band
+// of the intruding speaker is attenuated until masked there (never boosted; muted below −24 dB).
 
-import { BAND_COUNT, neutralBandControls, roundHalfAwayFromZero } from './bands.ts';
+import { BAND_COUNT, MINIMUM_BAND_GAIN_DB, neutralBandControls, roundHalfAwayFromZero } from './bands.ts';
 import { solveDifferenceGraph, type GraphNode, type GraphRow, type GraphSolution } from './graph.ts';
 import type { AcousticAck, AcousticReport, SpeakerPlan } from './messages.ts';
 import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos, type TransitionLimits } from './transition.ts';
@@ -64,10 +70,27 @@ export interface PlannerOptions {
    */
   wavefrontMaxSigmaNanos: number;
   /**
+   * Largest lead of a speaker timed where its sound goes over the host's front at its own position
+   * (P2P §56.3): inside the precedence effect's fusion window, so the masked host still fuses with it.
+   */
+  wavefrontMaxLeadNanos: number;
+  /**
    * Observations below this relevance (about 12 dB under the loudest contributor) are masked at their
    * point: they neither constrain the solution nor need to be coherent there (P2P model §8 zones).
    */
   minRelevance: number;
+  /**
+   * Resolve an incoherent point by attenuating the intruding speaker's band until it is masked there
+   * (P2P §56.4), before excluding anyone. Off: delays only, neutral gains (the first §9 slice).
+   */
+  equalize: boolean;
+  /** Extra margin under `minRelevance` an equalized band is taken to, dB (keeps it masked, not at the edge). */
+  maskMarginDb: number;
+  /**
+   * Only an intruder is equalized: a contributor at least this much quieter than the other of an
+   * incoherent pair, dB. Equally loud speakers in conflict are a timing conflict, resolved by thinning.
+   */
+  intruderMarginDb: number;
   transition: TransitionLimits;
 }
 
@@ -82,7 +105,11 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   minIntervalNanos: 1_000_000_000,
   maxExclusions: 8,
   wavefrontMaxSigmaNanos: 10_000_000,
+  wavefrontMaxLeadNanos: 20_000_000,
   minRelevance: 0.25,
+  equalize: true,
+  maskMarginDb: 1,
+  intruderMarginDb: 3,
   transition: DEFAULT_TRANSITION_LIMITS,
 };
 
@@ -105,14 +132,44 @@ interface WavefrontHint {
   sigmaNanos: number;
 }
 
-interface WeightedObservation {
+/** A usable observation (a reporting emitter), tied to its (reporter, band) point node. */
+interface Observation {
   emitter: number;
+  reporter: number;
+  band: number;
   point: number;
   propagationNanos: number;
   sigmaNanos: number;
+  /** As reported: amplitude relative to the loudest contributor at the point, at neutral gains. */
   relevance: number;
+  /** exp(−age / T_valid). */
+  freshness: number;
+  /** κσ ≤ ε_t: precise enough to verify an alignment, so it may constrain the solution. */
+  precise: boolean;
+}
+
+/** An observation under the current band gains. */
+interface WeightedObservation extends Observation {
+  /** Relevance with the planned band gains applied (P2P §56.4). */
+  effective: number;
+  /** Its emitter still plays (not late or excluded). */
+  playing: boolean;
+  /** Playing and not masked: it constrains (precise) or guards (imprecise). */
+  counts: boolean;
+  /** Energy weight: effective² / (σ² + σ₀²) · freshness; 0 for guards and observations that do not count. */
   weight: number;
 }
+
+/** A pair of arrivals at one point that cannot be coherent. */
+interface Violation {
+  point: number;
+  band: number;
+  first: WeightedObservation;
+  second: WeightedObservation;
+}
+
+/** Linear band gains per participant: 1 at neutral, 0 when muted or unsupported. */
+type Gains = number[][];
 
 export class AcousticPlanner {
   readonly #options: PlannerOptions;
@@ -201,20 +258,25 @@ export class AcousticPlanner {
 
     const participants = [...this.#members.values()].filter((member) => member.report !== undefined);
     const indexOf = new Map(participants.map((member, index) => [member.peerId, index]));
-    const observations = this.#weightedObservations(participants, indexOf, nowNanos);
-    const wavefront = this.#wavefrontHints(participants, indexOf);
-    const pointCount = observations.reduce((max, observation) => Math.max(max, observation.point + 1), participants.length);
+    const all = this.#observations(participants, indexOf, nowNanos);
+    const pointCount = all.reduce((max, observation) => Math.max(max, observation.point + 1), participants.length);
     const nodes: GraphNode[] = participants.map((member) => this.#node(member, nowNanos));
     const hostIndex = participants.findIndex((member) => member.role === 'host');
     for (let point = participants.length; point < pointCount; point++) {
       nodes.push({});
     }
+    // Band gains start neutral (0 dB for supported bands) and only ever come down.
+    const gains: Gains = participants.map((member) => member.report!.bands.map((supported) => (supported ? 1 : 0)));
+    const attenuable = (index: number) => participants[index]!.role !== 'host' && nodes[index]!.fixed === undefined;
 
     // Speakers that would have to play earlier than their window allows (§10.2: delivery cannot keep
     // up with the wavefront there). They leave together, and do not count as exclusions.
     const late = new Set<number>();
     const excluded = new Set<number>();
     const out = new Set<number>();
+    // Speakers that will get no plan for want of an appointment (adrift components, lone speakers
+    // without a front in their window): silent, so they neither constrain nor mask anyone.
+    const quiet = new Set<number>();
     // Exclusions are limited per component as first connected, so thinning one crowd leaves the
     // others their own budget.
     let origin: readonly number[] | undefined;
@@ -222,9 +284,12 @@ export class AcousticPlanner {
     let solution: GraphSolution;
     let delays: Array<number | undefined>;
     let coherence: Coherence;
-    for (;;) {
+    let wavefront: Map<number, WavefrontHint>;
+    for (let pass = 0; ; pass++) {
+      const observations = this.#weighted(all, gains, new Set([...out, ...quiet]));
+      wavefront = this.#wavefrontHints(participants, observations);
       const rows: GraphRow[] = observations
-        .filter((observation) => !out.has(observation.emitter))
+        .filter((observation) => observation.weight > 0)
         // Band corrections are always zero in plans for now (§9.2), so ε drops out of the target.
         .map((observation) => ({ a: observation.emitter, b: observation.point, target: -observation.propagationNanos, weight: observation.weight }));
       // The wavefront anchors only components the host is not in; the host anchors its own.
@@ -247,9 +312,17 @@ export class AcousticPlanner {
         const component = solved.components[solved.componentOf[index]!]!;
         return component.status === 'solved' ? this.#published(member, solved.values[index]!) : undefined;
       });
-      coherence = this.#coherence(observations, out, solved.componentOf, delays);
-      if (coherence.incoherent.size === 0) {
+      const silent = this.#silent(participants, solved, wavefront, hostIndex, out);
+      if ([...silent].some((index) => !quiet.has(index)) && pass <= 64 + 8 * participants.length) {
+        for (const index of silent) quiet.add(index);
+        continue;
+      }
+      coherence = this.#coherence(observations, solved.componentOf, delays);
+      if (coherence.incoherent.size === 0 || pass > 64 + 8 * participants.length) {
         break;
+      }
+      if (options.equalize && this.#equalize(coherence.violations, observations, gains, attenuable, hostIndex)) {
+        continue;
       }
       const tooLate = participants
         .map((member, index) => ({ member, index }))
@@ -292,13 +365,24 @@ export class AcousticPlanner {
     const publish: Array<[Member, Omit<SpeakerPlan, 'version'>]> = [];
     const plan = (member: Member, delayNanos: number) => {
       const controls = neutralBandControls(member.report!.bands);
-      const entry = { delayNanos, bandGainDb: [...controls.gainsDb], bandDelayNanos: [...controls.delaysNanos] };
+      const linear = gains[indexOf.get(member.peerId)!]!;
+      const bandGainDb = controls.gainsDb.map((gain, band) => (gain === null ? null : gainDb(linear[band]!)));
+      const entry = { delayNanos, bandGainDb, bandDelayNanos: [...controls.delaysNanos] };
       if (!member.plan || !sameEntry(member.plan, entry)) {
         publish.push([member, entry]);
       }
     };
+    // A component that neither holds the host nor hears its sound (no wavefront) has no appointment to
+    // meet (P2P §56.5): it waits, rather than anchoring at 0 ahead of the host's sound. Without a host in
+    // the session, the tightest-member anchor stands (§9.4 step 3).
+    const hostComponent = hostIndex >= 0 ? solution.componentOf[hostIndex] : undefined;
+    const onFront = new Set<number>();
+    for (const index of wavefront.keys()) {
+      onFront.add(solution.componentOf[index]!);
+    }
     participants.forEach((member, index) => {
       const component = solution.components[solution.componentOf[index]!]!;
+      const adrift = hostIndex >= 0 && solution.componentOf[index] !== hostComponent && !onFront.has(solution.componentOf[index]!);
       if (late.has(index)) {
         member.state = 'late';
       } else if (excluded.has(index)) {
@@ -316,6 +400,8 @@ export class AcousticPlanner {
           member.state = 'wavefront';
           plan(member, this.#published(member, hint.delayNanos));
         }
+      } else if (adrift) {
+        member.state = 'unmeasured';
       } else if (component.status === 'infeasible') {
         member.state = 'infeasible';
       } else if (coherence.incoherent.has(solution.componentOf[index]!)) {
@@ -371,21 +457,21 @@ export class AcousticPlanner {
     this.#changedAt = nowNanos;
   }
 
-  /** Observations with a usable weight, each tied to its (reporter, band) point node. */
-  #weightedObservations(participants: readonly Member[], indexOf: ReadonlyMap<string, number>, nowNanos: number): WeightedObservation[] {
-    const { kappa, toleranceNanos, sigmaFloorNanos, validityNanos, minRelevance } = this.#options;
+  /**
+   * Every observation of a reporting emitter, each tied to its (reporter, band) point node. Masked and
+   * imprecise ones (κσ > ε_t) are kept: gains can unmask a contributor, and an imprecise observation
+   * cannot verify an alignment but still proves a gross misalignment (the echo guard, §9.4 step 5).
+   */
+  #observations(participants: readonly Member[], indexOf: ReadonlyMap<string, number>, nowNanos: number): Observation[] {
+    const { kappa, toleranceNanos, validityNanos } = this.#options;
     const points = new Map<number, number>();
-    const result: WeightedObservation[] = [];
+    const result: Observation[] = [];
     participants.forEach((member, reporter) => {
       const sinceReport = Math.max(0, nowNanos - member.reportedAt);
       for (const observation of member.report!.observations) {
         const emitter = indexOf.get(observation.peerId);
-        if (emitter === undefined || kappa * observation.sigmaNanos > toleranceNanos || observation.relevance < minRelevance) {
-          continue;
-        }
-        const variance = observation.sigmaNanos ** 2 + sigmaFloorNanos ** 2;
-        const weight = (observation.relevance / variance) * Math.exp(-(observation.ageNanos + sinceReport) / validityNanos);
-        if (!(weight > 0)) {
+        const freshness = Math.exp(-(observation.ageNanos + sinceReport) / validityNanos);
+        if (emitter === undefined || !(freshness > 0) || !(observation.relevance > 0)) {
           continue;
         }
         const key = reporter * BAND_COUNT + observation.band;
@@ -396,11 +482,14 @@ export class AcousticPlanner {
         }
         result.push({
           emitter,
+          reporter,
+          band: observation.band,
           point,
           propagationNanos: observation.propagationNanos,
           sigmaNanos: observation.sigmaNanos,
           relevance: observation.relevance,
-          weight,
+          freshness,
+          precise: kappa * observation.sigmaNanos <= toleranceNanos,
         });
       }
     });
@@ -408,43 +497,218 @@ export class AcousticPlanner {
   }
 
   /**
-   * Each speaker's wavefront from its observation of the host where the host is masked there (below
-   * `minRelevance`) and precise enough (§10.3), in the host's band nearest in precision: the host's
-   * delay plus the host-to-microphone time, minus the speaker's own loudspeaker-to-microphone time.
+   * Speakers that will get no plan however the rest is solved, so they play nothing (P2P §56.5): with a
+   * host in the session, a component that neither holds the host nor has a wavefront; and a speaker
+   * alone in its component without a wavefront inside its window.
    */
-  #wavefrontHints(participants: readonly Member[], indexOf: ReadonlyMap<string, number>): Map<number, WavefrontHint> {
+  #silent(participants: readonly Member[], solved: GraphSolution, wavefront: ReadonlyMap<number, WavefrontHint>, hostIndex: number, out: ReadonlySet<number>): Set<number> {
+    const silent = new Set<number>();
+    const hostComponent = hostIndex >= 0 ? solved.componentOf[hostIndex] : undefined;
+    const onFront = new Set<number>();
+    const speakersIn = new Map<number, number>();
+    participants.forEach((_, index) => {
+      if (wavefront.has(index)) onFront.add(solved.componentOf[index]!);
+      if (!out.has(index)) speakersIn.set(solved.componentOf[index]!, (speakersIn.get(solved.componentOf[index]!) ?? 0) + 1);
+    });
+    participants.forEach((member, index) => {
+      if (index === hostIndex || out.has(index)) {
+        return;
+      }
+      const component = solved.componentOf[index]!;
+      const alone = solved.components[component]!.status === 'isolated' || speakersIn.get(component) === 1;
+      const hint = wavefront.get(index);
+      const window = member.report!.delayWindow;
+      if (alone ? !hint || hint.delayNanos < window.minNanos || hint.delayNanos > window.maxNanos : hostIndex >= 0 && component !== hostComponent && !onFront.has(component)) {
+        silent.add(index);
+      }
+    });
+    return silent;
+  }
+
+  /**
+   * Every observation under the planned gains, relative to the loudest contributor that still plays at
+   * its point (listeners there hear whoever plays: a silent or attenuated speaker makes the others
+   * relatively louder). An observation `counts` when its emitter plays and it stays at or above
+   * `minRelevance`: precise ones then weigh effective² / (σ² + σ₀²) · freshness (energy, P2P §56.2),
+   * imprecise ones are guards (weight 0).
+   */
+  #weighted(all: readonly Observation[], gains: Gains, silent: ReadonlySet<number>): WeightedObservation[] {
+    const { sigmaFloorNanos, minRelevance } = this.#options;
+    const loudest = new Map<number, number>();
+    for (const observation of all) {
+      if (!silent.has(observation.emitter)) {
+        const level = observation.relevance * gains[observation.emitter]![observation.band]!;
+        loudest.set(observation.point, Math.max(loudest.get(observation.point) ?? 0, level));
+      }
+    }
+    return all.map((observation) => {
+      const played = loudest.get(observation.point) ?? 0;
+      const effective = played > 0 ? (observation.relevance * gains[observation.emitter]![observation.band]!) / played : 0;
+      const playing = !silent.has(observation.emitter);
+      const counts = playing && effective >= minRelevance;
+      const weight = counts && observation.precise
+        ? ((effective * effective) / (observation.sigmaNanos ** 2 + sigmaFloorNanos ** 2)) * observation.freshness
+        : 0;
+      return { ...observation, effective, playing, counts, weight };
+    });
+  }
+
+  /**
+   * Each speaker's wavefront (§10.3), when the host is masked at its own microphone: the host's delay
+   * plus the host's time to a microphone minus the speaker's own time to it, averaged over every
+   * microphone that hears the speaker and the host in the same band, weighted by the speaker's energy
+   * there. With its own microphone alone this is the host's front passing it; a speaker aimed away from
+   * its microphone is timed where its sound goes (P2P §56.3), at most `wavefrontMaxLeadNanos` ahead of
+   * its own front. A point where both are audible and precise is §9's to verify, not an average's.
+   */
+  #wavefrontHints(participants: readonly Member[], observations: readonly WeightedObservation[]): Map<number, WavefrontHint> {
     const hints = new Map<number, WavefrontHint>();
-    const host = participants.find((member) => member.role === 'host');
-    if (!host) {
+    const hostIndex = participants.findIndex((member) => member.role === 'host');
+    if (hostIndex < 0) {
       return hints;
     }
+    const host = participants[hostIndex]!;
+    const { minRelevance, wavefrontMaxSigmaNanos, sigmaFloorNanos } = this.#options;
     const hostDelay = host.plan?.delayNanos ?? host.report!.delayWindow.minNanos;
+    const usable = observations.filter((observation) => observation.sigmaNanos <= wavefrontMaxSigmaNanos);
+    const hostAt = new Map<number, WeightedObservation>();
+    for (const observation of usable) {
+      if (observation.emitter === hostIndex) {
+        hostAt.set(observation.point, observation);
+      }
+    }
     participants.forEach((member, index) => {
-      if (member === host) {
+      if (index === hostIndex) {
         return;
       }
-      let best: { propagationNanos: number; sigmaNanos: number; band: number } | undefined;
-      for (const observation of member.report!.observations) {
+      // Eligibility: a host observation at its own microphone, masked there, precise enough; in the
+      // band where it is most precise.
+      let own: WeightedObservation | undefined;
+      for (const observation of usable) {
         if (
-          observation.peerId === host.peerId &&
-          observation.relevance < this.#options.minRelevance &&
-          observation.sigmaNanos <= this.#options.wavefrontMaxSigmaNanos &&
-          (!best || observation.sigmaNanos < best.sigmaNanos)
+          observation.emitter === hostIndex &&
+          observation.reporter === index &&
+          observation.relevance < minRelevance &&
+          (!own || observation.sigmaNanos < own.sigmaNanos)
         ) {
-          best = observation;
+          own = observation;
         }
       }
-      if (!best || !indexOf.has(host.peerId)) {
+      if (!own) {
         return;
       }
-      const own = member.report!.observations.filter((observation) => observation.peerId === member.peerId);
-      const self = own.find((observation) => observation.band === best!.band) ?? own[0];
+      const selves = observations.filter((observation) => observation.reporter === index && observation.emitter === index);
+      const self = selves.find((observation) => observation.band === own!.band) ?? selves[0];
+      const ownVariance = own.sigmaNanos ** 2 + (self?.sigmaNanos ?? 0) ** 2;
+      const terms = [{ target: hostDelay + own.propagationNanos - (self?.propagationNanos ?? 0), variance: ownVariance, weight: 1 / (ownVariance + sigmaFloorNanos ** 2) }];
+      for (const heard of usable) {
+        if (heard.emitter !== index || heard.reporter === index) {
+          continue;
+        }
+        const hostThere = hostAt.get(heard.point);
+        if (!hostThere || (hostThere.relevance >= minRelevance && heard.effective >= minRelevance && hostThere.precise && heard.precise)) {
+          continue;
+        }
+        const variance = hostThere.sigmaNanos ** 2 + heard.sigmaNanos ** 2;
+        terms.push({
+          target: hostDelay + hostThere.propagationNanos - heard.propagationNanos,
+          variance,
+          weight: (heard.effective * heard.effective) / (variance + sigmaFloorNanos ** 2),
+        });
+      }
+      const total = terms.reduce((sum, term) => sum + term.weight, 0);
+      const averaged = terms.reduce((sum, term) => sum + term.weight * term.target, 0) / total;
       hints.set(index, {
-        delayNanos: hostDelay + best.propagationNanos - (self?.propagationNanos ?? 0),
-        sigmaNanos: Math.hypot(best.sigmaNanos, self?.sigmaNanos ?? 0),
+        // By the triangle inequality the average is never later than the front at its own position.
+        delayNanos: Math.max(averaged, terms[0]!.target - this.#options.wavefrontMaxLeadNanos),
+        sigmaNanos: Math.sqrt(terms.reduce((sum, term) => sum + term.weight * term.variance, 0) / total),
       });
     });
     return hints;
+  }
+
+  /**
+   * One equalization step (P2P §56.4): at every incoherent pair, the intruder is attenuated until it is
+   * masked at that point (under `minRelevance`, less the margin). Against the host, the speaker is the
+   * intruder, however loud (the host's zero-latency cone is the reference field); between two speakers,
+   * the one at least `intruderMarginDb` quieter than the other there (equally loud speakers are a timing
+   * conflict, thinned instead). It must be one the planner may attenuate (not the host, not one held in
+   * a transition), the point must not be its own microphone (its own listeners' now), and it must not
+   * be
+   * incoherent against another speaker at its own microphone in that band (two friends' phones, each
+   * loudest at its own microphone and late at the other's, would only cut each other down together: one
+   * is thinned instead).
+   * A cut below −24 dB mutes the band, as long as the speaker keeps another. Returns whether any gain came
+   * down.
+   */
+  #equalize(violations: readonly Violation[], observations: readonly WeightedObservation[], gains: Gains, attenuable: (index: number) => boolean, hostIndex: number): boolean {
+    const { minRelevance, maskMarginDb, intruderMarginDb } = this.#options;
+    const quieter = 10 ** (-intruderMarginDb / 20);
+    const byPoint = new Map<number, WeightedObservation[]>();
+    for (const observation of observations) {
+      if (observation.effective > 0) {
+        byPoint.set(observation.point, [...(byPoint.get(observation.point) ?? []), observation]);
+      }
+    }
+    // Speakers incoherent against another speaker at their own microphone, per band: never attenuated
+    // in that band.
+    const blocked = new Set<string>();
+    for (const violation of violations) {
+      if (violation.first.emitter === hostIndex || violation.second.emitter === hostIndex) {
+        continue;
+      }
+      for (const member of [violation.first, violation.second]) {
+        if (member.emitter === member.reporter) {
+          blocked.add(`${member.emitter}:${violation.band}`);
+        }
+      }
+    }
+    const target = minRelevance * 10 ** (-maskMarginDb / 20);
+    const cuts = new Map<string, { emitter: number; band: number; gain: number }>();
+    for (const violation of violations) {
+      const here = byPoint.get(violation.point)!;
+      let best: { emitter: number; gain: number } | undefined;
+      for (const [candidate, other] of [[violation.first, violation.second], [violation.second, violation.first]] as const) {
+        const key = `${candidate.emitter}:${violation.band}`;
+        if (
+          !attenuable(candidate.emitter) ||
+          blocked.has(key) ||
+          candidate.reporter === candidate.emitter ||
+          (other.emitter !== hostIndex && candidate.effective > other.effective * quieter)
+        ) {
+          continue;
+        }
+        // Masked when its level falls under the target times the loudest other playing contributor.
+        const others = Math.max(0, ...here.filter((o) => o.playing && o.emitter !== candidate.emitter).map((o) => o.relevance * gains[o.emitter]![o.band]!));
+        const gain = Math.min(gains[candidate.emitter]![violation.band]!, (target * others) / candidate.relevance);
+        if (!best || gain > best.gain) {
+          best = { emitter: candidate.emitter, gain };
+        }
+      }
+      if (best) {
+        const key = `${best.emitter}:${violation.band}`;
+        const current = cuts.get(key);
+        if (!current || best.gain < current.gain) {
+          cuts.set(key, { emitter: best.emitter, band: violation.band, gain: best.gain });
+        }
+      }
+    }
+    let changed = false;
+    for (const { emitter, band, gain } of cuts.values()) {
+      const current = gains[emitter]![band]!;
+      const db = gainDb(gain);
+      if (db === null) {
+        // Below the floor: mute the band, unless it is the speaker's last one.
+        if (gains[emitter]!.filter((value, other) => other !== band && value > 0).length > 0 && current > 0) {
+          gains[emitter]![band] = 0;
+          changed = true;
+        }
+      } else if (10 ** (db / 20) < current) {
+        gains[emitter]![band] = 10 ** (db / 20);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   #node(member: Member, nowNanos: number): GraphNode {
@@ -476,21 +740,22 @@ export class AcousticPlanner {
     return keep ? planned : rounded;
   }
 
-  /** Pairwise arrival check at every point (§9.4 step 5); masked contributors are already out. */
-  #coherence(
-    observations: readonly WeightedObservation[],
-    excluded: ReadonlySet<number>,
-    componentOf: readonly number[],
-    delays: ReadonlyArray<number | undefined>,
-  ): Coherence {
+  /**
+   * Pairwise arrival check at every point (§9.4 step 5), over the observations that count. Two precise
+   * arrivals must agree within ε_t with their uncertainty margin. A pair with an imprecise arrival (a
+   * guard) is incoherent only when it certainly misses: |Δt| − κσ > ε_t (an echo a coarse observation
+   * still proves).
+   */
+  #coherence(observations: readonly WeightedObservation[], componentOf: readonly number[], delays: ReadonlyArray<number | undefined>): Coherence {
     const { kappa, toleranceNanos } = this.#options;
     const byPoint = new Map<number, WeightedObservation[]>();
     for (const observation of observations) {
-      if (!excluded.has(observation.emitter) && delays[observation.emitter] !== undefined) {
+      if (observation.counts && delays[observation.emitter] !== undefined) {
         byPoint.set(observation.point, [...(byPoint.get(observation.point) ?? []), observation]);
       }
     }
     const violation = new Map<number, number>();
+    const violations: Violation[] = [];
     const incoherent = new Set<number>();
     const spreadByComponent = new Map<number, number>();
     for (const list of byPoint.values()) {
@@ -501,13 +766,19 @@ export class AcousticPlanner {
           const difference = Math.abs(
             delays[first.emitter]! + first.propagationNanos - (delays[second.emitter]! + second.propagationNanos),
           );
-          const excess = difference + kappa * Math.hypot(first.sigmaNanos, second.sigmaNanos) - toleranceNanos;
+          const margin = kappa * Math.hypot(first.sigmaNanos, second.sigmaNanos);
+          const precise = first.precise && second.precise;
+          const excess = precise ? difference + margin - toleranceNanos : difference - margin - toleranceNanos;
           const component = componentOf[first.emitter]!;
-          spreadByComponent.set(component, Math.max(spreadByComponent.get(component) ?? 0, difference));
+          if (precise) {
+            spreadByComponent.set(component, Math.max(spreadByComponent.get(component) ?? 0, difference));
+          }
           if (excess > 0) {
             incoherent.add(component);
+            incoherent.add(componentOf[second.emitter]!);
             violation.set(first.emitter, Math.max(violation.get(first.emitter) ?? 0, excess));
             violation.set(second.emitter, Math.max(violation.get(second.emitter) ?? 0, excess));
+            violations.push({ point: first.point, band: first.band, first, second });
           }
         }
       }
@@ -518,7 +789,7 @@ export class AcousticPlanner {
         maxAlignedSpread = Math.max(maxAlignedSpread ?? 0, spread);
       }
     }
-    return { violation, incoherent, maxAlignedSpread };
+    return { violation, violations, incoherent, maxAlignedSpread };
   }
 
   /**
@@ -556,6 +827,8 @@ export class AcousticPlanner {
 interface Coherence {
   /** Largest pair violation per speaker index. */
   violation: Map<number, number>;
+  /** Every incoherent pair, for equalization. */
+  violations: Violation[];
   /** Components with at least one violating pair. */
   incoherent: Set<number>;
   maxAlignedSpread: number | null;
@@ -583,6 +856,21 @@ function connectedTo(start: number, size: number, rows: readonly GraphRow[]): Se
     }
   }
   return reached;
+}
+
+/**
+ * A linear band gain as a plan's dB value: rounded down to 0.1 dB (never louder than computed), 0 at or
+ * above neutral, null (muted) below the −24 dB floor or at 0.
+ */
+function gainDb(linear: number): number | null {
+  if (!(linear > 0)) {
+    return null;
+  }
+  const db = Math.floor(20 * Math.log10(linear) * 10 + 1e-9) / 10;
+  if (db >= 0) {
+    return 0;
+  }
+  return db < MINIMUM_BAND_GAIN_DB ? null : db;
 }
 
 function sameEntry(plan: SpeakerPlan, entry: Omit<SpeakerPlan, 'version'>): boolean {

@@ -13,10 +13,11 @@ For a guided reading, start with the final sections: they develop the reasoning 
 | [§52 — Orientation and output routes](#orientation-and-routes) | Loudspeakers pointing anywhere (up included), Bluetooth speakers, and the per-band output check. |
 | [§53 — Shared pilots and rate-matched detection](#shared-pilots) | Inaudible pilots described over the network, FFT limits, and reading recordings faster or slower to match them. |
 | [§55 — Guests' loudspeakers](#guests-loudspeakers) | Speakers by power, aperture, and aim against the PA: where they echo, the echo-safe level, stacks, and far components. |
+| [§56 — The appointment field](#appointment-field) | The "waving delay": zero latency at the DJ, every listener's own "now", speakers timed where their sound goes, and per-band equalization by masking. Adopted in PROTOCOL §9. |
 
 ## 1. Objective
 
-**Status: proposed model; a first slice is adopted.** This document explores a spatial and multiband extension. The contract remains [PROTOCOL.md](PROTOCOL.md): its §9 adopts the six bands and bounded band controls (§13–§14, §19), measurement weights and the delay graph with its checks (§46.2–§46.7), quintic realignment (§47), and verify-then-execute plans (§48.2), with the helper as the default planner. Everything else here, including the formulas, structures, and pseudocode, introduces no wire messages or capabilities. The simulator has prototyped §51–§53 (speaker roles, orientation, output routes and checks, rate-matched detection); their numbers come from its first-order acoustic model, not from real devices.
+**Status: proposed model; a first slice is adopted.** This document explores a spatial and multiband extension. The contract remains [PROTOCOL.md](PROTOCOL.md): its §9 adopts the six bands and bounded band controls (§13–§14, §19), measurement weights and the delay graph with its checks (§46.2–§46.7), quintic realignment (§47), verify-then-execute plans (§48.2), and the appointment field with equalization by masking (§56), with the helper as the default planner. Everything else here, including the formulas, structures, and pseudocode, introduces no wire messages or capabilities. The simulator has prototyped §51–§53 (speaker roles, orientation, output routes and checks, rate-matched detection); their numbers come from its first-order acoustic model, not from real devices.
 
 Consider a distributed set of $N$ speakers $S=\{S_1,\ldots,S_N\}$ connected through a P2P network. Each speaker is described by:
 
@@ -3061,4 +3062,70 @@ Guests do not only bring phones. The simulator's catalogue (`simulator/src/world
 - **An echo-safe level.** The loudest gain that keeps strong echoes (a copy over 50 ms off, within 10 dB) on at most 1 % of the listeners puts the speaker's on-axis level at 1 m a fixed margin over the PA's level where it stands: about 22–24 dB aimed with the flow, 15 dB aimed back, 12–15 dB for an omnidirectional speaker, at 40, 80, and 160 m alike. This is a candidate first rule for the level optimizer (§19–§22), looser than §51's follower cap. A speaker that needs more than the −24 dB band-gain floor (a PA top or column 160 m out, a subwoofer 80 m out) cannot be made safe by a plan.
 - **Aim matters for what a speaker adds.** At its echo-safe level, a speaker aimed back at the PA reinforces almost nothing, while one aimed with the flow reinforces up to 13.5 % of the listeners around it. The output check (§52) fits an unknown speaker's axis only roughly (0° to 145° off with a generic pattern); fitting its aperture too is open.
 - **Routes the announce cannot use.** A subwoofer reproduces no announce band, and its own code seemed heard through a neighbour's cross-talk, 330 ms off; its output check timed it right. A route's latency should come from the output check whenever the two disagree.
-- **Stacks and far components.** A top and a subwoofer on two phones metres apart are incoherent like two friends' phones, and the planner excluded both. A component beyond the PA's announce, with no PA observation, was anchored at 0 ms: 0.39 s ahead of the PA's sound, which is audible there. Both are open planner decisions (see the root `AGENTS.md`, Known Gaps).
+- **Stacks and far components.** A top and a subwoofer on two phones metres apart are incoherent like two friends' phones, and the planner excluded both. A component beyond the PA's announce, with no PA observation, was anchored at 0 ms: 0.39 s ahead of the PA's sound, which is audible there. §56.5 resolves the second (such a component waits); the stack remains open (see the root `AGENTS.md`, Known Gaps).
+
+<a id="appointment-field"></a>
+
+## 56. The appointment field: zero latency at the DJ, a waving delay elsewhere
+
+Adopted, in its normative form, in [PROTOCOL.md §9.4 and §10.3](PROTOCOL.md#94-solving-the-common-delay-and-the-band-gains). The earlier sections time every speaker against one surface, the PA's wavefront $\Psi_h(\mathbf{x})=\tau_h(\mathbf{x})$: a single sound-speed cone. The simulator shows why that is not enough (§50, §55): a speaker on that cone is in step only downstream of itself, speakers point in every direction, and each band carries differently (bass travels and spreads, treble is absorbed and beams). This section replaces the single cone by a field of appointments that follows what listeners actually hear, and adds the one control that can fix what timing cannot: per-band level.
+
+### 56.1 Sound cones and local simultaneity
+
+An emission at $(\mathbf{s}_i,E_i)$ reaches $\mathbf{x}$ on its **sound cone** $t=E_i+\tau_i(\mathbf{x})$, with $\tau_i$ the travel time along the actual path (§5.2). Nothing a speaker does can reach a point before its cone. This is the causal structure relativity describes with light cones, with the speed of sound in the role of $c$, and the "relativistic-like" part of the model is exactly that: **there is no global "now"**. Each listener has its own present, the moment the program reaches it. There is no time dilation and no Lorentz transformation (§46.1): the medium is at rest and sound keeps its speed; only emission instants are planned.
+
+The DJ plays at once: the host's emission is fixed at $E_h=0$ (PROTOCOL §10.1), so around the PA the listeners' present is the PA's cone, $\Psi(\mathbf{x})=\tau_h(\mathbf{x})$. This is the **DJ zone**, with zero added latency. Speakers inside it whose program cannot arrive before the cone are `late` and silent (§54).
+
+### 56.2 The appointment: a listener's own "now"
+
+Away from the PA, a listener at $\mathbf{x}_k$ hears several arrivals $A_{ikb}=E_i+\tau_{ikb}$ per band $b$, at relative amplitudes $a_{ikb}$ (the relevance of PROTOCOL §9.3, under the planned gains). The ear weights them by energy, so the listener's **appointment** is their energy-weighted mean,
+
+$$
+\boxed{\psi_{kb}=\frac{\sum_i a_{ikb}^2\,A_{ikb}}{\sum_i a_{ikb}^2}},
+$$
+
+and the planner chooses the emissions that minimize the energy-weighted spread around it at every microphone:
+
+$$
+J=\sum_{k,b}\sum_i\frac{a_{ikb}^2}{\sigma_{ikb}^2+\sigma_0^2}\,\big(E_i+\tau_{ikb}-\psi_{kb}\big)^2 .
+$$
+
+These are the rows of PROTOCOL §9.4 with energy weights; the point nodes $\psi_{kb}$ are the appointments. The appointment field $\psi(\mathbf{x})$ is a surface of delays over the venue. It equals the PA's cone in the DJ zone; where one speaker dominates it follows that speaker's cone, rising at $1/c$ along its rays; between speakers it blends them. Seen against the PA's cone, $z(\mathbf{x})=\psi(\mathbf{x})-\tau_h(\mathbf{x})$ is zero in the DJ zone and **waves** around the speakers, rising upstream of one (its sound arrives after the PA's there) and dipping where one leads a masked PA, much as $z=\sin x+\sin y$ waves over a plane. The reference maps draw it for the hill and the garden ([`docs/graph`](graph/README.md), "the appointment field"). A plan moves the apex of each cone in time; it cannot bend a cone. Where cones of equal weight cross at the wrong time, no emission time fixes both sides (§46.6), and the remaining control is level.
+
+### 56.3 Direction: timing a speaker where its sound goes
+
+A speaker's own microphone describes only its own listeners. A boombox aimed back at the stage sends most of its sound upstream, to other microphones. So a speaker with no partner in the graph (a lone speaker on the PA's wavefront, PROTOCOL §10.3) is timed by every microphone that hears it together with the host:
+
+$$
+E_i=\frac{\sum_k w_{ik}\,\big(E_h+\tau_{hk}-\tau_{ik}\big)}{\sum_k w_{ik}},\qquad w_{ik}=\frac{a_{ik}^2}{\sigma_{hk}^2+\sigma_{ik}^2+\sigma_0^2},
+$$
+
+with its own microphone's term at full weight. The loudspeaker's aim and pattern (§5.1, §52) enter through $a_{ik}$, measured per band, not through a model. By the triangle inequality, $\tau_{hk}\ge\tau_h(\mathbf{s}_i)-\tau_{ik}$, each term lies between $\tau_h(\mathbf{s}_i)-2\tau_{ik}$ and the front at its own position $\tau_h(\mathbf{s}_i)$: the average is **never later** than the PA's front at the speaker, and only earlier by what its sound takes to reach the listeners it serves. It is kept at most 20 ms ahead of that front, inside the precedence effect's fusion window, so the masked PA still fuses with it (§51.3). In the festival, wavefront phones now play up to that many milliseconds ahead of the PA's front at their own position ([`simulator/RESULTS.md`](../simulator/RESULTS.md)).
+
+### 56.4 Equalization by masking
+
+Where two contributors audible together at a microphone cannot arrive together, a comb filter or an echo results (§51.2). The planner then attenuates the **intruder** in that band until it is masked there:
+
+$$
+\boxed{g_{ib}\le 20\log_{10}\!\Big(0.25\cdot10^{-1/20}\,\frac{\max_{j\ne i}a_{jkb}G_{jb}}{a_{ikb}}\Big)}\ \text{dB},
+$$
+
+12 dB and a 1 dB margin under the loudest other contributor that plays there (a ripple of 4.4 dB at most, §51.2). Against the host the speaker is always the intruder, however loud: the PA's zero-latency cone is the reference field. Between two speakers the intruder is the one at least 3 dB quieter; equally loud speakers in conflict are a timing conflict and one is thinned instead. A speaker is never cut for its own microphone (its own listeners' now), nor where it conflicts with another speaker at its own microphone (two friends' phones would only cut each other down together). The cut is per band, because bands carry differently: a boombox's 2–5 kHz beams back at the dance floor while its bass is buried under the PA's, so only that band is cut. A band a route cannot reproduce is already unsupported (the output check, §52.3). Hearing safety holds throughout: gains only ever come down, and a cut below −24 dB mutes the band (it is never compensated by raising another).
+
+Observations too imprecise to verify a 1 ms alignment ($\kappa\sigma>\varepsilon_t$) used to be dropped. That hid echoes: in the garden the stage-facing boombox, heard at the table speaker with 0.61 ms uncertainty, arrived 281 ms after the PA there, and nothing noticed. Such an observation is now an **echo guard**: it constrains nothing, but a pair with it fails when it certainly misses, $|\Delta t|-\kappa\sigma>\varepsilon_t$.
+
+### 56.5 No appointment, no plan
+
+A component that neither holds the host nor hears its sound has no appointment to meet: anchoring it at 0 put the garden's back lawn 0.39 s ahead of the PA's sound (§55). With a host in the session it now waits (`unmeasured`) until a host observation arrives, for example from the continuous refinement of PROTOCOL §7. Speakers that will get no plan (waiting, late, excluded, lone without a front) are silent: they neither constrain nor mask anyone, and the relevances at their microphones are taken relative to the loudest contributor that still plays, since their listeners hear whoever does.
+
+### 56.6 What the simulator shows
+
+Figures from the seeded scenes ([`simulator/RESULTS.md`](../simulator/RESULTS.md), [`docs/graph`](graph/README.md)):
+
+- **Garden.** The first §9 slice planned six guests at full level and left strong echoes (a copy over 50 ms late within 10 dB) on about 69 % of the lawn, against 8 % for the PA alone (measured before this change). With the echo guard alone, the planner keeps three guests and returns to the PA's own echoes; with equalization it keeps five (three with a band cut) at 12 %, and the table speaker's microphone goes from 281 ms to in step.
+- **Festival.** The same states within a few phones; strong echoes over the field fall slightly (about 11 % to 10 %), and equalization lets a few more phones play than delays alone.
+- **Hill.** Unchanged: the echoes upstream of its phones fall where no microphone listens. The planner verifies at microphones only (§5.2), so what it cannot hear it cannot equalize; the reference maps show those areas.
+
+### 56.7 Still open
+
+Level and tone targets beyond masking (§19–§22: bringing up quiet zones, balancing a phone's missing bass against the PA's), a group decision for crowds (§51.5), a stack as one speaker (§55), and listening points between microphones (followers of §51.3 sample the flow where they stand; a denser set of reporting microphones would let the planner see more of the field).

@@ -5,11 +5,14 @@
 import type { Dsp } from 'appx-dsp';
 import { coarseLocation, firstArrival, runCalibration } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
+import { DEFAULT_PLANNER_OPTIONS } from 'appx-node-helper/spatial';
+import { audibleTogether } from '../party/alignment.ts';
 import { planInProcess } from '../transport/compare.ts';
 import { AIMS, coverageAgainstPa, echoSafeGain, judgedAtHz, sweepScene, sweptSpeaker, type Aim, type Coverage } from '../world/coverage.ts';
 import { gardenScene } from '../world/garden.ts';
-import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
-import { devicePosition, propagate, sourceOf } from '../world/propagation.ts';
+import { arrivalsAt, PROGRAM_FREQUENCY_HZ, type Playback } from '../world/field.ts';
+import { devicePosition, isPrimary, micPosition, propagate, sourceOf, type Path } from '../world/propagation.ts';
+import { plannedPlayback } from './report.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, scaleClockSync, type Device, type Scene } from '../world/scene.ts';
 import { azimuthOf, coverageDirectivity, SPEAKER_MODELS, type SpeakerModelId } from '../world/speakers.ts';
 
@@ -34,6 +37,7 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
   const phones = scene.devices.filter((device) => device.kind === 'phone').map((device) => device.id);
   const planned = planInProcess(scene, report, phones, 'ideal', 'tcp');
   const withoutSub = planInProcess(scene, report, phones.filter((id) => id !== 'g7'), 'ideal', 'tcp');
+  const delaysOnly = planInProcess(scene, report, phones, 'ideal', 'tcp', { equalize: false });
   const pa = scene.devices.find((device) => device.kind === 'pa')!;
   const heardBy = (id: string) => Object.entries(report.observations)
     .filter(([receiver, list]) => receiver !== id && list.some((observation) => observation.emitterId === id)).length;
@@ -56,6 +60,7 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
       String(heardBy(device.id)),
       paHeardAt(device.id) ? 'yes' : 'no',
       `${state(planned, device.id)} ${delay(planned, device.id)}`.trim(),
+      planned.gains.has(device.id) ? gains(planned.gains.get(device.id)!) : '—',
       `${state(withoutSub, device.id)} ${delay(withoutSub, device.id)}`.trim(),
       ms(paArrivalAtLoudspeaker(scene, pa, device)),
     ];
@@ -67,9 +72,50 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
     '',
     '"Latency error": the round\'s estimate of the route\'s output latency minus the truth; an external route\'s is biased by its distance from the phone over c, which cancels in playback. "Bands": the §9 bands the output check measured / truly reproduced (40 Hz → 16 kHz). "Axis error": the axis fitted from the bands\' balance at the neighbours, from a generic portable speaker\'s pattern for an external route. "Heard at": other microphones with an observation of it. "PA heard": whether its own microphone timed the PA. "PA arrival": when the PA\'s sound reaches its loudspeaker (its wavefront).',
     '',
-    table(['Phone', 'Plays through', 'Power', 'Aperture', 'Aim', 'Latency error', 'Bands', 'Axis error', 'Heard at', 'PA heard', 'Planned', 'Planned without the sub', 'PA arrival'], rows),
+    table(['Phone', 'Plays through', 'Power', 'Aperture', 'Aim', 'Latency error', 'Bands', 'Axis error', 'Heard at', 'PA heard', 'Planned', 'Band gains', 'Planned without the sub', 'PA arrival'], rows),
+    '',
+    '"Band gains": the plan\'s gain per §9 band, dB (0 neutral, − not reproduced or muted): the planner cuts a band where that speaker cannot be timed right and would otherwise be heard (P2P §56.4).',
+    '',
+    '### Where §9 aligned in the garden',
+    '',
+    'At every reporting microphone, the true spread of the first arrivals of the playing speakers audible together there under their planned band gains, with equalization, with delays only (`equalize: false`, the first §9 slice with the echo guard), and unaligned. An empty cell: fewer than two speakers audible together there.',
+    '',
+    table(['Microphone', 'With equalization', 'Delays only', 'Unaligned'], gardenPoints(scene, report, planned, delaysOnly)),
     '',
   ];
+}
+
+/** Per reporting microphone: the audible speakers and their spread under two plans, and unaligned. */
+function gardenPoints(scene: Scene, report: Parameters<typeof plannedPlayback>[1], equalized: ReturnType<typeof planInProcess>, delaysOnly: ReturnType<typeof planInProcess>): string[][] {
+  const withEq = plannedPlayback(scene, report, equalized.delays, equalized.gains);
+  const without = plannedPlayback(scene, report, delaysOnly.delays, delaysOnly.gains);
+  // Unaligned: the same speakers as with equalization, every one at 0 and neutral gains.
+  const unaligned = new Map([...withEq].map(([id, play]): [string, Playback] => [id, { delayS: 0, gainDb: 0, timingErrorS: play.timingErrorS }]));
+  const cell = (deviceId: string, playback: ReadonlyMap<string, Playback>) => {
+    const speakers = audibleTogether(report.observations[deviceId]!, (id) => (playback.has(id) ? playback.get(id)!.bandGainsDb : null), DEFAULT_PLANNER_OPTIONS.minRelevance);
+    if (speakers.length < 2) return '';
+    const subset = new Map(speakers.map((id) => [id, playback.get(id)!]));
+    const device = scene.devices.find((entry) => entry.id === deviceId)!;
+    const first = new Map<string, number>();
+    for (const arrival of arrivalsAt(scene, subset, micPosition(scene, device), undefined, {})) {
+      if (isPrimary(arrival.kind as Path['kind'])) first.set(arrival.deviceId, Math.min(first.get(arrival.deviceId) ?? Infinity, arrival.timeS));
+    }
+    const times = [...first.values()];
+    const spread = times.length < 2 ? 0 : (Math.max(...times) - Math.min(...times)) * 1000;
+    return `${fixed(spread, 2)} ms (${speakers.map((id) => nameOrId(scene, id)).join(', ')})`;
+  };
+  return Object.keys(report.observations)
+    .map((id) => [nameOrId(scene, id), cell(id, withEq), cell(id, without), cell(id, unaligned)])
+    .filter((row) => row.slice(1).some((value) => value !== ''));
+}
+
+function nameOrId(scene: Scene, id: string): string {
+  return scene.devices.find((device) => device.id === id)?.name ?? id;
+}
+
+/** A plan's band gains, "0 / −4.9 / …" with "−" for a muted or unreproduced band. */
+function gains(values: ReadonlyArray<number | null>): string {
+  return values.map((value) => (value === null ? '−' : value === 0 ? '0' : fixed(value, 1))).join(' / ');
 }
 
 /** "90° × 50°", from the catalogue's nominal coverage; a phone's own loudspeaker is a cardioid. */

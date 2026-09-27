@@ -633,6 +633,10 @@ function renderDevicePanel() {
   const plan = state.alignment.devices[device.id];
   if (plan) {
     items.push(['§9 plan', plan.state === 'accepted' ? `v${plan.planVersion}: +${plan.targetDelayMs.toFixed(2)} ms (now ${plan.delayMs.toFixed(2)})` : plan.state === 'rejected' ? `refused v${plan.planVersion}: ${plan.reason}` : `none (${plan.plannerState ?? 'waiting'})`]);
+    // Band gains (equalization, P2P §56.4): 0 neutral, − not reproduced or muted.
+    if (plan.state === 'accepted' && plan.bandGainsDb) {
+      items.push(['Band gains', plan.bandGainsDb.map((gain) => (gain === null ? '−' : gain === 0 ? '0' : gain.toFixed(1))).join(' / ') + ' dB']);
+    }
   }
   const color = state.report?.announce?.colors[device.id];
   if (color) items.push(['Announce', `slot ${color.slot + 1}, code ${color.code}, +${(color.offsetS * 1000).toFixed(0)} ms`]);

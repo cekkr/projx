@@ -8,6 +8,7 @@ import { DEFAULT_PLANNER_OPTIONS, type AcousticStatus } from 'appx-node-helper/s
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
+import { audibleTogether } from '../party/alignment.ts';
 import { compareDelivery, distanceFromPa, planInProcess, wavefrontDelays, type DeliveryOutcome } from '../transport/compare.ts';
 import { DELIVERY_MODES, TRANSPORTS } from '../transport/delivery.ts';
 import { arrivalsAt, type Playback } from '../world/field.ts';
@@ -42,7 +43,7 @@ function hillSection(dsp: Dsp): string[] {
   const ranged = report.pairs.filter((pair) => pair.estimatedM !== null && !pair.rejected);
   const errors = ranged.map((pair) => Math.abs(pair.errorM!)).sort((a, b) => a - b);
   const latencies = report.devices.map((device) => device.latency.errorMs).filter((value) => value !== null).map(Math.abs).sort((a, b) => a - b);
-  const playback = plannedPlayback(scene, report, planned.delays);
+  const playback = plannedPlayback(scene, report, planned.delays, planned.gains);
   const points = measuredPoints(scene, report, playback);
   return [
     '## Hill',
@@ -165,14 +166,23 @@ function deliveryTable(outcomes: readonly DeliveryOutcome[]): string {
     ]));
 }
 
-/** How the planned devices play: their plan (the PA at 0 without one), with clock and latency errors. */
-export function plannedPlayback(scene: Scene, report: CalibrationReport, delays: ReadonlyMap<string, number>): Map<string, Playback> {
+/**
+ * How the planned devices play: their plan's delay (the PA at 0 without one) and band gains, with clock
+ * and latency errors.
+ */
+export function plannedPlayback(
+  scene: Scene,
+  report: CalibrationReport,
+  delays: ReadonlyMap<string, number>,
+  gains: ReadonlyMap<string, ReadonlyArray<number | null>> = new Map(),
+): Map<string, Playback> {
   const playback = new Map<string, Playback>();
   for (const device of scene.devices) {
     const delay = delays.get(device.id) ?? (device.kind === 'pa' ? 0 : undefined);
     if (device.kind === 'reference' || delay === undefined) continue;
     const latencyError = (report.devices.find((entry) => entry.id === device.id)?.latency.errorMs ?? 0) / 1000;
-    playback.set(device.id, { delayS: delay, gainDb: 0, timingErrorS: device.syncErrorS - latencyError });
+    const bandGainsDb = gains.get(device.id);
+    playback.set(device.id, { delayS: delay, gainDb: 0, timingErrorS: device.syncErrorS - latencyError, ...(bandGainsDb ? { bandGainsDb } : {}) });
   }
   return playback;
 }
@@ -186,15 +196,15 @@ function measuredPoints(scene: Scene, report: CalibrationReport, planned: Readon
       if (isPrimary(arrival.kind as Path['kind'])) first.set(arrival.deviceId, Math.min(first.get(arrival.deviceId) ?? Infinity, arrival.timeS));
     }
     const times = [...first.values()];
-    return (Math.max(...times) - Math.min(...times)) * 1000;
+    return times.length < 2 ? 0 : (Math.max(...times) - Math.min(...times)) * 1000;
   };
   const points: Array<{ deviceId: string; speakers: string[]; plannedMs: number; unalignedMs: number }> = [];
   for (const [deviceId, observations] of Object.entries(report.observations)) {
-    const speakers = [...new Set(observations.filter((observation) => observation.relevance >= DEFAULT_PLANNER_OPTIONS.minRelevance)
-      .map((observation) => observation.emitterId))].filter((id) => planned.has(id));
+    const gainsOf = (id: string) => (planned.has(id) ? planned.get(id)!.bandGainsDb : null);
+    const speakers = audibleTogether(observations, gainsOf, DEFAULT_PLANNER_OPTIONS.minRelevance);
     if (speakers.length < 2) continue;
     const subset = new Map(speakers.map((id) => [id, planned.get(id)!]));
-    const unaligned = new Map(speakers.map((id) => [id, { ...planned.get(id)!, delayS: 0 }]));
+    const unaligned = new Map(speakers.map((id) => [id, { delayS: 0, gainDb: 0, timingErrorS: planned.get(id)!.timingErrorS }]));
     points.push({ deviceId, speakers, plannedMs: spreadAt(deviceId, subset), unalignedMs: spreadAt(deviceId, unaligned) });
   }
   return points;
