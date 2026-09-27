@@ -194,8 +194,12 @@ public struct ArrivalObservation: Sendable, Equatable {
 public struct AcousticReport: Sendable, Equatable {
     public let capabilities: SpeakerCapabilities
     public let observations: [ArrivalObservation]
+    /// The device listened for the host's program at its microphone and found it under its noise: the
+    /// host is inaudible here, not merely unmeasured, so the planner may relay it (P2P §57.2). Sent only
+    /// when true.
+    public let hostInaudible: Bool
 
-    public init(capabilities: SpeakerCapabilities, observations: [ArrivalObservation]) {
+    public init(capabilities: SpeakerCapabilities, observations: [ArrivalObservation], hostInaudible: Bool = false) {
         precondition(observations.count <= AcousticLimits.maxObservations, "too many observations")
         precondition(
             Set(observations.map { "\($0.band):\($0.peerId)" }).count == observations.count,
@@ -203,10 +207,19 @@ public struct AcousticReport: Sendable, Equatable {
         )
         self.capabilities = capabilities
         self.observations = observations
+        self.hostInaudible = hostInaudible
     }
 
     /// The `acoustic.report` message, without `v`, which the helper transport adds.
     public var message: [String: Any] {
+        var message = body
+        if hostInaudible {
+            message["hostInaudible"] = true
+        }
+        return message
+    }
+
+    private var body: [String: Any] {
         [
             "type": "acoustic.report",
             "delayWindow": ["minNanos": capabilities.minDelayNanos, "maxNanos": capabilities.maxDelayNanos],

@@ -92,7 +92,7 @@ This optional shape is implemented by the browser preview and simulator. Native 
 
 - **Params:** none.
 - **Result:** `{ "location": "searching" | "ready" | "denied" | "unavailable", "sets": [set], "joined": null | set + { "sync": "joining" | "calibrating" | "in_sync" | "covered" } }`.
-  - `sync`: `joining` until the helper accepts the phone; `calibrating` while it is measured or waits for a plan; `in_sync` while it plays an accepted plan (or follows the flow); `covered` when the planner found it `late` ([`PROTOCOL.md` §10.2](PROTOCOL.md#102-delivery-bound-and-the-live-zone)): it stays silent because the PA reaches its listeners before its program could. An unknown value reads as `joining`.
+  - `sync`: `joining` until the helper accepts the phone; `calibrating` while it is measured or waits for a plan; `in_sync` while it plays an accepted plan (or follows the flow), on the PA's wavefront or relaying beyond its reach ([`PROTOCOL.md` §10.5](PROTOCOL.md#105-the-relay-field-a-plateau-and-waves-beyond-the-pas-reach-p2p-57)); `covered` when the planner found it `late` ([`PROTOCOL.md` §10.2](PROTOCOL.md#102-delivery-bound-and-the-live-zone)): it stays silent because the PA reaches its listeners before its program could. An unknown value reads as `joining`.
   - `sets` is ordered nearest first, and `reachable` follows the reach rule of `PROTOCOL.md` §8.
   - Native requests location permission when discovery starts, not earlier.
 - **Polling:** the screen calls it every 2 s while visible. A later version may push updates instead.

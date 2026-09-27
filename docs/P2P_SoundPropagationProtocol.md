@@ -3044,7 +3044,7 @@ Results for a phone dancing at 1.2 m/s in the simulator's quiet field:
 
 ## 54. Delay budget, the live zone, and hybrid delivery
 
-The adopted, normative form of this section is [`PROTOCOL.md` §10](PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented). The simulator's festival scene (130 phones, out to about 1 km) measured it; the figures are generated in [`simulator/RESULTS.md`](../simulator/RESULTS.md):
+The adopted, normative form of this section is [`PROTOCOL.md` §10](PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented). §57 revises its growing wavefront beyond the PA's reach (the relay field). The simulator's festival scene (130 phones, out to about 1 km) measured it; the figures are generated in [`simulator/RESULTS.md`](../simulator/RESULTS.md):
 
 - **The PA plays at once, and the network gets the time sound takes.** A speaker plays when the PA's wavefront passes it, so its delay grows with its distance: about 0.3 s at 100 m, 1.5 s at 500 m, and 2.9 s at 1 km, within 0.8 ms of the PA's true arrival. Every delay stays inside a 3 s budget.
 - **The live zone.** Near the PA, the wavefront arrives before the program can. Phones there are `late`, and the PA covers them. No phone plays within 50 m, and phones are late out to about 130 m; over a crowded cell alone with TCP, phones with bad links were late up to 436 m.
@@ -3129,3 +3129,66 @@ Figures from the seeded scenes ([`simulator/RESULTS.md`](../simulator/RESULTS.md
 ### 56.7 Still open
 
 Level and tone targets beyond masking (§19–§22: bringing up quiet zones, balancing a phone's missing bass against the PA's), a group decision for crowds (§51.5), a stack as one speaker (§55), and listening points between microphones (followers of §51.3 sample the flow where they stand; a denser set of reporting microphones would let the planner see more of the field).
+
+<a id="relay-field"></a>
+
+## 57. The relay field: zero latency at the DJ, a plateau and waves beyond the PA's reach
+
+Adopted, in its normative form, in [PROTOCOL.md §9.4 and §10.5](PROTOCOL.md#105-the-relay-field-a-plateau-and-waves-beyond-the-pas-reach-p2p-57). §54 and §56 time every speaker without the host on the host's wavefront, so the delay grows with the distance: $\tau_h(\mathbf{x})=|\mathbf{x}-\mathbf{s}_h|/c$ is 2.9 s at 1 km and 8.7 s at 3 km. That fits a festival field; it does not fit a party spread over kilometres of countryside, where the PA's sound fades long before the party ends and the speakers next to a listener are what it hears. The relay field keeps the DJ zone and replaces the unbounded cone by a **plateau** with **waves**.
+
+### 57.1 The plateau and relay zones
+
+Let $w_i$ be speaker $i$'s wavefront (§56.3, PROTOCOL §10.3). Around the PA every speaker keeps $E_i=w_i$ while $w_i\le P$, the **plateau** or "right average delay":
+
+$$
+P=\min\!\Big(P_{\max},\ \max\big(P_0,\ Q_{0.9}\{m_i : i\ \text{relays}\}\big)\Big),\qquad P_0=600\ \text{ms},\ P_{\max}=1.5\ \text{s},
+$$
+
+with $m_i$ the speaker's window minimum (its delivery bound, §54): the plateau rises when the relayed speakers' delivery needs more, "1.5 s if needed", and never further. Beyond it, speakers that hear the host faint (§57.2) and hear each other at all ($a\ge 0.01$, −40 dB, at some microphone, even masked) form a **relay zone** $Z$, which plays on the host's wavefront *shifted as a whole*:
+
+$$
+E_i=w_i+A_Z-\bar w_Z,\qquad \bar w_Z=\frac{\sum_{j\in Z} w_j/\sigma_j^2}{\sum_{j\in Z}1/\sigma_j^2},\qquad A_Z=\operatorname{clamp}\big(\min(\bar w_Z,P);\ \max_j(m_j-w_j+\bar w_Z),\ \min_j(P_{\max}-w_j+\bar w_Z)\big).
+$$
+
+Inside a zone the delays keep the PA's geometry (one consistent cone, so listeners downstream of two of its speakers hear them together, as on the PA's cone); from zone to zone the anchor resets to the plateau. The local "now" (§56.2) then rises from zero at the DJ to the plateau and **waves** around it beyond: it dips at a zone's loudest speakers and rises to a crest where zones meet, a sawtooth of shifted cones that energy weighting smooths. This is the "mixed delay wave function" the waving-delay picture of §56 anticipated with $z=\sin x+\sin y$; measured, it is closer to an egg-crate of cones ([`docs/graph`](graph/README.md), "Countryside: the waving delay beyond the ridge").
+
+Inside a zone the planner also lets masked neighbours count by their energy: an observation with $0.01\le a<0.25$ between two relaying speakers adds the row $E_i-\psi_{kb}\approx-\tau_{ikb}$ with weight $a_{\rm eff}^2/(\sigma^2+\sigma_0^2)$, without a coherence check. At a phone's microphone its own sound dominates, so a boombox heard there at −20 dB weighs 1 % of the phone's own row: enough to pull a quiet phone onto the boombox's cone, too little to move the boombox. This is the "autocompensation" of the relay field: a near, loud speaker has more influence than a far, quiet one.
+
+### 57.2 A faint host
+
+A speaker hears the host **faint** when, in most of the bands it is heard in (at its own microphone and wherever else it counts), the host's relevance at every such point is under $\rho_r=0.01$. Relevance is referred to a listener 1 m from a phone's loudspeaker (PROTOCOL §9.3), so −40 dB there leaves the host's late copy about 20 dB under the phone within 10 m of it. The decision is per band because bands carry differently: 2.5 km out the PA's treble is gone (air absorption), its mids are at −50 dB, and its bass still carries (it diffracts over hills and is barely absorbed), so a relaying speaker hears the host faint in its own bands while the bass remains the PA's.
+
+A member that finds no host at all cannot time it, and "not measured" (an announce that did not carry, the garden of §55) is not "inaudible". The report says which: `hostInaudible` (PROTOCOL §9.3) means the member correlated the known program for seconds (§7's continuous refinement) and found it under its noise in every band. Such a member relays with no front of its own; without the flag it waits (§56.5).
+
+### 57.3 The ceiling and the relay guard
+
+Where the host is still heard (not faint) the speaker follows its wavefront up to $P_{\max}$ and stops there; every speaker's window is capped at $\max(P_{\max},m_i)$, so a pair with an audible host past the ceiling fails and is equalized (§56.4). A relayed speaker is off the host's front; wherever it is heard and the host is still audible there ($a_h\ge\rho_r$, yet masked, so §9's pairs do not see it) and the two certainly miss each other ($|\Delta t|-\kappa\sigma>\varepsilon_t$), that band of the speaker is cut until the host masks it:
+
+$$
+g_{ib}\le 20\log_{10}\!\Big(0.25\cdot10^{-1/20}\,\frac{\max_{j\ne i}a_{jkb}G_{jb}}{a_{ikb}}\Big)\ \text{dB}.
+$$
+
+This is the per-band volume change the environment calls for: 1 km from a PA the speaker's low and mid bands, which the PA still reaches, are cut, and its treble, which the air took from the PA, keeps playing. Below −24 dB the band is muted; the speaker's last band stays at −24 dB (lowered, not silenced).
+
+### 57.4 Lowered, not excluded
+
+§9's first slice excluded the worst speaker of an incoherent component (§54: one of each group of friends). The relay field lowers it instead: in every band where it fails a pair, down to masked at each failing point, its own microphone included (its listeners then hear the neighbour it conflicted with). It keeps playing, and its masked observations still time it (their energy is small, so it does not move the others); if that timing would put it before its window opens (its sound goes upstream, towards the host), it is `late`. Only a speaker that cannot be lowered any further is excluded. A speaker whose delivery promises nothing (a window that is a single instant) is `late` and no longer pins its component to that instant.
+
+The DJ zone is unchanged: near the PA a phone whose program cannot arrive before the PA's sound stays `late` and silent, since playing after the PA's front there would be an echo, however low.
+
+### 57.5 What the simulator shows
+
+The countryside scene (200 devices over 3 km: a valley with hills, a ridge at 1.4 km, two hamlets of stone houses, 198 phones in groups of friends, 30 of them on guests' loudspeakers; oracle calibration per band; [`simulator/RESULTS.md`](../simulator/RESULTS.md#countryside), [`docs/graph`](graph/README.md)):
+
+- **Everyone plays within 1.5 s.** Following the PA's wavefront, 49 of 198 phones play (69 excluded, 48 over the budget) and 8 of the 30 guests' loudspeakers; with the relay field, 158 play (129 of them lowered in some band) and 29 of the 30. The longest delay falls from 3 s to 1.5 s, and beyond 1 km listeners hear the program a median 1.07 s after the DJ (3.8 s before, and up to 8.7 s).
+- **The delay waves.** Beyond the ridge the relayed zones play 0.4–0.94 s after the DJ, and the local now over the party ground there spans 0.7–1.6 s: a crest between zones, a dip at each.
+- **Lowering is what makes it possible.** With the relay field but exclusion instead of lowering, only 44 phones play and the far valley's local now goes back to 3.6 s.
+- **Echoes are the price.** Strong echoes (a copy over 50 ms late within 10 dB) cover 51 % of the party ground against 18 % before, when most of it was silent, and 24 % of the listeners 3 m from a phone against 15 %; the music reaches 60 dB for 91 % of those listeners against 60 %. Between groups a few tens of metres apart that no microphone hears together, copies arrive up to their distance over $c$ apart, and a hamlet's facades add their own reflections. With a 1.5 s ceiling the PA's late copy adds echoes 0.6–1.5 km out, where it still carries; a 3 s ceiling and a 1.5 s plateau bring the party ground's strong echoes from 51 % to 46 %, and leave the ones between speakers.
+- **The festival** (130 phones out to 1.1 km, where the PA carries): phones past 500 m stop at the ceiling with the bands the PA still reaches cut, the parking lot relays at 0.6 s instead of being over the budget, and groups of friends are lowered rather than thinned (4 excluded instead of 23).
+
+### 57.6 Still open
+
+- **Level targets between zones** (§19–§22). Only one source's cone is consistent everywhere; with many comparable speakers the only remedy for the echoes between them is level: each listener dominated by one speaker by 10 dB or more. The microphones sit at the speakers, so the planner does not see the listeners between zones; a coverage rule (each zone's level where its neighbours begin) or more reporting microphones is needed.
+- **Rhythm across bands.** Relevance is relative per band, so the planner cannot weigh a far PA's bass rumble (seconds late) against a relayed speaker's mids. Reports would need each band's level above the noise.
+- **The ceiling.** 1.5 s keeps delays short but puts the PA's late copy against speakers 0.6–1.5 km out wherever it still carries; a longer ceiling there, or a gentler ramp from the wavefront to the plateau, remains to be compared by ear.
+- **Dense crowds** (§51.5) remain: lowering keeps friends' phones playing but does not align them.

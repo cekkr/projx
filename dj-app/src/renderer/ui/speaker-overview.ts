@@ -25,6 +25,7 @@ export function summarizeSpeakers(status: PartyStatus): {
     switch (alignment?.state) {
       case 'aligned':
       case 'wavefront':
+      case 'relay':
         if (alignment.ackedVersion >= alignment.planVersion) counts.ready++;
         else counts.waiting++;
         // Excluded and stale members' old delays are not active plans for this overview.

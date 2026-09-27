@@ -37,7 +37,7 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
   const phones = scene.devices.filter((device) => device.kind === 'phone').map((device) => device.id);
   const planned = planInProcess(scene, report, phones, 'ideal', 'tcp');
   const withoutSub = planInProcess(scene, report, phones.filter((id) => id !== 'g7'), 'ideal', 'tcp');
-  const delaysOnly = planInProcess(scene, report, phones, 'ideal', 'tcp', { equalize: false });
+  const delaysOnly = planInProcess(scene, report, phones, 'ideal', 'tcp', { equalize: false, thinByLevel: false });
   const pa = scene.devices.find((device) => device.kind === 'pa')!;
   const heardBy = (id: string) => Object.entries(report.observations)
     .filter(([receiver, list]) => receiver !== id && list.some((observation) => observation.emitterId === id)).length;
@@ -78,7 +78,7 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
     '',
     '### Where §9 aligned in the garden',
     '',
-    'At every reporting microphone, the true spread of the first arrivals of the playing speakers audible together there under their planned band gains, with equalization, with delays only (`equalize: false`, the first §9 slice with the echo guard), and unaligned. An empty cell: fewer than two speakers audible together there.',
+    'At every reporting microphone, the true spread of the first arrivals of the playing speakers audible together there under their planned band gains, with equalization, with delays only (`equalize: false, thinByLevel: false`, the first §9 slice with the echo guard), and unaligned. An empty cell: fewer than two speakers audible together there.',
     '',
     table(['Microphone', 'With equalization', 'Delays only', 'Unaligned'], gardenPoints(scene, report, planned, delaysOnly)),
     '',

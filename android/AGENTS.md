@@ -182,7 +182,7 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/AppXCore/So
 
 ### [`core/src/main/kotlin/com/appx/core/AcousticPlan.kt`](core/src/main/kotlin/com/appx/core/AcousticPlan.kt)
 
-`PlanRejection` (serialize `wireName`), `AcousticLimits`, `SpeakerCapabilities`, `SpeakerPlan.parse` (plain `Map`/`List` values as `JsonMaps` delivers them), `PlanAck`, `PlanDecision`, `PlanAcceptance`, `ArrivalObservation`, and `AcousticReport`. It mirrors [`AcousticPlan.swift`](../ios/Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift).
+`PlanRejection` (serialize `wireName`), `AcousticLimits`, `SpeakerCapabilities`, `SpeakerPlan.parse` (plain `Map`/`List` values as `JsonMaps` delivers them), `PlanAck`, `PlanDecision`, `PlanAcceptance`, `ArrivalObservation`, and `AcousticReport` (with the optional `hostInaudible`, in `message` only when true: the device found the host's program under its noise, P2P §57.2). It mirrors [`AcousticPlan.swift`](../ios/Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift).
 
 - **Tests:** [`AcousticPlanTest.kt`](core/src/test/kotlin/com/appx/core/AcousticPlanTest.kt).
 

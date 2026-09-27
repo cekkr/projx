@@ -41,14 +41,17 @@ test('more than a hundred phones join the stage party and the helper plans every
     const phones = simulation.parties().find((party) => party.booth)?.phoneIds.length ?? 0;
     return Boolean(planner && simulation.report?.deviceIds.length === phones + 2 && planner.speakers.length === phones + 2
       && planner.speakers.every((speaker) => speaker.state !== 'waiting')
-      && planner.speakers.every((speaker) => !['aligned', 'wavefront'].includes(speaker.state) || speaker.ackedVersion === speaker.planVersion));
+      && planner.speakers.every((speaker) => !['aligned', 'wavefront', 'relay'].includes(speaker.state) || speaker.ackedVersion === speaker.planVersion));
   });
   const phones = simulation.parties().find((party) => party.booth)!.phoneIds;
   assert.ok(phones.length >= 100, `${phones.length} phones in ${booth!.name}`);
   const count = (state: string) => status!.speakers.filter((speaker) => speaker.state === state).length;
   assert.ok(count('late') >= 5, JSON.stringify(status!.speakers.map((speaker) => speaker.state)));
-  assert.ok(count('wavefront') >= 30, `${count('wavefront')} on the wavefront`);
+  assert.ok(count('wavefront') >= 3, `${count('wavefront')} on the wavefront`);
+  assert.ok(count('relay') >= 10, `${count('relay')} relaying`);
   assert.ok(count('aligned') >= 5, `${count('aligned')} aligned`);
+  // Lowered rather than excluded (P2P §57.4): a few at most, where lowering to −24 dB was not enough.
+  assert.ok(count('excluded') <= 8, `${count('excluded')} excluded`);
 
   const delivery = simulation.delivery()!;
   assert.equal(delivery.mode, 'offload');
@@ -57,8 +60,9 @@ test('more than a hundred phones join the stage party and the helper plans every
   const playing = devices.filter((device) => device.plannedMs !== null);
   assert.ok(playing.length >= 60, `${playing.length} playing`);
   for (const device of playing) {
-    // Within the budget, and no earlier than the phone's delivery allows.
-    assert.ok(device.plannedMs! <= 3_000, JSON.stringify(device));
+    // At most 1.5 s (the relay field, P2P §57) unless its delivery needs longer, and no earlier than
+    // the phone's delivery allows.
+    assert.ok(device.plannedMs! <= Math.max(1_500, device.minDelayS! * 1000) + 0.001, JSON.stringify(device));
     assert.ok(device.plannedMs! >= device.minDelayS! * 1000 - 0.001, JSON.stringify(device));
   }
   // On the wavefront, a phone plays when the PA's sound passes it, which is what makes delays grow
@@ -69,8 +73,12 @@ test('more than a hundred phones join the stage party and the helper plans every
     const offset = device.plannedMs! - device.wavefrontMs!;
     assert.ok(offset > -21 && offset < 1, JSON.stringify(device));
   }
-  const far = playing.filter((device) => device.distanceM > 500);
-  assert.ok(far.length >= 10 && far.every((device) => device.plannedMs! > 1_400), JSON.stringify(far.map((device) => device.plannedMs)));
+  // Beyond 500 m the wavefront would pass 1.5 s: where the PA still carries, phones stop at that ceiling
+  // (their bands the PA reaches cut); in the parking lot, where it is faint, they relay at the plateau.
+  const far = playing.filter((device) => device.distanceM > 500 && device.distanceM < 1_030);
+  assert.ok(far.length >= 10 && far.every((device) => device.plannedMs! > 1_400 && device.plannedMs! <= 1_500.001), JSON.stringify(far.map((device) => device.plannedMs)));
+  const parking = playing.filter((device) => device.distanceM >= 1_030);
+  assert.ok(parking.length >= 1 && parking.every((device) => device.state === 'relay' && device.plannedMs! < 800), JSON.stringify(parking));
   // The live zone: no phone plays near the PA, and every phone the wavefront outruns is near the stage
   // (a phone that loses too much to promise any delay is late anywhere).
   assert.ok(delivery.summary.nearestPlayingM! > 30, JSON.stringify(delivery.summary));

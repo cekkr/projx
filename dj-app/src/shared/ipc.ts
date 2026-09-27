@@ -35,6 +35,7 @@ export type AlignmentState =
   | 'unmeasured'
   | 'aligned'
   | 'wavefront'
+  | 'relay'
   | 'late'
   | 'excluded'
   | 'incoherent'

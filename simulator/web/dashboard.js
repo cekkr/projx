@@ -156,8 +156,8 @@ function buildFieldImage() {
 
 const PARTY_COLORS = ['#a78bfa', '#60a5fa', '#f472b6', '#34d399'];
 
-/** Colours of §10 delivery states on the map. */
-const DELIVERY_COLORS = { late: '#fb923c', wavefront: '#22d3ee', infeasible: '#f87171' };
+/** Colours of §10 delivery states on the map (relay: playing off the PA's wavefront, P2P §57). */
+const DELIVERY_COLORS = { late: '#fb923c', wavefront: '#22d3ee', relay: '#c084fc', infeasible: '#f87171' };
 
 function phoneColor(device) {
   const phone = state.phones[device.id];

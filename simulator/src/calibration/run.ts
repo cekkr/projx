@@ -150,6 +150,12 @@ export interface CalibrationReport {
   announce: AnnounceStats | null;
   /** §9 observations by receiving device. */
   observations: Record<string, Observation[]>;
+  /**
+   * Devices that listened for the PA's program and found it under their noise in every band (the
+   * oracle's program correlation, PROTOCOL §7): they report `hostInaudible` (P2P §57.2). Absent in the
+   * rendered modes, which do not correlate the program.
+   */
+  hostInaudible?: string[];
   /** Spread of every playing speaker's direct arrival at the listening point (estimated alignment), ms. */
   listeningPointSpreadMs: number;
   /** How the speakers play: estimated calibration, ideal (true) alignment, or no acoustic alignment. */

@@ -30,6 +30,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "start:booth", "-w", "appx-simulator"],
       "port": 8790
+    },
+    {
+      "name": "simulator-countryside",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "start:countryside", "-w", "appx-simulator"],
+      "port": 8790
     }
   ]
 }

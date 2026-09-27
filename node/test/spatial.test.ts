@@ -174,6 +174,9 @@ describe('messages', () => {
     const parsed = parseAcousticReport({ ...report(), extra: 1, v: 0 });
     assert.ok(parsed.ok);
     assert.deepEqual(parsed.value, report());
+    // hostInaudible is optional and copied only when true (P2P §57.2).
+    assert.deepEqual(parseAcousticReport(report({ hostInaudible: true })), { ok: true, value: report({ hostInaudible: true }) });
+    assert.deepEqual(parseAcousticReport(report({ hostInaudible: false })), { ok: true, value: report() });
   });
 
   test('reports: invalid fields are rejected', () => {
@@ -190,6 +193,7 @@ describe('messages', () => {
       { observations: [{ ...observation, peerId: '' }] },
       { observations: [observation, observation] },
       { observations: Array.from({ length: MAX_OBSERVATIONS + 1 }, (_, band) => ({ ...observation, peerId: `p${band}` })) },
+      { hostInaudible: 'yes' },
     ];
     for (const overrides of invalid) {
       assert.equal(parseAcousticReport(report(overrides)).ok, false, JSON.stringify(overrides));
@@ -318,8 +322,32 @@ describe('AcousticPlanner', () => {
     assert.equal(planner.planVersion, 1);
   });
 
+  function triangle(options: Partial<PlannerOptions> = {}): AcousticPlanner {
+    const planner = new AcousticPlanner(options);
+    for (const id of ['A', 'B', 'C', 'R1', 'R2', 'R3']) planner.addMember(id, 'speaker');
+    for (const id of ['A', 'B', 'C']) planner.report(id, reportOf([]), 0);
+    const sigma = 10_000;
+    planner.report('R1', reportOf([observe('A', 10 * MS, sigma), observe('B', 50 * MS, sigma)]), 0); // A − B = 40
+    planner.report('R2', reportOf([observe('B', 10 * MS, sigma), observe('C', 30 * MS, sigma)]), 0); // B − C = 20
+    planner.report('R3', reportOf([observe('A', 10 * MS, sigma), observe('C', 60 * MS, sigma)]), 0); // A − C = 50
+    return planner;
+  }
+
+  test('an inconsistent cycle: the worst speaker is lowered until masked where it conflicts, not excluded (P2P §57.4)', () => {
+    const planner = triangle();
+    const plans = planner.solve(0);
+    // B (tied worst with A, joined later) is cut 13.1 dB in band 3: 1 dB under a quarter of A at R1 and of C
+    // at R2. Its masked observations still time it, with 1/20 of the energy, so A − C stays within 0.5 ms.
+    const cut = Math.floor(20 * Math.log10(0.25 * 10 ** (-1 / 20)) * 10) / 10;
+    assert.deepEqual(plans.get('B')!.bandGainDb, [0, 0, 0, cut, 0, 0]);
+    assert.deepEqual(plans.get('A')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
+    assert.ok(Math.abs(plans.get('A')!.delayNanos - plans.get('C')!.delayNanos - 50 * MS) < 0.5 * MS);
+    assert.deepEqual(states(planner), { A: 'aligned', B: 'aligned', C: 'aligned', R1: 'unmeasured', R2: 'unmeasured', R3: 'unmeasured' });
+    assert.equal(planner.status().coherent, true);
+  });
+
   test('an inconsistent cycle is not declared coherent; the worst speaker is excluded (P2P §49.2)', () => {
-    const planner = new AcousticPlanner();
+    const planner = new AcousticPlanner({ thinByLevel: false });
     for (const id of ['A', 'B', 'C', 'R1', 'R2', 'R3']) planner.addMember(id, 'speaker');
     for (const id of ['A', 'B', 'C']) planner.report(id, reportOf([]), 0);
     const sigma = 10_000;
@@ -374,7 +402,8 @@ describe('AcousticPlanner', () => {
   });
 
   test('a lone speaker plays on the host wavefront where the host is masked (§10.3)', () => {
-    const planner = new AcousticPlanner();
+    // The first §10 slice: the wavefront runs to the end of the window (the relay field off).
+    const planner = new AcousticPlanner({ relay: false });
     planner.addMember('dj', 'host');
     planner.report('dj', reportOf([], window(0)), 0);
     const members = {
@@ -394,6 +423,104 @@ describe('AcousticPlanner', () => {
       dj: 'unmeasured', far: 'wavefront', behind: 'late', edge: 'infeasible', vague: 'unmeasured', unmasked: 'unmeasured',
     });
     assert.equal(planner.status().coherent, false);
+  });
+
+  // P2P §57: far from the PA, a faint host (under −40 dB) no longer sets the time.
+  const faint = (peerId: string, propagationNanos: number, band = 3): ArrivalObservation => ({
+    ...observe(peerId, propagationNanos, 2 * MS),
+    band,
+    relevance: 0.005,
+  });
+
+  test('the relay field: the wavefront up to the plateau, a faint host relayed there, an audible one followed to 1.5 s (P2P §57)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    const members = {
+      near: [masked('dj', 400 * MS, 2 * MS), observe('near', 300_000)], // on the front, below the plateau
+      far: [faint('dj', 2_400 * MS), observe('far', 300_000)], // 820 m, the host faint: relays at 600 ms
+      shadow: [faint('dj', 120 * MS), observe('shadow', 300_000)], // behind a hill: never late, plays at its minimum
+      loud: [masked('dj', 1_200 * MS, 2 * MS), observe('loud', 300_000)], // the host still audible: its front
+      beyond: [masked('dj', 2_000 * MS, 2 * MS), observe('beyond', 300_000)], // audible, past 1.5 s: stops there
+    };
+    for (const [id, observations] of Object.entries(members)) {
+      planner.addMember(id, 'speaker');
+      planner.report(id, reportOf(observations, window(3_000, 300)), 0);
+    }
+    const plans = planner.solve(0);
+    assert.deepEqual(delays(plans), { near: 400 * MS - 300_000, far: 600 * MS, shadow: 300 * MS, loud: 1_200 * MS - 300_000, beyond: 1_500 * MS });
+    assert.deepEqual(states(planner), { dj: 'unmeasured', near: 'wavefront', far: 'relay', shadow: 'relay', loud: 'wavefront', beyond: 'relay' });
+    // Beyond 1.5 s the host (−26 dB) still reaches it, 0.5 s later: the band is cut until masked (muted,
+    // since it keeps others). The faint host's late copy is harmless: far and shadow keep every band.
+    assert.deepEqual(plans.get('beyond')!.bandGainDb, [0, 0, 0, null, 0, 0]);
+    assert.deepEqual(plans.get('far')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
+    assert.equal(planner.status().coherent, true);
+  });
+
+  test('a relayed speaker keeps the bands the host lost and is cut where the host still carries (P2P §57.3)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    planner.addMember('far', 'speaker');
+    // 820 m out: the PA's treble and mids are gone (−46 dB), its bass still carries (−26 dB).
+    planner.report('far', reportOf([
+      { ...masked('dj', 2_400 * MS, 2 * MS), band: 1 }, faint('dj', 2_400 * MS, 3), faint('dj', 2_400 * MS, 5),
+      { ...observe('far', 300_000), band: 1 }, observe('far', 300_000), { ...observe('far', 300_000), band: 5 },
+    ], window(3_000, 300)), 0);
+    const plans = planner.solve(0);
+    assert.equal(plans.get('far')!.delayNanos, 600 * MS);
+    assert.deepEqual(plans.get('far')!.bandGainDb, [0, null, 0, 0, 0, 0]);
+    assert.equal(states(planner).far, 'relay');
+  });
+
+  test('the plateau rises with the relayed speakers\' delivery, up to 1.5 s (P2P §57.1)', () => {
+    const plateau = (minimumMs: number) => {
+      const planner = new AcousticPlanner();
+      planner.addMember('dj', 'host');
+      planner.report('dj', reportOf([], window(0)), 0);
+      for (const id of ['a', 'b']) {
+        planner.addMember(id, 'speaker');
+        planner.report(id, reportOf([faint('dj', 2_400 * MS), observe(id, 300_000)], window(3_000, minimumMs)), 0);
+      }
+      return delays(planner.solve(0));
+    };
+    assert.deepEqual(plateau(300), { a: 600 * MS, b: 600 * MS });
+    assert.deepEqual(plateau(900), { a: 900 * MS, b: 900 * MS });
+    assert.deepEqual(plateau(2_000), { a: 2_000 * MS, b: 2_000 * MS }); // over 1.5 s: each at its own minimum
+  });
+
+  test('in a relay zone a quiet phone leans towards the louder speaker it hears, masked (P2P §57.1)', () => {
+    const run = (relayZoneRelevance: number) => {
+      const planner = new AcousticPlanner({ relayZoneRelevance });
+      planner.addMember('dj', 'host');
+      planner.report('dj', reportOf([], window(0)), 0);
+      for (const id of ['boom', 'phone']) planner.addMember(id, 'speaker');
+      // The boombox is heard at the phone 60 ms after it plays, at −20 dB (masked); the phone is not
+      // heard at the boombox. Both hear the PA faint, 20 ms apart.
+      planner.report('boom', reportOf([observe('boom', 300_000), faint('dj', 2_400 * MS)], window(3_000, 300)), 0);
+      planner.report('phone', reportOf([observe('phone', 300_000), { ...observe('boom', 60 * MS), relevance: 0.1 }, faint('dj', 2_420 * MS)], window(3_000, 300)), 0);
+      return delays(planner.solve(0));
+    };
+    // One zone on the PA's shifted cone (its mean at 600 ms), the phone in step with the boombox at its
+    // own microphone: 59.7 ms after it.
+    const zone = run(0.01);
+    assert.equal(zone.phone! - zone.boom!, 59_700_000);
+    assert.equal(zone.boom! + zone.phone!, 1_200_000_000);
+    // Two zones when the boombox is not counted: each on the shifted cone alone, 20 ms apart.
+    const apart = run(0.2);
+    assert.deepEqual(apart, { boom: 600 * MS, phone: 600 * MS });
+  });
+
+  test('a far cluster where the host is faint relays together at the plateau, aligned within itself', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
+    planner.report('A', reportOf([observe('A', 300_000), observe('B', 900_000), faint('dj', 2_400 * MS)], window(3_000, 300)), 0);
+    planner.report('B', reportOf([observe('B', 300_000), observe('A', 900_000), faint('dj', 2_404 * MS)], window(3_000, 300)), 0);
+    const plans = planner.solve(0);
+    assert.deepEqual(delays(plans), { A: 600 * MS, B: 600 * MS });
+    assert.deepEqual(states(planner), { dj: 'unmeasured', A: 'relay', B: 'relay' });
   });
 
   test('a cluster out of the host\'s earshot aligns within itself and sits on the wavefront (§10.3)', () => {
@@ -475,10 +602,13 @@ describe('AcousticPlanner', () => {
   });
 
   test('without equalization the same echo excludes the intruder instead of passing unseen', () => {
-    const planner = boombox({ equalize: false });
+    const planner = boombox({ equalize: false, thinByLevel: false });
     const plans = planner.solve(0);
     assert.deepEqual(delays(plans), { dj: 0, near: 19_700_000 });
     assert.equal(states(planner).boom, 'excluded');
+    // Thinning by level lowers it instead, to the same cut equalization makes.
+    const thinned = boombox({ equalize: false }).solve(0);
+    assert.deepEqual(thinned.get('boom')!.bandGainDb, [0, 0, 0, -5.1, 0, 0]);
   });
 
   test('a silent phone\'s microphone still counts: its listeners hear whoever plays, relative to them', () => {
@@ -497,8 +627,25 @@ describe('AcousticPlanner', () => {
     assert.deepEqual(plans.get('S')!.bandGainDb, [0, 0, 0, cut, 0, 0]);
   });
 
-  test('two friends\' phones: one is thinned, and the other is equalized to be masked where its friend stood', () => {
+  test('two friends\' phones: one is lowered where they conflict, the other equalized where its friend stood (P2P §57.4)', () => {
     const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
+    const other = (peerId: string) => ({ ...observe(peerId, 3 * MS), relevance: 0.5 });
+    planner.report('A', reportOf([observe('dj', 20 * MS), observe('A', 300_000), other('B')]), 0);
+    planner.report('B', reportOf([observe('dj', 20 * MS), observe('B', 300_000), other('A')]), 0);
+    const plans = planner.solve(0);
+    // B is lowered until A and the PA mask it at both microphones (−13.1 dB), and A is cut until the PA
+    // masks it at B's (−7.1 dB). Both still play, within 0.6 ms of each other.
+    assert.deepEqual(plans.get('B')!.bandGainDb, [0, 0, 0, -13.1, 0, 0]);
+    assert.deepEqual(plans.get('A')!.bandGainDb, [0, 0, 0, -7.1, 0, 0]);
+    assert.ok(Math.abs(plans.get('A')!.delayNanos - plans.get('B')!.delayNanos) < 0.6 * MS);
+    assert.deepEqual(states(planner), { dj: 'aligned', A: 'aligned', B: 'aligned' });
+  });
+
+  test('two friends\' phones: one is thinned, and the other is equalized to be masked where its friend stood', () => {
+    const planner = new AcousticPlanner({ thinByLevel: false });
     planner.addMember('dj', 'host');
     planner.report('dj', reportOf([], window(0)), 0);
     for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
@@ -528,6 +675,42 @@ describe('AcousticPlanner', () => {
     planner.report('lone', reportOf([observe('lone', 300_000), observe('top', 168 * MS)], window(3_000, 0)), 0);
     assert.equal(planner.solve(0).size, 0);
     assert.deepEqual(states(planner), { dj: 'unmeasured', top: 'unmeasured', lone: 'unmeasured' });
+  });
+
+  test('a group that listened and found the host inaudible relays at the plateau; one merely unmeasured waits (P2P §57.2)', () => {
+    const run = (hostInaudible: boolean, options: Partial<PlannerOptions> = {}) => {
+      const planner = new AcousticPlanner(options);
+      planner.addMember('dj', 'host');
+      planner.report('dj', reportOf([], window(0)), 0);
+      for (const id of ['top', 'lone', 'solo']) planner.addMember(id, 'speaker');
+      const flag = hostInaudible ? { hostInaudible: true } : {};
+      planner.report('top', { ...reportOf([observe('top', 300_000)], window(3_000, 300)), ...flag }, 0);
+      planner.report('lone', { ...reportOf([observe('lone', 300_000), observe('top', 168 * MS)], window(3_000, 300)), ...flag }, 0);
+      planner.report('solo', { ...reportOf([observe('solo', 300_000)], window(3_000, 700)), ...flag }, 0);
+      return { plans: delays(planner.solve(0)), states: states(planner) };
+    };
+    // Behind the hills: nobody hears the PA. The pair aligns within itself (at lone's microphone top
+    // arrives with lone's own sound), around the plateau. Solo's delivery needs 700 ms, and of three
+    // relaying speakers the 90th percentile is the slowest, so the plateau rises to 700 ms for all.
+    const heard = run(true);
+    assert.equal(heard.plans.lone! - heard.plans.top!, 168 * MS - 300_000);
+    assert.ok(Math.abs((heard.plans.top! + heard.plans.lone!) / 2 - 700 * MS) < MS, JSON.stringify(heard.plans));
+    assert.equal(heard.plans.solo, 700 * MS);
+    assert.deepEqual(heard.states, { dj: 'unmeasured', top: 'relay', lone: 'relay', solo: 'relay' });
+    assert.deepEqual(run(false).states, { dj: 'unmeasured', top: 'unmeasured', lone: 'unmeasured', solo: 'unmeasured' });
+    assert.deepEqual(run(true, { relay: false }).states, { dj: 'unmeasured', top: 'unmeasured', lone: 'unmeasured', solo: 'unmeasured' });
+  });
+
+  test('a speaker whose delivery promises nothing is late and does not pin its neighbours to its instant (§10.2)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    for (const id of ['A', 'B']) planner.addMember(id, 'speaker');
+    planner.report('A', reportOf([observe('A', 300_000), observe('B', 900_000), faint('dj', 2_400 * MS)], window(3_000, 300)), 0);
+    planner.report('B', reportOf([observe('B', 300_000), observe('A', 900_000), faint('dj', 2_404 * MS)], window(3_000, 3_000)), 0);
+    const plans = planner.solve(0);
+    assert.deepEqual(delays(plans), { A: 600 * MS });
+    assert.deepEqual(states(planner), { dj: 'unmeasured', A: 'relay', B: 'late' });
   });
 
   test('a speaker linked only to its own microphone aligns with nobody, so it gets no plan', () => {

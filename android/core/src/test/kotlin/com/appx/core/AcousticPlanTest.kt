@@ -115,6 +115,13 @@ class AcousticPlanTest {
         assertEquals(expected, report.message)
     }
 
+    @Test
+    fun reportCarriesHostInaudibleOnlyWhenTrue() {
+        val capabilities = SpeakerCapabilities(0, 1_000_000_000, listOf(false, true, true, true, true, true))
+        assertEquals(true, AcousticReport(capabilities, emptyList(), hostInaudible = true).message["hostInaudible"])
+        assertEquals(false, AcousticReport(capabilities, emptyList()).message.containsKey("hostInaudible"))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun reportsRejectDuplicateObservations() {
         val observation = ArrivalObservation("p1", 2, 1, 1, 0, 1.0)

@@ -30,11 +30,13 @@ function describeAlignment(alignment: SpeakerAlignment | undefined): { text: str
     case 'unmeasured':
       return { text: 'not heard yet', tone: 'quiet' };
     case 'aligned':
-    case 'wavefront': {
-      // Wavefront delays run to seconds (a phone plays as the PA's sound passes it, docs/PROTOCOL.md §10).
+    case 'wavefront':
+    case 'relay': {
+      // Wavefront delays run to seconds (a phone plays as the PA's sound passes it, docs/PROTOCOL.md §10);
+      // far from the PA, speakers relay at the plateau (P2P §57).
       const ms = (alignment.delayNanos ?? 0) / 1e6;
       const delay = ms >= 1_000 ? `+${(ms / 1_000).toFixed(2)} s` : `+${ms.toFixed(1)} ms`;
-      const text = alignment.state === 'wavefront' ? `${delay} wavefront` : delay;
+      const text = alignment.state === 'aligned' ? delay : `${delay} ${alignment.state}`;
       return alignment.ackedVersion >= alignment.planVersion ? { text, tone: 'live' } : { text: `→ ${text}`, tone: 'busy' };
     }
     case 'late':

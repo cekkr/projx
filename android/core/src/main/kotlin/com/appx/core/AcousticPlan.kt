@@ -162,6 +162,11 @@ data class ArrivalObservation(
 data class AcousticReport(
     val capabilities: SpeakerCapabilities,
     val observations: List<ArrivalObservation>,
+    /**
+     * The device listened for the host's program at its microphone and found it under its noise: the host
+     * is inaudible here, not merely unmeasured, so the planner may relay it (P2P §57.2). Sent only when true.
+     */
+    val hostInaudible: Boolean = false,
 ) {
     init {
         require(observations.size <= AcousticLimits.MAX_OBSERVATIONS) { "too many observations" }
@@ -187,5 +192,5 @@ data class AcousticReport(
                     "relevance" to it.relevance,
                 )
             },
-        )
+        ) + if (hostInaudible) mapOf("hostInaudible" to true) else emptyMap()
 }

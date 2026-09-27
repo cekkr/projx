@@ -1,12 +1,13 @@
 // Entry point: `npm start -w appx-simulator` (or `npm run start:festival -w appx-simulator`). Reads
 // SIM_PORT, SIM_HELPER_PORT, the scene (`--scene <name>` or SIM_SCENE: `hill`, the default,
-// `festival`, `garden`, or `booth`), and a local track for the listening panel (`--music <file>` or SIM_MUSIC), starts the simulator on loopback, and prints where to point the browser and the DJ app.
+// `festival`, `garden`, `booth`, or `countryside`), and a local track for the listening panel (`--music <file>` or SIM_MUSIC), starts the simulator on loopback, and prints where to point the browser and the DJ app.
 
 import { startSimulator } from './server/app.ts';
 import { statSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { appleMusicPreviews, audioTypeOf, type LocalTrack } from './server/music.ts';
 import { boothScene } from './world/booth.ts';
+import { countrysideScene } from './world/countryside.ts';
 import { festivalScene } from './world/festival.ts';
 import { gardenScene } from './world/garden.ts';
 import { hillScene } from './world/scene.ts';
@@ -22,7 +23,7 @@ function port(name: string, fallback: number): number {
   return value;
 }
 
-const scenes = { hill: hillScene, festival: festivalScene, garden: gardenScene, booth: boothScene };
+const scenes = { hill: hillScene, festival: festivalScene, garden: gardenScene, booth: boothScene, countryside: countrysideScene };
 const sceneArgument = process.argv.indexOf('--scene');
 const sceneName = (sceneArgument > 0 ? process.argv[sceneArgument + 1] : process.env.SIM_SCENE)?.trim() || 'hill';
 if (!Object.hasOwn(scenes, sceneName)) {

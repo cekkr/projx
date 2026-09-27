@@ -37,6 +37,12 @@ export interface AcousticReport {
   bands: boolean[];
   maxBandSpreadNanos: number;
   observations: ArrivalObservation[];
+  /**
+   * The member listened for the host's program at its microphone (the continuous refinement of §7) and
+   * found it under its noise: the host is inaudible there, not merely unmeasured (P2P §57.2). Only
+   * meaningful without an observation of the host; absent means false.
+   */
+  hostInaudible?: boolean;
 }
 
 /** One member's entry of a session plan. */
@@ -96,6 +102,9 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
     seen.add(key);
     observations.push(observation);
   }
+  if (value.hostInaudible !== undefined && typeof value.hostInaudible !== 'boolean') {
+    return fail('hostInaudible must be a boolean');
+  }
   return {
     ok: true,
     value: {
@@ -103,6 +112,7 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
       bands: [...(bands as boolean[])],
       maxBandSpreadNanos: value.maxBandSpreadNanos as number,
       observations,
+      ...(value.hostInaudible === true ? { hostInaudible: true } : {}),
     },
   };
 }
@@ -168,6 +178,7 @@ const ALIGNMENT_STATES: readonly AlignmentState[] = [
   'unmeasured',
   'aligned',
   'wavefront',
+  'relay',
   'late',
   'excluded',
   'incoherent',

@@ -4,7 +4,7 @@ import { summarizeSpeakers } from '../src/renderer/ui/speaker-overview.ts';
 import { idleStatus, type PartyStatus, type AlignmentState } from '../src/shared/ipc.ts';
 
 function fixture(): PartyStatus {
-  const states: AlignmentState[] = ['aligned', 'wavefront', 'late', 'excluded', 'infeasible', 'waiting', 'unmeasured', 'incoherent', 'rejected', 'aligned'];
+  const states: AlignmentState[] = ['aligned', 'wavefront', 'late', 'excluded', 'infeasible', 'waiting', 'unmeasured', 'incoherent', 'rejected', 'aligned', 'relay'];
   return { ...idleStatus(), state: 'live', peers: [
     { peerId: 'dj', role: 'host', name: 'DJ' },
     ...states.map((_, i) => ({ peerId: String(i), role: 'speaker' as const, name: `Phone ${i}` })),
@@ -18,14 +18,14 @@ function fixture(): PartyStatus {
 
 test('overview accounts for every current speaker and requires plan acknowledgement for readiness', () => {
   assert.deepEqual(summarizeSpeakers(fixture()), { counts: {
-    ready: 2, covered: 1, excluded: 1, cannotAlign: 1, waiting: 4, outOfSync: 1, rejected: 1,
+    ready: 3, covered: 1, excluded: 1, cannotAlign: 1, waiting: 4, outOfSync: 1, rejected: 1,
   }, longestDelayNanos: 2_880_000_000 });
 });
 
 test('missing alignment is waiting; inactive parties and departed members clear the overview', () => {
   const status = fixture();
   status.alignment = null;
-  assert.equal(summarizeSpeakers(status).counts.waiting, 11);
+  assert.equal(summarizeSpeakers(status).counts.waiting, 12);
   assert.equal(summarizeSpeakers(status).longestDelayNanos, null);
   status.peers = [];
   assert.deepEqual(summarizeSpeakers(status), summarizeSpeakers(idleStatus()));
@@ -36,7 +36,7 @@ test('missing alignment is waiting; inactive parties and departed members clear 
 
 test('the longest planned delay ignores stale delays for silent speakers and handles null and zero', () => {
   const status = fixture();
-  status.alignment!.speakers.forEach((speaker) => { speaker.delayNanos = speaker.state === 'aligned' || speaker.state === 'wavefront' ? null : 10_000_000_000; });
+  status.alignment!.speakers.forEach((speaker) => { speaker.delayNanos = speaker.state === 'aligned' || speaker.state === 'wavefront' || speaker.state === 'relay' ? null : 10_000_000_000; });
   assert.equal(summarizeSpeakers(status).longestDelayNanos, null);
   status.alignment!.speakers[0]!.delayNanos = 0;
   assert.equal(summarizeSpeakers(status).longestDelayNanos, 0);

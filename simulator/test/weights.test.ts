@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
 import { Dsp } from 'appx-dsp';
-import { AcousticPlanner } from 'appx-node-helper/spatial';
+import { AcousticPlanner, type SpeakerPlan } from 'appx-node-helper/spatial';
 import { bandNoiseDb } from '../src/calibration/render.ts';
 import { coarseLocation, runCalibration, type CalibrationReport, type Observation } from '../src/calibration/run.ts';
 import { runSoundings } from '../src/calibration/sounding.ts';
@@ -69,7 +69,7 @@ async function hillAt(syncScale: number): Promise<HillRun> {
 }
 
 /** Plans for the devices, leaving out observations of `unplanned` emitters; returns playback and rows. */
-function plan(run: HillRun, unplanned: ReadonlySet<string>): { playback: Map<string, Playback>; rows: number } {
+function plan(run: HillRun, unplanned: ReadonlySet<string>): { playback: Map<string, Playback>; rows: number; plans: Map<string, SpeakerPlan> } {
   const { scene, report } = run;
   const planner = new AcousticPlanner();
   for (const device of scene.devices) planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
@@ -95,7 +95,7 @@ function plan(run: HillRun, unplanned: ReadonlySet<string>): { playback: Map<str
     if (device.kind === 'reference' || unplanned.has(device.id) || (!entry && device.kind !== 'pa')) continue;
     playback.set(device.id, { delayS: entry ? entry.delayNanos / 1e9 : 0, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id) });
   }
-  return { playback, rows };
+  return { playback, rows, plans };
 }
 
 function follow(run: HillRun, leaders: ReadonlyMap<string, Playback>, options: Partial<FollowOptions> = {}) {
@@ -197,8 +197,13 @@ test('a dense crowd of phones is a group: they hear each other more than the flo
   const weights = classifySpeakers(report.observations, new Set(['pa']));
   const grouped = crowd.filter((device) => weights.get(device.id)?.role === 'group');
   assert.ok(grouped.length >= 6, [...weights.values()].map((weight) => `${weight.id}:${weight.role}`).join(' '));
-  // Planning every phone cannot line them up either: each microphone hears neighbours on all sides.
+  // Planning every phone cannot line them up either: each microphone hears neighbours on all sides, so
+  // the planner lowers most of them per band where they conflict (P2P §57.4) rather than excluding them.
   const run: HillRun = { scene, report, together: new Map() };
   const planned = plan(run, new Set());
-  assert.ok(planned.playback.size - 1 <= crowd.length / 2, `${planned.playback.size - 1} of ${crowd.length} planned`);
+  const full = crowd.filter((device) => {
+    const gains = planned.plans.get(device.id)?.bandGainDb;
+    return gains !== undefined && gains.every((gain, band) => gain === 0 || (gain === null && !capabilitiesOf(device, 0).bands[band]));
+  });
+  assert.ok(full.length <= crowd.length / 2, `${full.length} of ${crowd.length} at full level`);
 });

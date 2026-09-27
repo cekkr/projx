@@ -146,6 +146,7 @@ export function planInProcess(
     planner.report(device.id, {
       ...capabilitiesOf(device, scene.paLookaheadS, undefined, window),
       observations: arrivalObservations(report.observations[device.id] ?? [], peerIdOf, pa?.id),
+      ...(report.hostInaudible?.includes(device.id) ? { hostInaudible: true } : {}),
     }, 0);
   }
   const plans = planner.solve(0);

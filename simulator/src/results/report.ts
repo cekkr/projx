@@ -8,13 +8,14 @@ import { DEFAULT_PLANNER_OPTIONS, type AcousticStatus } from 'appx-node-helper/s
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
-import { audibleTogether } from '../party/alignment.ts';
+import { audibleTogether, capabilitiesOf } from '../party/alignment.ts';
 import { compareDelivery, distanceFromPa, planInProcess, wavefrontDelays, type DeliveryOutcome } from '../transport/compare.ts';
 import { DELIVERY_MODES, TRANSPORTS } from '../transport/delivery.ts';
 import { arrivalsAt, type Playback } from '../world/field.ts';
 import { festivalScene } from '../world/festival.ts';
 import { isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
+import { countrysideSection } from './countryside.ts';
 import { speakerSections } from './speakers.ts';
 
 export const RESULTS_COMMAND = 'npm run results -w appx-simulator';
@@ -28,6 +29,7 @@ export function buildResults(dsp: Dsp): string {
     ...hillSection(dsp),
     ...festivalSection(),
     ...speakerSections(dsp, table),
+    ...countrysideSection(table),
   ].join('\n');
 }
 
@@ -102,13 +104,20 @@ function festivalSection(): string[] {
   const bound = new Map(planned.run.devices.map((device) => [device.deviceId, device.minDelayS]));
   const count = (ids: readonly string[], test: (id: string) => boolean) => String(ids.filter(test).length);
   const playing = (id: string) => planned.delays.has(id);
+  // Lowered: a plan that cuts a band, or mutes one its loudspeaker plays (thinning by level, P2P §57.4).
+  const lowered = (id: string) => {
+    const gains = planned.gains.get(id);
+    const bands = capabilitiesOf(scene.devices.find((device) => device.id === id)!, 0).bands;
+    return gains !== undefined && gains.some((gain, band) => (gain === null ? bands[band] : gain < 0));
+  };
   const bands = BANDS.map(([from, to]) => {
     const ids = phones.filter((id) => distanceFromPa(scene, id) >= from && distanceFromPa(scene, id) < to);
     const delays = ids.filter(playing).map((id) => planned.delays.get(id)!).sort((a, b) => a - b);
     const offsets = ids.filter((id) => states.get(id) === 'wavefront' && wavefront.has(id))
       .map((id) => Math.abs(planned.delays.get(id)! - wavefront.get(id)!));
     return [
-      to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), count(ids, playing),
+      to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), count(ids, playing), count(ids, lowered),
+      count(ids, (id) => states.get(id) === 'relay'),
       count(ids, (id) => states.get(id) === 'late' && bound.get(id) !== null), count(ids, (id) => states.get(id) === 'excluded'),
       count(ids, (id) => bound.get(id) === null), count(ids, (id) => states.get(id) === 'infeasible'),
       delays.length ? `${ms(delays[0]!)} – ${ms(delays.at(-1)!)}` : '—',
@@ -131,9 +140,9 @@ function festivalSection(): string[] {
     '',
     '### Who plays, by distance from the PA',
     '',
-    '"Late": the PA\'s sound gets there before the program can, so the phone stays silent and the PA covers it (its screen says so). "Thinned": one of a group of friends, excluded because phones a metre apart cannot be coherent at both microphones. "Undelivered": too lossy, and no Bluetooth neighbour to fill in. "Over budget": its wavefront is later than 3 s. "Wavefront error": the largest gap between a wavefront phone\'s planned delay and the PA\'s true arrival.',
+    '"Lowered": playing with a band cut, or muted, by equalization, thinning by level (phones a metre apart cannot be coherent at both microphones, so one of a group of friends is lowered until masked where they conflict), or the relay guard (P2P §57). "Relaying": playing off the PA\'s wavefront, at most 1.5 s (P2P §57), since beyond about 500 m the wavefront would take longer. "Late": the PA\'s sound gets there before the program can, so the phone stays silent and the PA covers it (its screen says so). "Excluded": lowered to the −24 dB floor and still in conflict. "Undelivered": too lossy, and no Bluetooth neighbour to fill in (late). "Over budget": its wavefront is later than 3 s. "Wavefront error": the largest gap between a wavefront phone\'s planned delay and the PA\'s true arrival.',
     '',
-    table(['Distance', 'Phones', 'Playing', 'Late', 'Thinned', 'Undelivered', 'Over budget', 'Planned delays', 'Wavefront error'], bands),
+    table(['Distance', 'Phones', 'Playing', 'Lowered', 'Relaying', 'Late', 'Excluded', 'Undelivered', 'Over budget', 'Planned delays', 'Wavefront error'], bands),
     '',
     '### Planner states by area',
     '',

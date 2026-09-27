@@ -100,7 +100,8 @@ test('at the drop, datagrams over a Bluetooth offload mesh freeze a fraction of 
   const best = of('offload', 'datagram');
   assert.ok(best.frozenSecondsPerMinute < worst.frozenSecondsPerMinute / 5, `${best.frozenSecondsPerMinute} vs ${worst.frozenSecondsPerMinute} s/min`);
   assert.ok(best.phonesFreezing < worst.phonesFreezing, `${best.phonesFreezing} vs ${worst.phonesFreezing} phones`);
-  assert.ok(best.playing >= worst.playing + 5, `${best.playing} vs ${worst.playing} playing`);
+  // More phones keep up with the PA near the stage (fewer late); farther out every mode relays (P2P §57).
+  assert.ok(best.playing > worst.playing && best.late < worst.late, `${best.playing} vs ${worst.playing} playing, ${best.late} vs ${worst.late} late`);
   for (const outcome of outcomes) {
     // The live zone: near the PA nothing plays; the budget caps every delay.
     assert.ok(outcome.late > 0 && outcome.nearestPlayingM! > 30, JSON.stringify(outcome));

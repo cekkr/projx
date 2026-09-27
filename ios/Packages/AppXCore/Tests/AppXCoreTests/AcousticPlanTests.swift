@@ -113,4 +113,11 @@ struct AcousticPlanTests {
             + #""relevance":0.5,"sigmaNanos":40000}],"type":"acoustic.report"}"#
         #expect(String(decoding: json, as: UTF8.self) == expected)
     }
+
+    @Test func reportCarriesHostInaudibleOnlyWhenTrue() throws {
+        let capabilities = SpeakerCapabilities(minDelayNanos: 0, maxDelayNanos: 1_000_000_000, supportedBands: [false, true, true, true, true, true])
+        let inaudible = AcousticReport(capabilities: capabilities, observations: [], hostInaudible: true)
+        #expect(inaudible.message["hostInaudible"] as? Bool == true)
+        #expect(AcousticReport(capabilities: capabilities, observations: []).message["hostInaudible"] == nil)
+    }
 }
