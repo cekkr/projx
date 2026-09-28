@@ -18,10 +18,14 @@ import { isPrimary, sourceOf, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
 import { encodeGif, encodePng, Raster, textWidth, type Rgb } from './image.ts';
-import { COUNTRYSIDE_PLANNERS, countrysideRound, localNow, PARTY_GROUND_M, planCountryside, quantile, type CountrysidePlan } from './countryside.ts';
+import { LISTEN_CHUNKS, CHUNK, type ListenCapture } from '../calibration/capture.ts';
+import { COUNTRYSIDE_RANGE_M, COUNTRYSIDE_SPEAKERS } from '../world/countryside.ts';
+import { COUNTRYSIDE_PLANNERS, countrysideRound, FAR_M, localNow, PARTY_GROUND_M, planCountryside, quantile, type CountrysidePlan, type CountrysideRound, type Program } from './countryside.ts';
 import { plannedPlayback } from './report.ts';
 
 export const MAPS_COMMAND = 'npm run maps -w appx-simulator';
+/** Seconds of program each microphone correlates to hear a plan. */
+const LISTEN_CHUNKS_S = ((LISTEN_CHUNKS * CHUNK) / 48_000).toFixed(1);
 
 export interface MapImage {
   /** File name in docs/graph. */
@@ -855,14 +859,18 @@ function wavefrontGif(scene: Scene, modes: ReadonlyArray<readonly [string, Reado
   return encodeGif(frames, Math.round(stepS * 400), 250);
 }
 
-// ---- the countryside: the relay field over 3 km ------------------------------------------------
+// ---- the countryside: the relay field over 1.5 km, heard by every microphone --------------------
 
 /** When the program reaches a listener, seconds after the DJ plays it. */
-const NOW: Stops = [[0, GREEN], [0.3, [150, 230, 170]], [0.6, CYAN], [1, BLUE], [1.5, VIOLET], [3, RED], [9, [110, 30, 40]]];
+const NOW: Stops = [[0, GREEN], [0.3, [150, 230, 170]], [0.6, CYAN], [1, BLUE], [1.5, VIOLET], [3, RED], [4.5, [110, 30, 40]]];
 /** A listener hears the party where the loudest arrival reaches this, dB (a rural night is about 38). */
 const AUDIBLE_DB = 45;
-/** The relief map starts this far north of the PA: beyond the ridge, metres. */
-const RELIEF_FROM_M = 1_300;
+/** Colours of what a microphone measured: one arrival, an echo within 20 dB, a strong echo within 10 dB, nothing. */
+const HEARD_COLORS = { clean: GREEN, echo: YELLOW, strong: RED, none: MUTED } as const;
+type Heard = keyof typeof HEARD_COLORS;
+
+const heardOf = (echoDb: number | undefined): Heard =>
+  echoDb === undefined ? 'none' : echoDb >= -10 ? 'strong' : echoDb >= -20 ? 'echo' : 'clean';
 
 /** The local now (s), the echo (dB), and the level (dB) on an nx × ny grid; NaN where nothing is audible. */
 function countryGrids(scene: Scene, playback: ReadonlyMap<string, Playback>, nx: number, ny: number): { now: Grid; echo: Grid; level: Grid } {
@@ -900,11 +908,11 @@ function statePanel(p: CountrysidePlan, lowered: ReadonlySet<string>) {
   return (v: View) => {
     const raster = terrain(v);
     structures(v, raster);
-    distanceRings(v, raster, 500, 3_000);
-    devices(v, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 2.5 });
+    distanceRings(v, raster, 500, COUNTRYSIDE_RANGE_M);
+    devices(v, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 2 });
     for (const id of lowered) {
       const device = p.scene.devices.find((entry) => entry.id === id)!;
-      raster.ring(v.toX(device.x), v.toY(device.y), 4.5, WHITE, 0.8, 1);
+      raster.ring(v.toX(device.x), v.toY(device.y), 4, WHITE, 0.8, 1);
     }
     scaleBar(v, raster, 500);
     return raster;
@@ -929,7 +937,7 @@ function nowPanel(p: CountrysidePlan, now: Grid) {
       }
     }
     structures(v, raster);
-    devices(v, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 2 });
+    devices(v, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 1.5 });
     scaleBar(v, raster, 500);
     return raster;
   };
@@ -964,52 +972,108 @@ function reliefPanel(field: Grid, maxS: number) {
         }
       }
     }
-    raster.text(8, v.height - 14, `HEIGHT: 0-${maxS} S AFTER THE DJ. SOUTH (THE STAGE) IN FRONT.`, MUTED);
+    raster.text(8, v.height - 14, `HEIGHT: 0-${maxS} S AFTER THE DJ. SOUTH IN FRONT.`, MUTED);
     return raster;
   };
 }
 
+/** Every microphone by what it measured (dots), with a white ring where the model predicts another class. */
+function microphonePanel(p: CountrysidePlan, listens: ReadonlyMap<string, ListenCapture>) {
+  return (v: View) => {
+    const raster = terrain(v);
+    structures(v, raster);
+    distanceRings(v, raster, 500, COUNTRYSIDE_RANGE_M);
+    devices(v, raster, { color: (id) => HEARD_COLORS[heardOf(listens.get(id)?.measured?.echoDb)], labels: false, radius: 2 });
+    for (const [id, listen] of listens) {
+      if (!listen.measured || !listen.predicted) continue;
+      const measured = heardOf(listen.measured.echoDb) === 'strong';
+      const predicted = heardOf(listen.predicted.echoDb) === 'strong';
+      if (measured === predicted) continue;
+      const device = p.scene.devices.find((entry) => entry.id === id)!;
+      raster.ring(v.toX(device.x), v.toY(device.y), 4.5, WHITE, 0.85, 1);
+    }
+    scaleBar(v, raster, 500);
+    return raster;
+  };
+}
+
+function heardLegend(counts: ReadonlyMap<Heard, number>) {
+  return (raster: Raster, x: number, y: number) => {
+    let cursor = x;
+    const labels: Record<Heard, string> = { clean: 'ONE ARRIVAL', echo: 'ECHO WITHIN 20 DB', strong: 'STRONG ECHO', none: 'NOTHING HEARD' };
+    for (const heard of ['clean', 'echo', 'strong', 'none'] as const) {
+      const text = `${labels[heard]} ${counts.get(heard) ?? 0}`;
+      raster.disc(cursor + 5, y + 6, 5, HEARD_COLORS[heard]);
+      raster.text(cursor + 14, y + 3, text, WHITE);
+      cursor += 28 + textWidth(text);
+    }
+  };
+}
+
+/** One copy of the program at a grid cell: when it arrives after the DJ plays, and its weight there. */
+interface FrontEntry {
+  timeS: number;
+  weight: number;
+  color: Rgb;
+}
+
 /**
- * Sound fronts over the valley for several plans: for every cell, the speakers within 20 dB of the
- * loudest there (direct sound at 1 kHz), each glowing as its front passes (amber the PA, cyan the rest).
+ * Sound fronts over the party for several plans, from the DJ's beat until the last copy that matters has
+ * passed: at every cell, each speaker's first arrival and its echoes (reflections) within 20 dB of the
+ * loudest there, while anything is heard above AUDIBLE_DB (1 kHz, with planned delays and band gains),
+ * glowing as they pass: amber the PA, cyan the other speakers, red an echo. With microphone captures, each
+ * phone pulses white when its microphone measures the first arrival and then shows what it measured.
  */
-function countryFrontsGif(plans: readonly CountrysidePlan[], width: number, durationS: number, stepS: number): Uint8Array {
+function countryFrontsGif(plans: readonly CountrysidePlan[], listens: ReadonlyArray<ReadonlyMap<string, ListenCapture> | undefined>, width: number, stepS: number): { bytes: Uint8Array; durationS: number } {
   const { scene } = plans[0]!;
   const v = view(scene, width);
   const [nx, ny] = [Math.round(width / 2), Math.round(v.height / 2)];
   const { bounds } = scene.terrain;
   const every = new Map(scene.devices.filter((device) => device.kind !== 'reference').map((device) => [device.id, { delayS: 0, gainDb: 0, timingErrorS: 0 }]));
-  const base: Array<Array<{ id: string; timeS: number; levelDb: number }>> = [];
+  const base: Array<Array<{ id: string; timeS: number; levelDb: number; echo: boolean }>> = [];
   for (let j = 0; j < ny; j++) {
     for (let i = 0; i < nx; i++) {
       const point = onGround(scene.terrain, bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX), bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY), LISTENER_HEIGHT_M);
-      const first = new Map<string, { id: string; timeS: number; levelDb: number }>();
-      for (const arrival of arrivalsAt(scene, every, point, undefined, {})) {
+      const first = new Map<string, { id: string; timeS: number; levelDb: number; echo: boolean }>();
+      const echoes: Array<{ id: string; timeS: number; levelDb: number; echo: boolean }> = [];
+      for (const arrival of arrivalsAt(scene, every, point, undefined, { reflections: true })) {
+        if (arrival.kind === 'reflection') {
+          echoes.push({ id: arrival.deviceId, timeS: arrival.timeS, levelDb: arrival.levelDb, echo: true });
+          continue;
+        }
         if (!isPrimary(arrival.kind as Path['kind'])) continue;
         const current = first.get(arrival.deviceId);
-        if (!current || arrival.timeS < current.timeS) first.set(arrival.deviceId, { id: arrival.deviceId, timeS: arrival.timeS, levelDb: Math.max(arrival.levelDb, current?.levelDb ?? -Infinity) });
+        if (!current || arrival.timeS < current.timeS) first.set(arrival.deviceId, { id: arrival.deviceId, timeS: arrival.timeS, levelDb: Math.max(arrival.levelDb, current?.levelDb ?? -Infinity), echo: false });
       }
-      base.push([...first.values()]);
+      base.push([...first.values(), ...echoes]);
     }
   }
-  const cells = plans.map((p) => base.map((entries) => {
+  let lastS = 0;
+  const cells = plans.map((p) => base.map((entries): FrontEntry[] => {
     const heard = entries.flatMap((entry) => {
       const play = p.playback.get(entry.id);
       const gain = play ? playbackGainDb(play, 1_000) : null;
-      return play && gain !== null ? [{ timeS: entry.timeS + play.delayS + play.timingErrorS, levelDb: entry.levelDb + gain, pa: entry.id === 'pa' }] : [];
+      return play && gain !== null ? [{ ...entry, timeS: entry.timeS + play.delayS + play.timingErrorS, levelDb: entry.levelDb + gain }] : [];
     });
     const loudest = Math.max(-Infinity, ...heard.map((entry) => entry.levelDb));
-    return loudest < AUDIBLE_DB ? [] : heard.filter((entry) => entry.levelDb >= loudest - 20).map((entry) => ({ ...entry, weight: 10 ** ((entry.levelDb - loudest) / 20) }));
+    if (loudest < AUDIBLE_DB) return [];
+    return heard.filter((entry) => entry.levelDb >= loudest - 20).map((entry) => {
+      lastS = Math.max(lastS, entry.timeS);
+      return { timeS: entry.timeS, weight: 10 ** ((entry.levelDb - loudest) / 20), color: entry.echo ? RED : entry.id === 'pa' ? AMBER : CYAN };
+    });
   }));
+  // Until the last copy that matters has passed, and its glow has faded.
+  const durationS = Math.ceil((lastS + 0.3) / stepS) * stepS;
   const backgrounds = plans.map(() => {
     const raster = terrain(v);
     structures(v, raster);
-    distanceRings(v, raster, 500, 3_000);
+    distanceRings(v, raster, 500, COUNTRYSIDE_RANGE_M);
     return raster;
   });
+  const phones = scene.devices.filter((device) => device.kind === 'phone' || device.kind === 'reference');
   const frames: Raster[] = [];
   for (let t = 0; t <= durationS + 1e-9; t += stepS) {
-    frames.push(figure('COUNTRYSIDE: SOUND FRONTS OVER 3 KM', v, plans.map((p, m) => ({
+    frames.push(figure(`COUNTRYSIDE: SOUND FRONTS OVER ${COUNTRYSIDE_RANGE_M / 1000} KM`, v, plans.map((p, m) => ({
       title: `${p.label.toUpperCase()}  T = ${t.toFixed(2)} S`,
       draw: () => {
         const raster = backgrounds[m]!.clone();
@@ -1020,27 +1084,54 @@ function countryFrontsGif(plans: readonly CountrysidePlan[], width: number, dura
             for (const entry of cell) {
               const since = t - entry.timeS;
               if (!(since >= 0)) continue;
-              const weight = entry.weight * Math.exp(-since / 0.06);
-              const color = entry.pa ? AMBER : CYAN;
-              for (let c = 0; c < 3; c++) glow[c]! += color[c]! * weight;
+              const weight = entry.weight * Math.exp(-since / 0.07);
+              for (let c = 0; c < 3; c++) glow[c]! += entry.color[c]! * weight;
             }
             const strength = Math.min(1, Math.max(glow[0]!, glow[1]!, glow[2]!) / 255);
             if (strength > 0.02) raster.blend(i, j, glow.map((value) => Math.min(255, value / Math.max(strength, 1e-9))) as unknown as Rgb, 0.85 * strength);
           }
         }
-        devices(v, raster, { color: (id) => (p.playback.has(id) ? CYAN : MUTED), labels: false, radius: 2 });
+        const heard = listens[m];
+        devices(v, raster, {
+          labels: false, radius: 1.5,
+          color: (id) => {
+            if (!heard) return p.playback.has(id) ? CYAN : MUTED;
+            const listen = heard.get(id);
+            return listen?.measured && t >= listen.measured.firstS ? HEARD_COLORS[heardOf(listen.measured.echoDb)] : MUTED;
+          },
+        });
+        if (heard) {
+          for (const device of phones) {
+            const at = heard.get(device.id)?.measured?.firstS;
+            if (at !== undefined && t >= at && t - at < 2 * stepS) raster.ring(v.toX(device.x), v.toY(device.y), 4, WHITE, 0.9, 1);
+          }
+        }
         return raster;
       },
-    })), null, 'AMBER: THE PA. CYAN: SPEAKERS. BRIGHTNESS: LEVEL AGAINST THE LOUDEST (WITHIN 20 DB).'));
+    })), null, heardFooter(listens.some(Boolean))));
   }
-  return encodeGif(frames, Math.round(stepS * 200), 250);
+  return { bytes: encodeGif(frames, Math.round(stepS * 200), 300), durationS };
 }
 
-function countrysideMaps(): MapImage[] {
-  const { scene, report } = countrysideRound();
-  const plans = COUNTRYSIDE_PLANNERS.map(([label, options]) => planCountryside(scene, report, label, options));
+const heardFooter = (microphones: boolean) => microphones
+  ? 'AMBER: THE PA. CYAN: SPEAKERS. RED: ECHOES. PHONES: WHITE AS THEIR MICROPHONE HEARS THE FIRST ARRIVAL, THEN GREEN, YELLOW OR RED BY THE ECHO IT MEASURED.'
+  : 'AMBER: THE PA. CYAN: SPEAKERS. RED: ECHOES. BRIGHTNESS: LEVEL AGAINST THE LOUDEST (WITHIN 20 DB).';
+
+/** Every microphone listens to a plan (phones, those on guests' loudspeakers included, and the floor reference). */
+export function listenEverywhere(round: CountrysideRound, p: CountrysidePlan): Map<string, ListenCapture> {
+  const { scene, capture } = round;
+  if (!capture) return new Map();
+  const { gps } = coarseLocation(scene, scene.devices);
+  return new Map(scene.devices.flatMap((device, index) => device.kind === 'pa' ? [] : [[device.id, capture.listen(device, p.playback, gps[index]!)] as const]));
+}
+
+function countrysideMaps(program?: Program): MapImage[] {
+  const round = countrysideRound(program);
+  const { scene } = round;
+  const plans = COUNTRYSIDE_PLANNERS.map(([label, options]) => planCountryside(scene, round.report, label, options));
+  const listens = plans.map((p) => (round.capture ? listenEverywhere(round, p) : undefined));
   const v = view(scene, 330);
-  const [nx, ny] = [112, 148];
+  const [nx, ny] = [120, 120];
   const grids = plans.map((p) => countryGrids(scene, p.playback, nx, ny));
   const phones = scene.devices.filter((device) => device.kind === 'phone');
   const loweredOf = (p: CountrysidePlan) => new Set(phones.filter((device) => {
@@ -1062,78 +1153,99 @@ function countrysideMaps(): MapImage[] {
   };
   const describe = (p: CountrysidePlan) => {
     const tally = counts(p);
-    return ['late', 'wavefront', 'aligned', 'relay', 'excluded', 'infeasible', 'unmeasured'].filter((state) => tally.get(state)).map((state) => `${tally.get(state)} ${state}`).join(', ');
+    return ['late', 'wavefront', 'aligned', 'relay', 'excluded', 'incoherent', 'infeasible', 'unmeasured'].filter((state) => tally.get(state)).map((state) => `${tally.get(state)} ${state}`).join(', ');
   };
   const farNow = (grid: Grid) => {
-    const values = Array.from(grid.values).filter((value, k) => !Number.isNaN(value) && Math.hypot(bounds.minX + ((k % nx) + 0.5) / nx * (bounds.maxX - bounds.minX), bounds.minY + (Math.floor(k / nx) + 0.5) / ny * (bounds.maxY - bounds.minY)) >= 1_000).sort((a, b) => a - b);
+    const values = Array.from(ground(grid).values).filter((value, k) => !Number.isNaN(value) && Math.hypot(bounds.minX + ((k % nx) + 0.5) / nx * (bounds.maxX - bounds.minX), bounds.minY + (Math.floor(k / nx) + 0.5) / ny * (bounds.maxY - bounds.minY)) >= FAR_M).sort((a, b) => a - b);
     return `${quantile(values, 0.1).toFixed(2)}–${quantile(values, 0.9).toFixed(2)} s`;
   };
   const strong = (grid: Grid) => pct(share(ground(grid), (value) => value >= -10));
   const [before, relay] = plans as [CountrysidePlan, CountrysidePlan];
   const [beforeGrid, relayGrid] = grids as [ReturnType<typeof countryGrids>, ReturnType<typeof countryGrids>];
-  const nowBar = colorBar(NOW, 0, 3, [0, 0.6, 1, 1.5, 3], 'S', 'WHEN THE PROGRAM REACHES A LISTENER');
-  // The relief shows the valley beyond the ridge, where the relay field lives (the PA's cone fills the rest).
-  const firstRow = Math.ceil(((RELIEF_FROM_M - bounds.minY) / (bounds.maxY - bounds.minY)) * ny);
-  const beyondRidge = (grid: Grid): Grid => ({ nx, ny: ny - firstRow, values: grid.values.slice(firstRow * nx) });
-  return [
+  const nowBar = colorBar(NOW, 0, 4.5, [0, 0.6, 1, 1.5, 3, 4.5], 'S', 'WHEN THE PROGRAM REACHES A LISTENER');
+  const calibration = round.program
+    ? `every microphone timing the PA from its own rendered capture of ${round.program} (the oracle for phone pairs and guests' loudspeakers)`
+    : 'oracle calibration per band';
+  const fronts = countryFrontsGif(plans, listens, 300, 0.08);
+  const images: MapImage[] = [
     {
       file: 'countryside-now.png', title: 'Countryside: the relay field, from above',
-      caption: `The ${scene.devices.length}-device countryside over 3 km (oracle calibration per band, \`${scene.network.mode}\` over \`${scene.network.transport}\`): when the program reaches each listener, seconds after the DJ plays it (the energy-weighted first arrival, P2P §56.2), with a contour every 250 ms, where anything is heard above ${AUDIBLE_DB} dB. Left, the PA's wavefront followed to the end of the 3 s budget (${describe(before)}): the delay grows with the distance, 8.7 s at the far end, and nothing plays past about 1 km. Right, the relay field (P2P §57: ${describe(relay)}): zero at the DJ, the PA's cone out to the plateau, then relay zones on the PA's shifted cone around 0.6 s, at most 1.5 s, so beyond 1 km listeners hear the program ${farNow(relayGrid.now)} after the DJ (10th–90th percentile; ${farNow(beforeGrid.now)} before).`,
+      caption: `The ${scene.devices.length}-device countryside, ${COUNTRYSIDE_RANGE_M / 1000} km around a centre stage (${COUNTRYSIDE_SPEAKERS} phones on guests' loudspeakers; ${calibration}; \`${scene.network.mode}\` over \`${scene.network.transport}\`): when the program reaches each listener, seconds after the DJ plays it (the energy-weighted first arrival, P2P §56.2), with a contour every 250 ms, where anything is heard above ${AUDIBLE_DB} dB. Left, the PA's wavefront followed to the end of the 3 s budget (${describe(before)}): the delay grows with the distance, 4.4 s at the edge. Right, the relay field (P2P §57: ${describe(relay)}): zero at the DJ, the PA's cone out to the plateau, then relay zones on the PA's shifted cone, at most 1.5 s, so beyond ${FAR_M / 1000} km listeners hear the program ${farNow(relayGrid.now)} after the DJ (10th–90th percentile over the party ground; ${farNow(beforeGrid.now)} before).`,
       bytes: encodePng(figure('COUNTRYSIDE: WHEN THE PROGRAM REACHES A LISTENER', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: nowPanel(p, grids[m]!.now) })), nowBar, 'ENERGY-WEIGHTED FIRST ARRIVALS AT 1 KHZ. DOTS: PLANNER STATE.')),
     },
     {
-      file: 'countryside-relief.png', title: 'Countryside: the waving delay beyond the ridge',
-      caption: `The local now over the valley beyond the ridge (${RELIEF_FROM_M / 1000}–3.3 km from the PA) as a surface, 0–2 s high, the stage behind the viewer. Following the PA's wavefront it is a ceiling at 2 s and more (clipped: the PA's sound needs 3.8–9 s to get there), with nothing heard between the few groups that play. With the relay field it waves around the plateau: each relay zone rises on its own shifted cone away from its loudest speakers and meets the next at a crest, 0.6–1.2 s after the DJ. This is the "mixed delay wave function" of P2P §57: a sawtooth of shifted cones smoothed by energy weighting, rather than a pure sin x + sin y.`,
-      bytes: encodePng(figure('COUNTRYSIDE: THE WAVING DELAY BEYOND THE RIDGE', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: reliefPanel(beyondRidge(grids[m]!.now), 2) })), colorBar(NOW, 0, 2, [0, 0.6, 1, 1.5, 2], 'S', 'WHEN THE PROGRAM REACHES A LISTENER'), `THE VALLEY FROM ${RELIEF_FROM_M / 1000} KM TO 3.3 KM, SEEN FROM THE SOUTH.`)),
+      file: 'countryside-relief.png', title: 'Countryside: the waving delay',
+      caption: `The same local now as a surface, 0–2 s high, seen from the south with the stage in the middle. Following the PA's wavefront it is a cone rising from the stage to 2 s and more (clipped: the PA's sound needs up to 4.4 s to reach the edge), with nothing heard where the few far speakers do not play. With the relay field it rises on the PA's cone near the stage, then waves around the plateau: each relay zone rises on its own shifted cone away from its loudest speakers and meets the next at a crest (P2P §57).`,
+      bytes: encodePng(figure('COUNTRYSIDE: THE WAVING DELAY', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: reliefPanel(grids[m]!.now, 2) })), colorBar(NOW, 0, 2, [0, 0.6, 1, 1.5, 2], 'S', 'WHEN THE PROGRAM REACHES A LISTENER'), 'THE WHOLE PARTY, SEEN FROM THE SOUTH.')),
     },
     {
       file: 'countryside-states.png', title: 'Countryside: who plays',
-      caption: `Every phone by planner state (a white ring: lowered in some band by equalization, thinning by level, or the relay guard). Before: ${describe(before)}; ${loweredOf(before).size} lowered. With the relay field: ${describe(relay)}; ${loweredOf(relay).size} lowered, in the bands where the PA still carries or where a neighbour conflicts. Rings every 500 m from the PA.`,
-      bytes: encodePng(figure('COUNTRYSIDE: WHO PLAYS', v, plans.map((p) => ({ title: p.label.toUpperCase(), draw: statePanel(p, loweredOf(p)) })), stateLegend(['wavefront', 'aligned', 'relay', 'late', 'excluded', 'infeasible', 'unmeasured'], counts(relay)), 'LEGEND COUNTS: THE RELAY FIELD.')),
+      caption: `Every phone by planner state (a white ring: lowered in some band by equalization, lowering, or the relay guard). Before: ${describe(before)}; ${loweredOf(before).size} lowered. With the relay field: ${describe(relay)}; ${loweredOf(relay).size} lowered, in the bands where the PA still carries or where a neighbour conflicts. Guests' loudspeakers are the small squares beside their phones. Rings every 500 m from the PA.`,
+      bytes: encodePng(figure('COUNTRYSIDE: WHO PLAYS', v, plans.map((p) => ({ title: p.label.toUpperCase(), draw: statePanel(p, loweredOf(p)) })), stateLegend(['wavefront', 'aligned', 'relay', 'late', 'excluded', 'incoherent', 'infeasible', 'unmeasured'], counts(relay)), 'LEGEND COUNTS: THE RELAY FIELD.')),
     },
     {
       file: 'countryside-echo.png', title: 'Countryside: echoes',
-      caption: `Echo risk (a copy more than 50 ms after the first, within 20 dB; red within 10 dB) where anything is heard above ${AUDIBLE_DB} dB. On the party ground (within ${PARTY_GROUND_M} m of a phone) strong echoes cover ${strong(beforeGrid.echo)} before and ${strong(relayGrid.echo)} with the relay field: far more speakers play, and between relay zones, or between groups a few tens of metres apart that no microphone hears together, their copies arrive up to their distance over c apart. Timing cannot remove those (only one source's cone is consistent everywhere); level targets between zones (P2P §19–§22) are the next step. The hamlets' facades add their own reflections.`,
+      caption: `Echo risk (a copy more than 50 ms after the first, within 20 dB; red within 10 dB) where anything is heard above ${AUDIBLE_DB} dB. On the party ground (within ${PARTY_GROUND_M} m of a phone) strong echoes cover ${strong(beforeGrid.echo)} before and ${strong(relayGrid.echo)} with the relay field: far more speakers play, and between relay zones, or between groups that no microphone hears together, their copies arrive up to their distance over c apart. Timing cannot remove those (only one source's cone is consistent everywhere); level targets between zones (P2P §19–§22) are the next step. The hamlets' facades add their own reflections.`,
       bytes: encodePng(figure('COUNTRYSIDE: ECHO RISK', v, plans.map((p, m) => ({
         title: p.label.toUpperCase(),
         draw: (w: View) => {
           const raster = terrain(w);
           overlay(w, raster, grids[m]!.echo, echoColor);
           structures(w, raster);
-          devices(w, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 2 });
+          devices(w, raster, { color: (id) => STATE_COLORS[p.states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 1.5 });
           scaleBar(w, raster, 500);
           return raster;
         },
       })), colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY AGAINST THE LOUDEST ARRIVAL'), 'AT 1 KHZ, WITH REFLECTIONS.')),
     },
-    {
-      file: 'countryside-fronts.gif', title: 'Countryside: sound fronts over 3 km',
-      caption: "The first 2.4 s after the DJ plays a beat: the PA's front (amber) leaving the stage and every speaker's (cyan) starting at its planned delay. Following the PA's wavefront, speakers start as its front reaches them, and nothing plays past the budget; with the relay field the far valley starts together around 0.6 s, zone by zone, long before the PA's front (which would need 8.7 s) could get there.",
-      bytes: countryFrontsGif(plans, 300, 2.4, 0.06),
-    },
   ];
+  if (listens.every(Boolean)) {
+    const tally = (heard: ReadonlyMap<string, ListenCapture>) => {
+      const result = new Map<Heard, number>();
+      for (const listen of heard.values()) result.set(heardOf(listen.measured?.echoDb), (result.get(heardOf(listen.measured?.echoDb)) ?? 0) + 1);
+      return result;
+    };
+    const agreement = (heard: ReadonlyMap<string, ListenCapture>) => {
+      const both = [...heard.values()].filter((listen) => listen.measured && listen.predicted);
+      const same = both.filter((listen) => (heardOf(listen.measured!.echoDb) === 'strong') === (heardOf(listen.predicted!.echoDb) === 'strong')).length;
+      const first = both.map((listen) => Math.abs(listen.measured!.firstS - listen.predicted!.firstS)).sort((a, b) => a - b);
+      return `${same} of ${both.length} agree with the model on a strong echo, first arrivals within ${(quantile(first, 0.5) * 1000).toFixed(2)} ms (median; 95th percentile ${(quantile(first, 0.95) * 1000).toFixed(1)} ms)`;
+    };
+    images.push({
+      file: 'countryside-microphones.png', title: 'Countryside: what every microphone heard',
+      caption: `Every phone's microphone (${listens[1]!.size} of them, those playing through guests' loudspeakers included) records ${LISTEN_CHUNKS_S} s of ${round.program} as the plan plays, and correlates it with the program it knows (300 Hz–5 kHz, the \`appx-dsp\` matched filter): green one arrival, yellow an echo within 20 dB, red a strong echo within 10 dB (a copy over 50 ms after the first), grey nothing above the correlation's floor. A white ring: the model predicts the other answer there. Before: ${agreement(listens[0]!)}. With the relay field: ${agreement(listens[1]!)}. Peaks the program's own sidelobes explain are discounted (a classical excerpt's reach about −12 dB beyond 50 ms over 3 s), so an echo much weaker than that can be missed; where many relayed speakers arrive within 10 dB of each other, which one is "first" differs between the microphone and the model, hence the long tail of first-arrival differences.`,
+      bytes: encodePng(figure('COUNTRYSIDE: WHAT EVERY MICROPHONE HEARD', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: microphonePanel(p, listens[m]!) })), heardLegend(tally(listens[1]!)), 'LEGEND COUNTS: THE RELAY FIELD. MEASURED BY CORRELATING THE PROGRAM AT EACH MICROPHONE.')),
+    });
+  }
+  images.push({
+    file: 'countryside-fronts.gif', title: `Countryside: sound fronts over ${COUNTRYSIDE_RANGE_M / 1000} km, until they fade`,
+    caption: `From the DJ's beat until the last copy that still matters has passed (${fronts.durationS.toFixed(1)} s): the PA's front (amber) leaving the centre stage, every speaker's (cyan) starting at its planned delay, and their echoes off the hamlets and the farm (red), wherever each is within 20 dB of the loudest arrival and anything is heard above ${AUDIBLE_DB} dB. A front stops glowing where it is masked or too quiet to matter. Following the PA's wavefront, speakers start as its front reaches them and nothing plays past the budget; with the relay field the far party starts around 0.6 s, zone by zone, long before the PA's front (4.4 s to the edge) could get there.${listens.every(Boolean) ? ` Each phone flashes white when its own microphone's capture of ${round.program} measures the first arrival, then shows what it measured (green one arrival, yellow an echo, red a strong echo).` : ''}`,
+    bytes: fronts.bytes,
+  });
+  return images;
 }
 
 // ---- everything ----------------------------------------------------------------------------------
 
-export function buildMaps(dsp: Dsp): MapImage[] {
+/** With `program`, the countryside's microphones capture it (calibration/capture.ts); otherwise its oracle stands. */
+export function buildMaps(dsp: Dsp, program?: Program): MapImage[] {
   const hill = rendered(scaleClockSync(hillScene(), DEFAULT_CLOCK_SYNC_SCALE), dsp);
   const garden = rendered(scaleClockSync(gardenScene(), DEFAULT_CLOCK_SYNC_SCALE), dsp);
   const gardenDelaysOnly = planned(garden.scene, garden.report, 'ideal', 'tcp', { equalize: false, thinByLevel: false });
   const festivalScaled = scaleClockSync(festivalScene(), DEFAULT_CLOCK_SYNC_SCALE);
   const festival = planned(festivalScaled, oracleCalibration(festivalScaled), festivalScaled.network.mode, festivalScaled.network.transport);
-  return [...hillMaps(hill), ...gardenMaps(garden, gardenDelaysOnly), ...festivalMaps(festival), ...countrysideMaps()];
+  return [...hillMaps(hill), ...gardenMaps(garden, gardenDelaysOnly), ...festivalMaps(festival), ...countrysideMaps(program)];
 }
 
 /** docs/graph/README.md: every image with its caption. */
-export function mapsIndex(images: readonly MapImage[]): string {
+export function mapsIndex(images: readonly MapImage[], program?: string): string {
   return [
     '# Reference maps',
     '',
-    `Generated by \`${MAPS_COMMAND}\` from the simulator's seeded scenes (hill, garden, festival, countryside), calibrated and planned in process exactly as [\`simulator/RESULTS.md\`](../../simulator/RESULTS.md), with clock sync at ${DEFAULT_CLOCK_SYNC_SCALE} × each scene's residuals. Do not edit by hand. The acoustic model is first order (see [\`simulator/AGENTS.md\`](../../simulator/AGENTS.md)); the maps guide design, they do not certify a venue. Colours follow the simulator dashboard. North is up.`,
+    `Generated by \`${MAPS_COMMAND}${program ? ' -- --music <file>' : ''}\` from the simulator's seeded scenes (hill, garden, festival, countryside), calibrated and planned in process exactly as [\`simulator/RESULTS.md\`](../../simulator/RESULTS.md), with clock sync at ${DEFAULT_CLOCK_SYNC_SCALE} × each scene's residuals.${program ? ` The countryside's microphones captured a local track, ${program}: every phone timed the PA from its own recording and listened to the plans (RESULTS.md uses the oracle there).` : ''} Do not edit by hand. The acoustic model is first order (see [\`simulator/AGENTS.md\`](../../simulator/AGENTS.md)); the maps guide design, they do not certify a venue. Colours follow the simulator dashboard. North is up.`,
     '',
     ...images.flatMap((image) => [`## ${image.title}`, '', `![${image.title}](${image.file})`, '', image.caption, '']),
-    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), and every 60 ms shown for 120 ms (countryside).',
+    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), and every 80 ms shown for 160 ms (countryside).',
     '',
   ].join('\n');
 }

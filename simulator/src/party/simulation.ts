@@ -253,7 +253,9 @@ export class Simulation {
       await this.#openHost(party.id, party.name, party.x, party.y, false);
     }
     await this.update();
-    this.#tick = setInterval(() => void this.update(), 1_000);
+    // A failed step (a helper connection that timed out while the embedded planner solved hundreds of
+    // members on the same event loop) is retried on the next tick rather than ending the process.
+    this.#tick = setInterval(() => this.update().catch(() => undefined), 1_000);
   }
 
   async stop(): Promise<void> {

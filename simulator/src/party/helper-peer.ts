@@ -42,8 +42,11 @@ export class HelperPeer {
     });
   }
 
-  /** Opens a connection and resolves after the helper's `welcome`. */
-  static connect(url: string, timeoutMs = 5_000): Promise<HelperPeer> {
+  /**
+   * Opens a connection and resolves after the helper's `welcome`. The wait allows for an embedded helper
+   * busy planning a party of hundreds (the countryside's 400 members take about 5 s).
+   */
+  static connect(url: string, timeoutMs = 15_000): Promise<HelperPeer> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
       const timer = setTimeout(() => {

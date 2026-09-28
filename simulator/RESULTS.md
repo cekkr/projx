@@ -101,13 +101,13 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 
 | Delivery | Transport | Playing | Late | Nearest playing | Farthest late | Frozen per phone | Phones freezing | Via Bluetooth | On cells | Busiest cell |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ideal | — | 127 / 130 | 0 | 20 m | — | 0.00 s/min | 0 | 0 % | 0 | 94 % |
+| ideal | — | 129 / 130 | 0 | 20 m | — | 0.00 s/min | 0 | 0 % | 0 | 94 % |
 | internet | tcp | 75 / 130 | 52 | 32 m | 436 m | 14.56 s/min | 55 | 0 % | 130 | 100 % |
 | hybrid | tcp | 82 / 130 | 44 | 34 m | 255 m | 10.67 s/min | 44 | 20 % | 130 | 100 % |
-| offload | tcp | 84 / 130 | 42 | 34 m | 255 m | 4.79 s/min | 62 | 43 % | 78 | 99 % |
-| internet | datagram | 81 / 130 | 45 | 34 m | 155 m | 5.38 s/min | 64 | 0 % | 130 | 100 % |
+| offload | tcp | 84 / 130 | 42 | 34 m | 255 m | 4.83 s/min | 62 | 43 % | 78 | 99 % |
+| internet | datagram | 81 / 130 | 45 | 34 m | 155 m | 5.41 s/min | 64 | 0 % | 130 | 100 % |
 | hybrid | datagram | 83 / 130 | 43 | 34 m | 155 m | 4.33 s/min | 39 | 12 % | 130 | 100 % |
-| offload | datagram | 84 / 130 | 42 | 34 m | 155 m | 0.62 s/min | 28 | 39 % | 78 | 99 % |
+| offload | datagram | 84 / 130 | 42 | 34 m | 155 m | 0.62 s/min | 30 | 39 % | 78 | 99 % |
 
 ### Cells in the recommended mode
 
@@ -268,7 +268,7 @@ The loudest gain at which strong echoes stay on at most 1 % of the listeners, at
 
 ## Countryside
 
-`--scene countryside`: a stage PA at the south end of a valley, with hills on both sides, a ridge across it at 1.4 km, two hamlets of stone houses and a farm, and 198 phones in groups of friends out to 3 km, 30 of them playing through guests' loudspeakers (200 devices with the PA and the floor reference). Oracle calibration per band (the PA timed by program correlation down to 20 dB under the noise; `hostInaudible` where it is not found at all), delivery `offload` over `datagram` through three masts. The PA's wavefront would reach the far end after 8.75 s. Planned twice: following the PA's wavefront to the end of the 3 s budget (`relay: false, thinByLevel: false`, as before P2P §57), and with the relay field (the helper's defaults: plateau 600 ms, at most 1.5 s, the PA faint under −40 dB).
+`--scene countryside`: a centre stage (a PA sounding all around) in rolling farmland with a ridge, a wooded hill, two hamlets of stone houses and a farm, and 398 phones scattered at random out to 1.5 km (a dance floor, a bar, a camp, the hamlets, and groups of one to three everywhere else), 200 of them playing through guests' loudspeakers of every kind drawn at random (400 devices with the PA and the floor reference). Oracle calibration per band (the PA timed by program correlation down to 20 dB under the noise; `hostInaudible` where it is not found at all; [`COUNTRYSIDE_EXPERIMENTS.md`](COUNTRYSIDE_EXPERIMENTS.md) times it from every microphone's rendered capture of a real track instead), delivery `offload` over `datagram` through three masts. The PA's wavefront would reach the edge after 4.37 s. Planned twice: following the PA's wavefront to the end of the 3 s budget (`relay: false, thinByLevel: false`, as before P2P §57), and with the relay field (the helper's defaults: plateau 600 ms, at most 1.5 s, the PA faint under −40 dB).
 
 ### Who plays, by distance from the PA
 
@@ -276,36 +276,31 @@ The loudest gain at which strong echoes stay on at most 1 % of the listeners, at
 
 | Distance | Phones | PA wavefront (before): playing | silent | delays | Relay field: playing | silent | delays | Local now (relay field) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0–100 m | 24 | 0 + 0 | late 23, unmeasured 1 | — | 0 + 0 | late 23, unmeasured 1 | — | 0.12 s – 1.16 s |
-| 100–300 m | 23 | 4 + 6 | excluded 12, late 1 | 0.44 s / 0.55 s / 0.87 s | 2 + 13 | excluded 7, late 1 | 0.44 s / 0.57 s / 0.87 s | 0.36 s – 0.86 s |
-| 300–600 m | 20 | 6 + 7 | excluded 7 | 0.95 s / 1.32 s / 1.57 s | 6 + 13 | excluded 1 | 0.93 s / 1.15 s / 1.50 s | 0.97 s – 1.66 s |
-| 600–1000 m | 22 | 5 + 11 | excluded 5, late 1 | 1.77 s / 2.72 s / 2.89 s | 4 + 16 | excluded 1, late 1 | 1.15 s / 1.45 s / 1.50 s | 1.81 s – 2.76 s |
-| 1000–1500 m | 21 | 0 + 0 | excluded 7, infeasible 14 | — | 0 + 21 | — | 1.38 s / 1.50 s / 1.50 s | 2.27 s – 3.93 s |
-| 1500–2000 m | 16 | 0 + 0 | excluded 8, infeasible 8 | — | 6 + 9 | excluded 1 | 0.46 s / 0.78 s / 0.91 s | 0.87 s – 1.64 s |
-| 2000–2500 m | 21 | 0 + 3 | excluded 4, infeasible 10, late 2, unmeasured 2 | 2.79 s / 2.82 s / 3.00 s | 7 + 12 | late 2 | 0.45 s / 0.67 s / 0.80 s | 0.73 s – 1.22 s |
-| over 2500 m | 51 | 2 + 5 | excluded 26, infeasible 16, unmeasured 2 | 2.88 s / 2.99 s / 3.00 s | 4 + 45 | excluded 2 | 0.41 s / 0.64 s / 0.94 s | 0.66 s – 1.16 s |
+| 0–100 m | 40 | 0 + 0 | late 37, unmeasured 3 | — | 0 + 0 | late 37, unmeasured 3 | — | 0.12 s – 0.28 s |
+| 100–300 m | 35 | 6 + 2 | excluded 4, incoherent 20, late 3 | 0.44 s / 0.72 s / 0.85 s | 6 + 22 | excluded 2, late 5 | 0.44 s / 0.66 s / 0.85 s | 0.41 s – 0.85 s |
+| 300–600 m | 46 | 15 + 4 | excluded 12, incoherent 15 | 0.95 s / 1.36 s / 1.72 s | 14 + 29 | excluded 2, late 1 | 0.60 s / 1.31 s / 1.50 s | 1.01 s – 1.69 s |
+| 600–900 m | 93 | 21 + 10 | excluded 26, incoherent 32, late 4 | 1.79 s / 2.23 s / 2.62 s | 1 + 81 | excluded 7, late 4 | 0.49 s / 1.50 s / 1.50 s | 1.81 s – 2.51 s |
+| 900–1200 m | 122 | 11 + 7 | excluded 30, incoherent 34, infeasible 36, late 1, unmeasured 3 | 2.66 s / 2.91 s / 3.00 s | 15 + 94 | excluded 12, late 1 | 0.39 s / 1.08 s / 1.50 s | 1.00 s – 3.23 s |
+| over 1200 m | 62 | 4 + 2 | excluded 3, infeasible 43, late 10 | 2.99 s / 3.00 s / 3.00 s | 14 + 37 | excluded 1, late 10 | 0.46 s / 1.04 s / 1.50 s | 1.08 s – 3.90 s |
 
 ### Over the party ground
 
-Listeners on a 25 m grid within 150 m of a phone, at 1 kHz. "Strong echoes": a copy over 50 ms late within 10 dB of the loudest arrival. "Party level": the music at 65 dB or more. "On the PA's cone": the local now within 5 ms of the PA's own arrival (the DJ zone). "Local now beyond 1 km": median (10th – 90th percentile). "Its group": listeners 3 m from each phone's loudspeaker (8 around each), with a strong echo, and hearing the music at 60 dB or more.
+Listeners on a 25 m grid within 150 m of a phone, at 1 kHz. "Strong echoes": a copy over 50 ms late within 10 dB of the loudest arrival. "Party level": the music at 65 dB or more. "On the PA's cone": the local now within 5 ms of the PA's own arrival (the DJ zone). "Local now beyond 0.9 km": median (10th – 90th percentile). "Its group": listeners 3 m from each phone's loudspeaker (8 around each), with a strong echo, and hearing the music at 60 dB or more.
 
-| Planner | Phones at full level | Lowered | Silent | Guests' loudspeakers playing | Longest delay | Local now beyond 1 km | On the PA's cone | Strong echoes | Echoes within 20 dB | Median level | Party level | Its group: strong echoes | Its group: 60 dB |
+| Planner | Phones at full level | Lowered | Silent | Guests' loudspeakers playing | Longest delay | Local now beyond 0.9 km | On the PA's cone | Strong echoes | Echoes within 20 dB | Median level | Party level | Its group: strong echoes | Its group: 60 dB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| PA wavefront (before) | 17 | 32 | 149 (excluded 69, infeasible 48, late 27, unmeasured 5) | 0 + 8 of 30 (excluded 10, infeasible 11, unmeasured 1) | 3.00 s | 3.83 s (3.14 s – 8.69 s) | 58 % | 18 % | 46 % | 58 dB | 23 % | 15 % | 60 % |
-| Relay field | 29 | 129 | 40 (excluded 12, late 27, unmeasured 1) | 0 + 29 of 30 (excluded 1) | 1.50 s | 1.07 s (0.74 s – 3.38 s) | 35 % | 51 % | 63 % | 61 dB | 31 % | 24 % | 91 % |
+| PA wavefront (before) | 57 | 25 | 316 (excluded 75, incoherent 101, infeasible 79, late 55, unmeasured 6) | 17 + 19 of 200 (excluded 46, incoherent 59, infeasible 45, late 13, unmeasured 1) | 3.00 s | 3.51 s (2.92 s – 4.21 s) | 49 % | 24 % | 52 % | 58 dB | 24 % | 19 % | 65 % |
+| Relay field | 50 | 263 | 85 (excluded 24, late 58, unmeasured 3) | 14 + 157 of 200 (late 16, excluded 13) | 1.50 s | 2.13 s (1.04 s – 3.60 s) | 31 % | 56 % | 69 % | 60 dB | 29 % | 31 % | 82 % |
 
 ### The plateau and the faint threshold
 
 The relay field with other settings (a 50 m grid of the party ground). The plateau is `relayDelayNanos` (it still rises to the relayed phones' delivery, up to `relayMaxDelayNanos`); the faint threshold is `relayFaintRelevance`, relative to a listener 1 m from a phone.
 
-| Relay field | Full level | Lowered | Silent | Longest delay | Local now beyond 1 km | Strong echoes | Party level |
+| Relay field | Full level | Lowered | Silent | Longest delay | Local now beyond 0.9 km | Strong echoes | Party level |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| plateau 0.5 s | 29 | 129 | 40 | 1.50 s | 1.07 s (0.73 s – 3.42 s) | 51 % | 31 % |
-| plateau 0.6 s (default) | 29 | 129 | 40 | 1.50 s | 1.07 s (0.73 s – 3.42 s) | 51 % | 31 % |
-| plateau 0.75 s | 29 | 129 | 40 | 1.50 s | 1.15 s (0.83 s – 3.42 s) | 51 % | 31 % |
-| plateau 1 s | 29 | 129 | 40 | 1.50 s | 1.40 s (1.08 s – 3.45 s) | 51 % | 31 % |
-| plateau 1.5 s, at most 3 s | 29 | 128 | 41 | 3.00 s | 1.90 s (1.58 s – 3.47 s) | 46 % | 31 % |
-| faint under −30 dB | 27 | 130 | 41 | 1.50 s | 1.06 s (0.73 s – 3.41 s) | 53 % | 35 % |
-| faint under −50 dB | 25 | 133 | 40 | 1.50 s | 1.07 s (0.73 s – 3.49 s) | 46 % | 35 % |
-| exclude instead of lowering | 14 | 30 | 154 | 1.50 s | 3.61 s (0.86 s – 8.73 s) | 19 % | 20 % |
+| plateau 0.6 s (default) | 50 | 263 | 85 | 1.50 s | 2.09 s (1.03 s – 3.59 s) | 56 % | 29 % |
+| plateau 1 s | 50 | 263 | 85 | 1.50 s | 2.27 s (1.32 s – 3.62 s) | 56 % | 29 % |
+| plateau 1.5 s, at most 3 s | 76 | 239 | 83 | 3.00 s | 2.82 s (1.82 s – 3.66 s) | 63 % | 33 % |
+| faint under −30 dB | 75 | 248 | 75 | 1.50 s | 2.05 s (1.07 s – 3.36 s) | 72 % | 32 % |
+| exclude instead of lowering | 44 | 99 | 255 | 1.50 s | 2.48 s (0.93 s – 3.74 s) | 48 % | 27 % |
 

@@ -70,7 +70,10 @@ export interface PlannerOptions {
   settleNanos: number;
   debounceNanos: number;
   minIntervalNanos: number;
+  /** Exclusions per component (as first connected), at least: the budget is the larger of this and `maxExclusionShare`. */
   maxExclusions: number;
+  /** Exclusions per component as a share of its speakers (P2P §57.4: most conflicts are lowered, not excluded). */
+  maxExclusionShare: number;
   /**
    * Largest uncertainty of a masked observation of the host that still places a speaker on the host's
    * wavefront (docs/PROTOCOL.md §10.3). Masked, so not heard together: a few milliseconds are harmless.
@@ -140,6 +143,7 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   debounceNanos: 250_000_000,
   minIntervalNanos: 1_000_000_000,
   maxExclusions: 8,
+  maxExclusionShare: 0.1,
   wavefrontMaxSigmaNanos: 10_000_000,
   wavefrontMaxLeadNanos: 20_000_000,
   minRelevance: 0.25,
@@ -339,6 +343,11 @@ export class AcousticPlanner {
     // others their own budget.
     let origin: readonly number[] | undefined;
     const exclusionsIn = new Map<number, number>();
+    // At least `maxExclusions`, and a share of the component's speakers: a relay zone of hundreds of
+    // speakers has as many independent conflicts as a festival of small components.
+    const speakersOfOrigin = new Map<number, number>();
+    const exclusionBudget = (component: number) =>
+      Math.max(options.maxExclusions, Math.ceil(options.maxExclusionShare * (speakersOfOrigin.get(component) ?? 0)));
     // A speaker that cannot promise any delay (§10.2: its delivery lost too much, so its window is a
     // single instant) is late: it waits for delivery rather than drag its neighbours to that instant.
     participants.forEach((member, index) => {
@@ -391,9 +400,15 @@ export class AcousticPlanner {
           delete node.targetWeight;
         }
       });
-      solution = solveDifferenceGraph(nodes, rows);
+      // Each pass changes a few gains or members: the previous pass's values are a close start.
+      solution = solveDifferenceGraph(nodes, rows, pass > 0 ? { start: solution!.values } : {});
       const solved = solution;
-      origin ??= solved.componentOf;
+      if (!origin) {
+        origin = solved.componentOf;
+        participants.forEach((member, index) => {
+          if (member.role !== 'host') speakersOfOrigin.set(origin![index]!, (speakersOfOrigin.get(origin![index]!) ?? 0) + 1);
+        });
+      }
       delays = participants.map((member, index) => {
         const component = solved.components[solved.componentOf[index]!]!;
         return component.status === 'solved' ? this.#published(member, solved.values[index]!) : undefined;
@@ -451,16 +466,21 @@ export class AcousticPlanner {
         continue;
       }
       const firstComponent = origin;
-      const worst = this.#worstSpeakers(participants, nodes, solved.componentOf, coherence, out)
-        .filter((index) => (exclusionsIn.get(firstComponent[index]!) ?? 0) < options.maxExclusions);
+      const worst = this.#worstSpeakers(participants, nodes, solved.componentOf, coherence, out, options.thinByLevel)
+        .filter((index) => (exclusionsIn.get(firstComponent[index]!) ?? 0) < exclusionBudget(firstComponent[index]!));
       if (worst.length === 0) {
         break;
       }
-      // Lower the worst speaker per component before excluding it: it keeps playing, masked where it
-      // conflicts (P2P §57.4). Only one that cannot be lowered any further is excluded.
+      // Lower the worst speaker of each separate conflict before excluding it: it keeps playing, masked
+      // where it conflicts (P2P §57.4). Only a component's worst that cannot be lowered any further is
+      // excluded (one per component per pass); the others wait for a later pass.
       const lowered = options.thinByLevel ? worst.filter((index) => this.#thin(index, coherence.violations, observations, gains)) : [];
       for (const index of lowered) thinned.add(index);
+      const excludedIn = new Set<number>();
       for (const index of worst.filter((entry) => !lowered.includes(entry))) {
+        const component = solved.componentOf[index]!;
+        if (excludedIn.has(component) || lowered.some((entry) => solved.componentOf[entry] === component)) continue;
+        excludedIn.add(component);
         excluded.add(index);
         out.add(index);
         exclusionsIn.set(firstComponent[index]!, (exclusionsIn.get(firstComponent[index]!) ?? 0) + 1);
@@ -1160,31 +1180,51 @@ export class AcousticPlanner {
    * Per incoherent component, the excludable speaker with the largest violation; ties go to the most
    * recent joiner. Components are independent, so each loses its worst speaker in the same pass.
    */
+  /**
+   * The worst speaker of each incoherent component, by its largest pair violation. With `separate`, also
+   * the worst of every other conflict in the component that shares no speaker and no point with those
+   * already chosen (so a party of many independent conflicts is lowered in parallel, P2P §57.4); a
+   * component with one conflict gives the same single speaker either way. Worst first per component.
+   */
   #worstSpeakers(
     participants: readonly Member[],
     nodes: readonly GraphNode[],
     componentOf: readonly number[],
     coherence: Coherence,
     out: ReadonlySet<number>,
+    separate: boolean,
   ): number[] {
-    const worst = new Map<number, { index: number; violation: number }>();
-    participants.forEach((member, index) => {
-      const violation = coherence.violation.get(index) ?? 0;
+    const candidates = participants
+      .map((member, index) => ({ member, index, violation: coherence.violation.get(index) ?? 0 }))
+      .filter(({ member, index, violation }) =>
+        member.role !== 'host' && nodes[index]!.fixed === undefined && !out.has(index) &&
+        coherence.incoherent.has(componentOf[index]!) && violation > 0)
+      // Ties go to the later member, as a single pick per component always did.
+      .sort((a, b) => b.violation - a.violation || b.index - a.index);
+    const chosen: number[] = [];
+    const first = new Set<number>();
+    // What each chosen conflict touches: its speakers and its points.
+    const speakers = new Set<number>();
+    const points = new Set<number>();
+    for (const { index } of candidates) {
       const component = componentOf[index]!;
-      const current = worst.get(component);
-      if (
-        member.role === 'host' ||
-        nodes[index]!.fixed !== undefined ||
-        out.has(index) ||
-        !coherence.incoherent.has(component) ||
-        violation === 0 ||
-        (current !== undefined && violation < current.violation)
-      ) {
-        return;
+      if (!first.has(component)) {
+        first.add(component);
+      } else if (!separate || speakers.has(index)) {
+        continue;
       }
-      worst.set(component, { index, violation });
-    });
-    return [...worst.values()].map((entry) => entry.index);
+      const mine = coherence.violations.filter((entry) => entry.first.emitter === index || entry.second.emitter === index);
+      const overlaps = mine.some((entry) => points.has(entry.point) || speakers.has(entry.first.emitter) || speakers.has(entry.second.emitter));
+      if (overlaps && chosen.some((other) => componentOf[other] === component)) continue;
+      chosen.push(index);
+      speakers.add(index);
+      for (const entry of mine) {
+        points.add(entry.point);
+        speakers.add(entry.first.emitter);
+        speakers.add(entry.second.emitter);
+      }
+    }
+    return chosen;
   }
 }
 

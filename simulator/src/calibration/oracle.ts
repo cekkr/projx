@@ -45,7 +45,17 @@ const PRECISE_SNR_DB = 10;
 /** A device's latency estimate error (its output check gives it within 0.1 ms). */
 const LATENCY_SIGMA_S = 1e-4;
 
-export function oracleCalibration(scene: Scene, options: { deviceIds?: readonly string[] } = {}): CalibrationReport {
+/** The PA as one microphone measured it per band (calibration/capture.ts), in place of the assumed program correlation. */
+export interface MeasuredHost {
+  propagationS: number;
+  sigmaS: number;
+  levelDb: number;
+}
+
+export function oracleCalibration(
+  scene: Scene,
+  options: { deviceIds?: readonly string[]; host?: ReadonlyMap<string, ReadonlyArray<MeasuredHost | undefined>>; hostLabel?: string } = {},
+): CalibrationReport {
   const started = performance.now();
   const devices = scene.devices.filter((device) => !options.deviceIds || options.deviceIds.includes(device.id));
   const normal = gaussian(mulberry32(hashSeed('oracle', scene.seed)));
@@ -94,6 +104,18 @@ export function oracleCalibration(scene: Scene, options: { deviceIds?: readonly 
       const oneWay = pa || Boolean(emitter.external) || Boolean(receiver.external);
       const bias = oneWay ? emitter.syncErrorS - receiver.syncErrorS : 0;
       let heardAny = false;
+      // The PA measured by this microphone's own capture of the program, when given: used as measured.
+      const measured = pa ? options.host?.get(receiver.id) : undefined;
+      if (pa && options.host) {
+        measured?.forEach((entry, band) => {
+          if (!entry) return;
+          heard.push({ emitterId: emitter.id, band, method: 'one-way', propagationS: entry.propagationS, sigmaS: entry.sigmaS, levelDb: entry.levelDb });
+          heardAny = true;
+          detections++;
+        });
+        if (heardAny) received.set(emitter.id, (received.get(emitter.id) ?? 0) + 1);
+        continue;
+      }
       programAt(emitter, receiver).forEach((path, band) => {
         if (!path) return;
         const snr = path.levelDb - ambient[band]!;
@@ -152,7 +174,7 @@ export function oracleCalibration(scene: Scene, options: { deviceIds?: readonly 
 
   return {
     mode: 'oracle',
-    probe: 'Oracle (true first arrivals with measured errors)',
+    probe: options.hostLabel ?? 'Oracle (true first arrivals with measured errors)',
     temperatureC: scene.air.temperatureC,
     assumedTemperatureC: scene.estimator.temperatureC,
     deviceIds: devices.map((device) => device.id),

@@ -1,11 +1,16 @@
-// The countryside's relay field (P2P §57), generated for RESULTS.md and the reference maps: 200 devices
-// over 3 km, calibrated by the oracle per band and planned in process twice, with the PA's wavefront
-// followed to the end of the budget (the first §10 slice) and with the relay field (the helper's
-// defaults), then listened to over the party ground. Pure and deterministic.
+// The countryside's relay field (P2P §57), generated for RESULTS.md, the reference maps, and the
+// capture experiment: 400 devices over 1.5 km around a centre stage, 200 of them playing through guests'
+// loudspeakers, calibrated by the oracle per band (and, with a program, with every microphone timing the
+// PA from its own rendered capture, calibration/capture.ts), planned in process twice, with the PA's
+// wavefront followed to the end of the budget (the first §10 slice) and with the relay field (the
+// helper's defaults), then listened to over the party ground and at every microphone. Pure and
+// deterministic for a scene and a program.
 
+import type { Dsp } from 'appx-dsp';
 import type { PlannerOptions } from 'appx-node-helper/spatial';
+import { CHUNK, HOST_CHUNKS, LISTEN_CHUNKS, ProgramCapture, type HostCapture, type ListenCapture } from '../calibration/capture.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
-import type { CalibrationReport } from '../calibration/run.ts';
+import { coarseLocation, type CalibrationReport } from '../calibration/run.ts';
 import { capabilitiesOf } from '../party/alignment.ts';
 import { distanceFromPa, planInProcess, type InProcessPlan } from '../transport/compare.ts';
 import { COUNTRYSIDE_PHONES, COUNTRYSIDE_RANGE_M, COUNTRYSIDE_SPEAKERS, countrysideScene } from '../world/countryside.ts';
@@ -23,9 +28,10 @@ export const COUNTRYSIDE_PLANNERS: ReadonlyArray<readonly [string, Partial<Plann
 /** The party ground: listeners within this of a phone, metres. */
 export const PARTY_GROUND_M = 150;
 /** Distance bands from the PA, metres. */
-const BANDS: ReadonlyArray<[number, number]> = [[0, 100], [100, 300], [300, 600], [600, 1_000], [1_000, 1_500], [1_500, 2_000], [2_000, 2_500], [2_500, Infinity]];
-/** Where the relay zone starts for the summary figures: beyond the ridge's foot, metres from the PA. */
-const FAR_M = 1_000;
+export const DISTANCE_BANDS: ReadonlyArray<[number, number]> = [[0, 100], [100, 300], [300, 600], [600, 900], [900, 1_200], [1_200, Infinity]];
+const BANDS = DISTANCE_BANDS;
+/** Where the far party starts for the summary figures, metres from the PA. */
+export const FAR_M = 900;
 
 export interface CountrysidePlan {
   label: string;
@@ -36,10 +42,40 @@ export interface CountrysidePlan {
   states: Map<string, string>;
 }
 
-/** The seeded countryside at the default clock sync, calibrated by the oracle. */
-export function countrysideRound(): { scene: Scene; report: CalibrationReport } {
+/** The program every loudspeaker plays, for the rendered captures: mono PCM at 48 kHz and its name. */
+export interface Program {
+  dsp: Dsp;
+  pcm: Float32Array;
+  title: string;
+}
+
+export interface CountrysideRound {
+  scene: Scene;
+  report: CalibrationReport;
+  /** With a program: the renderer, and what every microphone measured of the PA. */
+  capture?: ProgramCapture;
+  hosts?: HostCapture[];
+  program?: string;
+}
+
+/**
+ * The seeded countryside at the default clock sync, calibrated by the oracle; with a `program`, every
+ * microphone (phones, those on guests' loudspeakers included, and the floor reference) times the PA from
+ * its rendered capture of it instead of the oracle's assumption, and reports it inaudible where it finds
+ * it in no band.
+ */
+export function countrysideRound(program?: Program): CountrysideRound {
   const scene = scaleClockSync(countrysideScene(), DEFAULT_CLOCK_SYNC_SCALE);
-  return { scene, report: oracleCalibration(scene) };
+  if (!program) return { scene, report: oracleCalibration(scene) };
+  const capture = new ProgramCapture(scene, program.dsp, program.pcm);
+  const { gps } = coarseLocation(scene, scene.devices);
+  const gpsOf = (id: string) => gps[scene.devices.findIndex((device) => device.id === id)]!;
+  const hosts = capture.timeHostEverywhere(gpsOf);
+  const report = oracleCalibration(scene, {
+    host: new Map(hosts.map((entry) => [entry.id, entry.bands])),
+    hostLabel: `Oracle phone pairs and guests' loudspeakers; the PA timed by every microphone's capture of ${program.title}`,
+  });
+  return { scene, report, capture, hosts, program: program.title };
 }
 
 export function planCountryside(scene: Scene, report: CalibrationReport, label: string, options: Partial<PlannerOptions>): CountrysidePlan {
@@ -211,7 +247,7 @@ export function countrysideSection(table: Table): string[] {
   return [
     '## Countryside',
     '',
-    `\`--scene countryside\`: a stage PA at the south end of a valley, with hills on both sides, a ridge across it at 1.4 km, two hamlets of stone houses and a farm, and ${COUNTRYSIDE_PHONES} phones in groups of friends out to ${COUNTRYSIDE_RANGE_M / 1000} km, ${COUNTRYSIDE_SPEAKERS} of them playing through guests' loudspeakers (${scene.devices.length} devices with the PA and the floor reference). Oracle calibration per band (the PA timed by program correlation down to 20 dB under the noise; \`hostInaudible\` where it is not found at all), delivery \`${scene.network.mode}\` over \`${scene.network.transport}\` through three masts. The PA's wavefront would reach the far end after ${s(COUNTRYSIDE_RANGE_M / 343)}. Planned twice: following the PA's wavefront to the end of the 3 s budget (\`relay: false, thinByLevel: false\`, as before P2P §57), and with the relay field (the helper's defaults: plateau 600 ms, at most 1.5 s, the PA faint under −40 dB).`,
+    `\`--scene countryside\`: a centre stage (a PA sounding all around) in rolling farmland with a ridge, a wooded hill, two hamlets of stone houses and a farm, and ${COUNTRYSIDE_PHONES} phones scattered at random out to ${COUNTRYSIDE_RANGE_M / 1000} km (a dance floor, a bar, a camp, the hamlets, and groups of one to three everywhere else), ${COUNTRYSIDE_SPEAKERS} of them playing through guests' loudspeakers of every kind drawn at random (${scene.devices.length} devices with the PA and the floor reference). Oracle calibration per band (the PA timed by program correlation down to 20 dB under the noise; \`hostInaudible\` where it is not found at all; [\`COUNTRYSIDE_EXPERIMENTS.md\`](COUNTRYSIDE_EXPERIMENTS.md) times it from every microphone's rendered capture of a real track instead), delivery \`${scene.network.mode}\` over \`${scene.network.transport}\` through three masts. The PA's wavefront would reach the edge after ${s(COUNTRYSIDE_RANGE_M / 343)}. Planned twice: following the PA's wavefront to the end of the 3 s budget (\`relay: false, thinByLevel: false\`, as before P2P §57), and with the relay field (the helper's defaults: plateau 600 ms, at most 1.5 s, the PA faint under −40 dB).`,
     '',
     '### Who plays, by distance from the PA',
     '',
@@ -237,13 +273,10 @@ export function countrysideSection(table: Table): string[] {
     'The relay field with other settings (a 50 m grid of the party ground). The plateau is `relayDelayNanos` (it still rises to the relayed phones\' delivery, up to `relayMaxDelayNanos`); the faint threshold is `relayFaintRelevance`, relative to a listener 1 m from a phone.',
     '',
     table(['Relay field', 'Full level', 'Lowered', 'Silent', 'Longest delay', `Local now beyond ${FAR_M / 1000} km`, 'Strong echoes', 'Party level'], [
-      sweep('plateau 0.5 s', { relayDelayNanos: 500_000_000 }),
       sweep('plateau 0.6 s (default)', {}),
-      sweep('plateau 0.75 s', { relayDelayNanos: 750_000_000 }),
       sweep('plateau 1 s', { relayDelayNanos: 1_000_000_000 }),
       sweep('plateau 1.5 s, at most 3 s', { relayDelayNanos: 1_500_000_000, relayMaxDelayNanos: 3_000_000_000 }),
       sweep('faint under −30 dB', { relayFaintRelevance: 10 ** (-30 / 20) }),
-      sweep('faint under −50 dB', { relayFaintRelevance: 10 ** (-50 / 20) }),
       sweep('exclude instead of lowering', { thinByLevel: false }),
     ]),
     '',
@@ -251,3 +284,90 @@ export function countrysideSection(table: Table): string[] {
 }
 
 export { quantile };
+
+/** A markdown table, as report.ts writes them. */
+export function markdownTable(head: readonly string[], rows: ReadonlyArray<readonly string[]>): string {
+  return [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((row) => `| ${row.join(' | ')} |`)].join('\n');
+}
+
+const ms = (seconds: number) => (Number.isFinite(seconds) ? `${(seconds * 1000).toFixed(2)} ms` : '—');
+
+/**
+ * The capture experiment (COUNTRYSIDE_EXPERIMENTS.md): how every microphone timed the PA from its own
+ * recording of the program against the truth, the plans made from those measurements against the
+ * oracle's, and what every microphone heard once each plan played against what the model predicts there.
+ */
+export function captureSection(round: CountrysideRound, oracle: CountrysideRound, plans: readonly CountrysidePlan[], oraclePlans: readonly CountrysidePlan[], listens: ReadonlyArray<ReadonlyMap<string, ListenCaptureLike>>, table: Table = markdownTable): string[] {
+  const { scene } = round;
+  const hosts = round.hosts ?? [];
+  const external = new Set(scene.devices.filter((device) => device.external).map((device) => device.id));
+  const byDistance = DISTANCE_BANDS.map(([from, to]) => {
+    const here = hosts.filter((entry) => entry.distanceM >= from && entry.distanceM < to);
+    const errors = here.flatMap((entry) => entry.bands.flatMap((band, k) => band && entry.truth[k] ? [Math.abs(band.propagationS - entry.truth[k]!.propagationS)] : [])).sort((a, b) => a - b);
+    const within = here.flatMap((entry) => entry.bands.flatMap((band, k) => band && entry.truth[k] ? [Math.abs(band.propagationS - entry.truth[k]!.propagationS) <= 2 * band.sigmaS] : []));
+    const controls = here.filter((entry) => entry.falseDetection !== null);
+    return [
+      to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(here.length), String(here.filter((entry) => external.has(entry.id)).length),
+      String(here.filter((entry) => !entry.inaudible).length), String(errors.length),
+      ms(quantile(errors, 0.5)), ms(quantile(errors, 0.95)), String(errors.filter((error) => error > 0.001).length),
+      within.length ? pct(within.filter(Boolean).length / within.length) : '—',
+      `${controls.filter((entry) => entry.falseDetection).length} of ${controls.length}`,
+    ];
+  });
+  const perBand = Array.from({ length: 6 }, (_, band) => {
+    const found = hosts.filter((entry) => entry.bands[band]);
+    const oracleFound = Object.entries(oracle.report.observations).filter(([id, list]) => id !== 'pa' && list.some((entry) => entry.emitterId === 'pa' && entry.band === band)).length;
+    const snr = hosts.filter((entry) => entry.truth[band] && entry.truth[band]!.levelDb - entry.truth[band]!.noiseDb >= -20).length;
+    return [String(band), String(found.length), String(snr), String(oracleFound)];
+  });
+  const tallyOf = (p: CountrysidePlan) => {
+    const tally = new Map<string, number>();
+    for (const state of p.states.values()) tally.set(state, (tally.get(state) ?? 0) + 1);
+    return [...tally].sort(([a], [b]) => a.localeCompare(b)).map(([state, n]) => `${state} ${n}`).join(', ');
+  };
+  const speakersPlaying = (p: CountrysidePlan) => `${scene.devices.filter((device) => device.external && p.plan.delays.has(device.id)).length} of ${external.size}`;
+  const listenRows = plans.flatMap((p, m) => DISTANCE_BANDS.map(([from, to]) => {
+    const here = [...listens[m]!.values()].filter((entry) => entry.distanceM >= from && entry.distanceM < to);
+    const both = here.filter((entry) => entry.measured && entry.predicted);
+    const first = both.map((entry) => Math.abs(entry.measured!.firstS - entry.predicted!.firstS)).sort((a, b) => a - b);
+    const now = both.map((entry) => entry.measured!.nowS).sort((a, b) => a - b);
+    const strong = (echoDb: number) => echoDb >= -10;
+    const agree = both.filter((entry) => strong(entry.measured!.echoDb) === strong(entry.predicted!.echoDb)).length;
+    return [
+      p.label, to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(here.length), String(here.filter((entry) => entry.measured).length),
+      ms(quantile(first, 0.5)), ms(quantile(first, 0.95)), now.length ? `${s(quantile(now, 0.1))} – ${s(quantile(now, 0.9))}` : '—',
+      both.length ? pct(both.filter((entry) => strong(entry.measured!.echoDb)).length / both.length) : '—',
+      both.length ? pct(both.filter((entry) => strong(entry.predicted!.echoDb)).length / both.length) : '—',
+      both.length ? pct(agree / both.length) : '—',
+    ];
+  }));
+  const all = hosts.flatMap((entry) => entry.bands.flatMap((band, k) => band && entry.truth[k] ? [Math.abs(band.propagationS - entry.truth[k]!.propagationS)] : [])).sort((a, b) => a - b);
+  return [
+    '### Timing the PA from every microphone',
+    '',
+    `Every microphone other than the PA's (${hosts.length}: ${hosts.filter((entry) => external.has(entry.id)).length} of them on phones playing through guests' loudspeakers, and the floor reference) records the PA alone playing ${round.program} (${(HOST_CHUNKS * CHUNK / 48_000).toFixed(1)} s) and correlates it per §9 band with the program it knows, in a window its coarse location predicts, whitened (GCC-PHAT) for time and matched for level. A band counts where its averaged envelope clears its noise-derived threshold and agrees within 5 ms with the other bands. "Error": against the model's first arrival in that band, on the phone's clock. "Within 2σ": the error inside twice the σ the phone reports. "Control": the same correlation with the PA silent, on every 8th microphone. In all, ${all.length} band timings, median error ${ms(quantile(all, 0.5))}, 95th percentile ${ms(quantile(all, 0.95))}; ${hosts.filter((entry) => entry.inaudible).length} microphones found the PA in no band and report it inaudible.`,
+    '',
+    table(['From the PA', 'Microphones', 'On guests\' loudspeakers', 'PA found', 'Band timings', 'Median error', '95th percentile', 'Over 1 ms', 'Within 2σ', 'Control: false'], byDistance),
+    '',
+    'Per band: microphones that timed the PA from the capture, those where the model puts the PA within 20 dB of the noise (the oracle\'s assumed reach), and those the oracle credits with a PA observation.',
+    '',
+    table(['§9 band', 'Timed from the capture', 'Within 20 dB of the noise', 'Oracle'], perBand),
+    '',
+    '### Plans from the measurements',
+    '',
+    table(['Calibration', 'Planner', 'States', "Guests' loudspeakers playing"], [
+      ...oraclePlans.map((p) => ['Oracle (assumed program correlation)', p.label, tallyOf(p), speakersPlaying(p)]),
+      ...plans.map((p) => ['Every microphone\'s capture', p.label, tallyOf(p), speakersPlaying(p)]),
+    ]),
+    '',
+    '### What every microphone heard',
+    '',
+    `Each plan plays (the measured calibration's), and every microphone records ${(LISTEN_CHUNKS * CHUNK / 48_000).toFixed(1)} s of the party and correlates it with the program (300 Hz–5 kHz, matched so copies weigh by their energy; peaks a stronger peak's own program sidelobes explain are discounted): its first arrival (the earliest within 10 dB of the strongest), its local now (the peaks' energy-weighted time), and its strongest copy more than 50 ms after the first. "Predicted": the model's arrivals at the same microphone (bands 2–4, each copy's power summed, reflections included). "Strong echo": within 10 dB. "Agree": both say strong echo, or both say none.`,
+    '',
+    table(['Planner', 'From the PA', 'Microphones', 'Heard', 'First arrival vs model: median', '95th percentile', 'Local now (10th – 90th)', 'Strong echo measured', 'Predicted', 'Agree'], listenRows),
+    '',
+  ];
+}
+
+/** What `captureSection` reads of a microphone's listening. */
+type ListenCaptureLike = Pick<ListenCapture, 'distanceM' | 'measured' | 'predicted'>;

@@ -67,6 +67,9 @@ export async function startSimulator(options: SimulatorOptions = {}): Promise<Si
   const host = options.host ?? '127.0.0.1';
   const helper = createHelperServer({
     ...DEFAULT_CONFIG,
+    // Every scene device (and the DJ app, and a virtual DJ or two) fits in one session: the countryside's
+    // 400 pass the default of 256, which cut its party at 255 speakers.
+    maxPeersPerSession: Math.max(DEFAULT_CONFIG.maxPeersPerSession, (options.scene?.devices.length ?? 0) + 8),
     host,
     port: options.helperPort ?? 8788,
     ...(options.plannerOptions ? { plannerOptions: options.plannerOptions } : {}),

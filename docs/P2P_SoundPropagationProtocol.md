@@ -3178,13 +3178,20 @@ The DJ zone is unchanged: near the PA a phone whose program cannot arrive before
 
 ### 57.5 What the simulator shows
 
-The countryside scene (200 devices over 3 km: a valley with hills, a ridge at 1.4 km, two hamlets of stone houses, 198 phones in groups of friends, 30 of them on guests' loudspeakers; oracle calibration per band; [`simulator/RESULTS.md`](../simulator/RESULTS.md#countryside), [`docs/graph`](graph/README.md)):
+The first countryside scene (200 devices over 3 km: a valley with hills, a ridge at 1.4 km, two hamlets of stone houses, 198 phones in groups of friends, 30 of them on guests' loudspeakers; oracle calibration per band; measured 2026-09-28, before the scene was redrawn):
 
 - **Everyone plays within 1.5 s.** Following the PA's wavefront, 49 of 198 phones play (69 excluded, 48 over the budget) and 8 of the 30 guests' loudspeakers; with the relay field, 158 play (129 of them lowered in some band) and 29 of the 30. The longest delay falls from 3 s to 1.5 s, and beyond 1 km listeners hear the program a median 1.07 s after the DJ (3.8 s before, and up to 8.7 s).
 - **The delay waves.** Beyond the ridge the relayed zones play 0.4–0.94 s after the DJ, and the local now over the party ground there spans 0.7–1.6 s: a crest between zones, a dip at each.
 - **Lowering is what makes it possible.** With the relay field but exclusion instead of lowering, only 44 phones play and the far valley's local now goes back to 3.6 s.
 - **Echoes are the price.** Strong echoes (a copy over 50 ms late within 10 dB) cover 51 % of the party ground against 18 % before, when most of it was silent, and 24 % of the listeners 3 m from a phone against 15 %; the music reaches 60 dB for 91 % of those listeners against 60 %. Between groups a few tens of metres apart that no microphone hears together, copies arrive up to their distance over $c$ apart, and a hamlet's facades add their own reflections. With a 1.5 s ceiling the PA's late copy adds echoes 0.6–1.5 km out, where it still carries; a 3 s ceiling and a 1.5 s plateau bring the party ground's strong echoes from 51 % to 46 %, and leave the ones between speakers.
 - **The festival** (130 phones out to 1.1 km, where the PA carries): phones past 500 m stop at the ceiling with the bands the PA still reaches cut, the parking lot relays at 0.6 s instead of being over the budget, and groups of friends are lowered rather than thinned (4 excluded instead of 23).
+
+The countryside was then redrawn around a centre stage (400 devices 1.5 km around a PA sounding all around, 398 phones scattered at random, 200 of them on guests' loudspeakers; [`simulator/RESULTS.md`](../simulator/RESULTS.md#countryside), [`simulator/COUNTRYSIDE_EXPERIMENTS.md`](../simulator/COUNTRYSIDE_EXPERIMENTS.md), [`docs/graph`](graph/README.md)):
+
+- **The relay field holds in every direction.** Following the wavefront (4.4 s to the edge), 82 of 398 phones play and 36 of the 200 loudspeakers; with the relay field 313 and 171, at most 1.5 s. The PA carries over most of this party, so far speakers mostly stop at the ceiling with its bands cut rather than relaying at the plateau.
+- **Lowering needs a budget that grows with the component.** The relay zone is one component of about 300 speakers; with 8 exclusions per component 85 of them stayed incoherent, with a tenth of the component none do.
+- **Echoes grow with the speakers.** With 200 loudspeakers, strong echoes cover 56 % of the party ground (24 % following the wavefront).
+- **The PA can be timed from the program at every microphone.** Rendered captures of a Beethoven excerpt, correlated per band, time it at 385 of 399 microphones out to 1.5 km with a median error of 0.06 ms; the bass does not time in seconds of music (its correlation peak is too wide), the mids time to tens of microseconds. Plans from those measurements are close to those from the assumed correlation. Listening back, the microphones confirm the plans where the PA's front leads, but hear more strong echoes than the model in the relay zones (agreeing at 46–72 % of microphones beyond 100 m).
 
 ### 57.6 Still open
 

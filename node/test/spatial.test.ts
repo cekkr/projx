@@ -159,6 +159,39 @@ describe('solveDifferenceGraph', () => {
     assert.equal(infeasible.components[0]!.status, 'infeasible');
     assert.ok(Number.isNaN(infeasible.values[1]!));
   });
+  test('microphone points are eliminated exactly: the same values as their speaker-to-speaker rows', () => {
+    // Speakers 0–2 (windows) heard at points 3 and 4 (no window). Point 3 hears 0 and 1, point 4 hears
+    // 0, 1 and 2: minimizing over a point leaves rows w_i·w_j / W between its speakers.
+    const nodes = [{ min: 0, max: 3e9 }, { min: 0, max: 3e9 }, { min: 0, max: 3e9 }, {}, {}];
+    const rows = [
+      { a: 0, b: 3, target: -10 * MS, weight: 1 }, { a: 1, b: 3, target: -30 * MS, weight: 2 },
+      { a: 0, b: 4, target: -12 * MS, weight: 3 }, { a: 1, b: 4, target: -31 * MS, weight: 1 }, { a: 2, b: 4, target: -5 * MS, weight: 2 },
+    ];
+    const withPoints = solveDifferenceGraph(nodes, rows);
+    const schur = [
+      { a: 0, b: 1, target: 20 * MS, weight: (1 * 2) / 3 },
+      { a: 0, b: 1, target: 19 * MS, weight: (3 * 1) / 6 }, { a: 0, b: 2, target: -7 * MS, weight: (3 * 2) / 6 }, { a: 1, b: 2, target: -26 * MS, weight: (1 * 2) / 6 },
+    ];
+    const direct = solveDifferenceGraph(nodes.slice(0, 3), schur);
+    for (let k = 0; k < 3; k++) assert.ok(Math.abs(withPoints.values[k]! - direct.values[k]!) < 1, `${k}: ${withPoints.values[k]} vs ${direct.values[k]}`);
+    // A point sits at the weighted mean of what its speakers put there.
+    const at3 = (1 * (withPoints.values[0]! + 10 * MS) + 2 * (withPoints.values[1]! + 30 * MS)) / 3;
+    assert.ok(Math.abs(withPoints.values[3]! - at3) < 1);
+    assert.deepEqual(withPoints.componentOf.slice(0, 5), [0, 0, 0, 0, 0]);
+  });
+
+  test('a start guess changes how fast the solve converges, not what it converges to', () => {
+    const nodes = [{ min: 0, max: 0 }, { min: 0, max: 40 * MS }, { min: 0, max: 40 * MS }, {}, {}];
+    const rows = [
+      { a: 0, b: 3, target: -50 * MS, weight: 1 }, { a: 1, b: 3, target: -5 * MS, weight: 1 },
+      { a: 1, b: 4, target: -8 * MS, weight: 1 }, { a: 2, b: 4, target: -9 * MS, weight: 4 },
+    ];
+    const cold = solveDifferenceGraph(nodes, rows);
+    const warm = solveDifferenceGraph(nodes, rows, { start: [7e9, -3e9, 12, Number.NaN, 5e8] });
+    cold.values.forEach((value, k) => assert.ok(Math.abs(value - warm.values[k]!) < 1, `${k}: ${value} vs ${warm.values[k]}`));
+    assert.deepEqual(warm.pinnedAtMin, cold.pinnedAtMin);
+  });
+
 });
 
 describe('messages', () => {
@@ -642,6 +675,41 @@ describe('AcousticPlanner', () => {
     assert.deepEqual(plans.get('A')!.bandGainDb, [0, 0, 0, -7.1, 0, 0]);
     assert.ok(Math.abs(plans.get('A')!.delayNanos - plans.get('B')!.delayNanos) < 0.6 * MS);
     assert.deepEqual(states(planner), { dj: 'aligned', A: 'aligned', B: 'aligned' });
+  });
+
+  /** Two pairs of friends far apart, both hearing the PA: two separate conflicts in one component. */
+  function twoPairs(options: Partial<PlannerOptions> = {}): AcousticPlanner {
+    const planner = new AcousticPlanner(options);
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    for (const id of ['A', 'B', 'C', 'D']) planner.addMember(id, 'speaker');
+    const other = (peerId: string) => ({ ...observe(peerId, 3 * MS), relevance: 0.5 });
+    planner.report('A', reportOf([observe('dj', 20 * MS), observe('A', 300_000), other('B')]), 0);
+    planner.report('B', reportOf([observe('dj', 20 * MS), observe('B', 300_000), other('A')]), 0);
+    planner.report('C', reportOf([observe('dj', 40 * MS), observe('C', 300_000), other('D')]), 0);
+    planner.report('D', reportOf([observe('dj', 40 * MS), observe('D', 300_000), other('C')]), 0);
+    return planner;
+  }
+
+  test('separate conflicts in one component are each lowered, as a single conflict is (P2P §57.4)', () => {
+    const planner = twoPairs();
+    const plans = planner.solve(0);
+    // Each pair ends as the two friends above: the later joiner lowered −13.1 dB, the other −7.1 dB.
+    assert.deepEqual(plans.get('B')!.bandGainDb, [0, 0, 0, -13.1, 0, 0]);
+    assert.deepEqual(plans.get('A')!.bandGainDb, [0, 0, 0, -7.1, 0, 0]);
+    assert.deepEqual(plans.get('D')!.bandGainDb, [0, 0, 0, -13.1, 0, 0]);
+    assert.deepEqual(plans.get('C')!.bandGainDb, [0, 0, 0, -7.1, 0, 0]);
+    assert.deepEqual(states(planner), { dj: 'aligned', A: 'aligned', B: 'aligned', C: 'aligned', D: 'aligned' });
+  });
+
+  test('the exclusion budget is at least maxExclusions, and a share of the component\'s speakers', () => {
+    const tight = twoPairs({ thinByLevel: false, maxExclusions: 1, maxExclusionShare: 0 });
+    tight.solve(0);
+    assert.deepEqual(Object.values(states(tight)).filter((state) => state === 'excluded').length, 1);
+    assert.ok(Object.values(states(tight)).includes('incoherent'));
+    const shared = twoPairs({ thinByLevel: false, maxExclusions: 1, maxExclusionShare: 0.5 });
+    shared.solve(0);
+    assert.deepEqual(states(shared), { dj: 'aligned', A: 'aligned', B: 'excluded', C: 'aligned', D: 'excluded' });
   });
 
   test('two friends\' phones: one is thinned, and the other is equalized to be masked where its friend stood', () => {
