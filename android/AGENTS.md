@@ -126,6 +126,10 @@ Only `app_name`. All other UI text lives in the web UI.
 
 `Theme.AppX`: platform `Theme.Material.Light.NoActionBar` window theme.
 
+### [`app/src/main/res/values-night/themes.xml`](app/src/main/res/values-night/themes.xml)
+
+`Theme.AppX` in night mode: platform `Theme.Material.NoActionBar`. Needed for more than the window: with targetSdk 33 or later the WebView reports `prefers-color-scheme` from the theme's light flag, so with the light theme alone the shared UI stayed light in dark mode (seen 2026-10-03 on the Pixel 10 Pro emulator, Android 17).
+
 ### [`core/build.gradle.kts`](core/build.gradle.kts)
 
 Applies `kotlin-jvm`. Java and Kotlin target 17 (they must match). `testImplementation(libs.junit)` (JUnit 4).

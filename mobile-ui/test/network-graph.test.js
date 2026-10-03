@@ -135,3 +135,25 @@ test('long labels stay bounded without cutting a Unicode character in half', () 
   assert.equal(lines.length, 2);
   assert.deepEqual([...lines[1]], [...'🎶'.repeat(16), '…']);
 });
+
+test('a crowded dance floor widens the inner ring until every label fits (seen on Android, 2026-10-03)', () => {
+  const names = [2, 10, 11, 15, 17, 18, 22, 23, 27, 28];
+  const model = mobileNetwork({ location: 'ready', joined: { ...near, name: 'Main stage PA (simulated DJ)', speakerCount: 131, sync: 'covered', peerMap: {
+    nearby: names.map((n, i) => ({ peerId: `p${i}`, name: `Dance floor ${n}`, sync: 'covered' })), fartherCount: 119, unlocatedCount: 1,
+  } } });
+  const layout = layoutNetwork(model.nodes, model.links, model.centerId);
+  const overlap = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  for (const node of layout.nodes) {
+    for (const other of layout.nodes) {
+      if (other === node) continue;
+      assert.ok(!overlap(node.labelBox, other.labelBox), `${node.label} overlaps ${other.label}`);
+      assert.ok(!overlap(node.labelBox, { x: other.x - 14, y: other.y - 14, width: 28, height: 28 }), `${node.label} covers ${other.label}`);
+    }
+  }
+  assert.ok(layout.rings.inner > 64 && layout.rings.outer >= layout.rings.inner + 60);
+  // A sparse map keeps the usual rings and canvas.
+  const sparse = layoutNetwork(...(({ nodes, links, centerId }) => [nodes, links, centerId])(mobileNetwork({ location: 'ready', joined: { ...near, sync: 'in_sync',
+    peerMap: { nearby: [{ peerId: 'a', name: 'Alex', sync: 'in_sync' }], fartherCount: 3, unlocatedCount: 0 } } })));
+  assert.deepEqual(sparse.rings, { inner: 64, outer: 116 });
+  assert.equal(sparse.size, 360);
+});

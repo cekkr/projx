@@ -132,7 +132,7 @@ Discovery logic for the player screen, with no DOM access.
 
 ### [`www/js/network-graph.js`](www/js/network-graph.js), [`www/js/network-graph.d.ts`](www/js/network-graph.d.ts)
 
-Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on stable schematic concentric rings around the center, expanding the SVG for large sessions without dropping members. Labels wrap to at most two lines, keep the full accessible name, and choose stable positions that minimize overlap with other labels, dots and edges. A surface-colored outline keeps crossing edges out of the text. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
+Shared graph-js adapter: `layoutNetwork` constructs a `Graph`, deduplicates adjacency, excludes invalid edges, and places nodes on stable schematic concentric rings around the center, expanding the SVG for large sessions without dropping members. A crowded inner ring (more than four nearby peers) widens by 6 units a node, up to 100, with the outer ring 60 beyond it, so a dance floor's labels fit (`rings` gives the guide rings' radii; a sparse map keeps 64 and 116 on a 360 canvas). Labels try below, above and beside the dot, shifted sideways, and away from the centre. Labels wrap to at most two lines, keep the full accessible name, and choose stable positions that minimize overlap with other labels, dots and edges. A surface-colored outline keeps crossing edges out of the text. `createNetworkGraph` draws accessible SVG, preserves focus, and skips unchanged renders. Positions are UI geometry, never measured location. No workers or animation loops are started.
 
 ### [`www/js/party-map.js`](www/js/party-map.js)
 
@@ -152,7 +152,7 @@ Generated local bundle exporting graph-js’s `Graph`, plus upstream MIT and Apa
 
 ### [`test/network-graph.test.js`](test/network-graph.test.js)
 
-Tests discovery versus joined edges, anonymous previews, privacy filtering, location denial, leave cleanup, empty states, selection, bounded mobile diagrams, complete 200-peer layouts, invalid edges and graph-js adjacency. Label tests cover the joined six-peer map, two-line booth names, non-overlap, bounds, stable placement and Unicode truncation. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with immediate cached snapshot rendering, party-code reveal, duplicate-join prevention, route cleanup and the unsupported-native state.
+Tests discovery versus joined edges, anonymous previews, privacy filtering, location denial, leave cleanup, empty states, selection, bounded mobile diagrams, complete 200-peer layouts, invalid edges and graph-js adjacency. Label tests cover the joined six-peer map, a crowded dance floor (the inner ring widens, no label overlaps, a sparse map keeps its rings), two-line booth names, non-overlap, bounds, stable placement and Unicode truncation. Real DOM keyboard/focus/escaping checks also run in the DJ Electron smoke test, along with immediate cached snapshot rendering, party-code reveal, duplicate-join prevention, route cleanup and the unsupported-native state.
 
 ### [`www/js/views/settings.js`](www/js/views/settings.js)
 
@@ -203,6 +203,8 @@ The iOS and Android apps were driven by hand against the simulator's hill and ga
 Fixed on 2026-09-27: returning from Settings no longer flashes discovery for a joined phone; launch-only snapshots preserve the known state. Graph labels wrap and choose positions away from other labels and edges (including the booth name and farther count). Opening the code fallback focuses and reveals its form. Verified with 41 mobile tests, the shared-view Electron smoke test, and a 375 px browser review with a 131-speaker joined snapshot and six nearby peers; native shells were not rerun for this change.
 
 Added on 2026-10-03: the Sound check and the silent states `standby` and `no_signal` (Next steps 1–3, display side), checked at 375 px in the browser pane on the festival's phones (`f95` relaying, `f37` standing by, `f1` covered) and inside both shells through the simulator link: the iOS app (Debug, iPhone 17, iOS 27 Simulator) on `f95` and the Android app (Debug, Pixel 10 Pro emulator) on `f37`.
+
+Fixed on 2026-10-03 while taking the README's screenshots ([`docs/screenshots`](../docs/screenshots)): on Android a dance floor's map (six nearby peers, "+4 nearby", farther and unlocated counts) drew labels over each other and over dots; a crowded inner ring now widens (`network-graph.js`), with a test of that map. Android's page also stayed light in dark mode (a shell theme issue, see [`android/AGENTS.md`](../android/AGENTS.md)).
 
 Still open:
 

@@ -25,6 +25,33 @@ AppX's answer is to decide, for every speaker:
 
 The decision follows from what the microphones actually hear. Nobody is ever asked to type in a distance, a delay, or a volume.
 
+## The phone app
+
+Every guest's phone is a speaker. The same screens run inside the iOS and Android apps. The app finds DJ sets nearby and joins the nearest one in reach. It then says what the phone does and why:
+
+- **In sync:** the phone plays its part of the plan.
+- **Covered:** the PA already reaches its listeners.
+- **Standing by:** a speaker next to it plays for its group.
+- **Weak connection:** the music can't reach the phone in time.
+
+Its **Sound check** lists facts, never settings:
+
+- when the phone plays after the stage;
+- whether the music arrives over the internet or Bluetooth, and at what bitrate;
+- how soon the music arrives, and any dropouts;
+- the room's noise;
+- how many other speakers its microphone heard.
+
+| iOS: in sync, relaying the stage | iOS: Sound check | iOS: Settings |
+| --- | --- | --- |
+| <img src="docs/screenshots/ios-joined.png" width="240" alt="iOS app joined to a festival party, in sync"> | <img src="docs/screenshots/ios-soundcheck.png" width="240" alt="iOS Sound check: plays 1.30 s after the stage, relaying, Opus 96 kbit/s"> | <img src="docs/screenshots/ios-settings.png" width="240" alt="iOS settings: join automatically, DJ mode coming later, privacy"> |
+
+| Android: picking a party | Android: near the stage, covered by the PA | Android: standing by |
+| --- | --- | --- |
+| <img src="docs/screenshots/android-discovery.png" width="240" alt="Android app picking a nearby party"> | <img src="docs/screenshots/android-covered.png" width="240" alt="Android app near the stage, the PA covers it"> | <img src="docs/screenshots/android-standby.png" width="240" alt="Android app standing by while a nearby speaker plays"> |
+
+These are the real apps (debug builds on the iOS Simulator and the Android emulator), driving phones of the simulator's 130-phone festival through a debug-only link. Parties, plans, delivery, and measurements come from the simulator, with [adaptive bitrate](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype) on. Native discovery and playback are not implemented yet. The map shows nearby speakers by name and groups the others for privacy; positions are schematic, never locations.
+
 ## How it works
 
 ### 1. One clock, nanosecond timing

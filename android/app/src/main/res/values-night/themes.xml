@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Night mode: a dark window theme. Besides the window, the WebView takes `prefers-color-scheme` from
+      the theme (targetSdk 33+), so with only the light theme the shared web UI stayed light at night.
+    -->
+    <style name="Theme.AppX" parent="android:Theme.Material.NoActionBar" />
+</resources>

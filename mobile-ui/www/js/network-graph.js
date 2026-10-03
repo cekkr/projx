@@ -13,18 +13,21 @@ export function layoutNetwork(nodes, links, centerId) {
   }
   const inner = [...unique.values()].filter((node) => node.id !== centerId && node.ring === 'inner').map((node) => node.id).sort();
   const outer = [...unique.values()].filter((node) => node.id !== centerId && node.ring !== 'inner').map((node) => node.id).sort();
-  // Expand the canvas rather than dropping peers. Each additional ring has room for its labels.
+  // Expand the canvas rather than dropping peers. Each additional ring has room for its labels, and a
+  // crowded inner ring (a dance floor of nearby peers) widens, pushing the outer rings out with it.
+  const innerRadius = Math.min(INNER_RADIUS_MAX, INNER_RADIUS + Math.max(0, inner.length - 4) * INNER_GROWTH);
+  const outerRadius = innerRadius > INNER_RADIUS ? Math.max(OUTER_RADIUS, innerRadius + CROWDED_GAP) : OUTER_RADIUS;
   const rings = [];
-  for (let offset = 0, radius = 116; offset < outer.length; radius += 100) {
+  for (let offset = 0, radius = outerRadius; offset < outer.length; radius += 100) {
     const capacity = Math.max(8, Math.floor(2 * Math.PI * radius / 100));
     const ids = outer.slice(offset, offset + capacity);
     rings.push({ ids, radius });
     offset += ids.length;
   }
-  const size = Math.max(360, 2 * ((rings.at(-1)?.radius ?? 116) + 64));
+  const size = Math.max(360, 2 * ((rings.at(-1)?.radius ?? outerRadius) + 64));
   const center = size / 2;
   const positions = new Map([[centerId, { x: center, y: center }]]);
-  for (const { ids, radius } of [{ ids: inner, radius: 64 }, ...rings]) {
+  for (const { ids, radius } of [{ ids: inner, radius: innerRadius }, ...rings]) {
     ids.forEach((id, index) => {
       const angle = -Math.PI / 2 + index * 2 * Math.PI / ids.length;
       positions.set(id, { x: center + radius * Math.cos(angle), y: center + radius * Math.sin(angle) });
@@ -35,13 +38,26 @@ export function layoutNetwork(nodes, links, centerId) {
     source: u, target: v,
     kind: links.find((link) => link.source === u && link.target === v)?.kind ?? 'connected',
   }));
-  placeLabels(placed, edges, size, centerId);
+  placeLabels(placed, edges, size, centerId, center);
   return {
     size,
+    // The guide rings drawn behind the nodes.
+    rings: { inner: innerRadius, outer: outerRadius },
     nodes: placed,
     links: edges,
   };
 }
+
+const INNER_RADIUS = 64;
+/** How much a crowded inner ring widens per node beyond four, so its labels fit beside each other. */
+const INNER_GROWTH = 6;
+
+
+
+const INNER_RADIUS_MAX = 100;
+const OUTER_RADIUS = 116;
+/** Between a widened inner ring and the outer ring, room for a label on each. */
+const CROWDED_GAP = 60;
 
 // Two short lines keep party names readable. Full names remain in the accessible description.
 function labelLines(label) {
@@ -78,7 +94,7 @@ function crossesBox(from, to, box) {
   return true;
 }
 
-function placeLabels(nodes, links, size, centerId) {
+function placeLabels(nodes, links, size, centerId, center) {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const boxes = [];
   // Placement must remain stable even when peer reports arrive in a different order.
@@ -88,11 +104,19 @@ function placeLabels(nodes, links, size, centerId) {
     const lines = labelLines(node.label);
     const width = Math.max(...lines.map((line) => [...line].reduce((sum, char) => sum + (char.codePointAt(0) > 255 ? 14 : /[MW@]/.test(char) ? 11 : /[il., ']/.test(char) ? 4 : 8), 0))) + 8;
     const height = lines.length * 14 + 4;
+    // Below, above and beside the dot first; then shifted sideways; then away from the centre, where a
+    // ring's labels have the most room.
+    const away = Math.atan2(node.y - center, node.x - center);
+    const outward = node.id === centerId ? [] : [24, 40].map((distance) => [
+      Math.cos(away) * (distance + width / 2) - width / 2, Math.sin(away) * (distance + height / 2) - height / 2,
+    ]);
     const candidates = [
       [-width / 2, 27], [-width / 2, -27 - height],
       [28, -height / 2], [-28 - width, -height / 2],
       [-width / 2 - 24, 27], [-width / 2 + 24, 27],
       [-width / 2 - 24, -27 - height], [-width / 2 + 24, -27 - height],
+      ...outward,
+      [28, -height - 8], [28, 8], [-28 - width, -height - 8], [-28 - width, 8],
     ].map(([dx, dy]) => ({ x: node.x + dx, y: node.y + dy, width, height }));
     const score = (box) => {
       let cost = box.x < 4 || box.y < 4 || box.x + width > size - 4 || box.y + height > size - 4 ? 10000 : 0;
@@ -134,8 +158,8 @@ export function createNetworkGraph(onSelect = () => {}) {
       const center = laid.size / 2;
       const byId = new Map(laid.nodes.map((node) => [node.id, node]));
       const children = [svg('title', {}, model.label),
-        svg('circle', { cx: center, cy: center, r: 116, class: 'graph-ring' }),
-        svg('circle', { cx: center, cy: center, r: 64, class: 'graph-ring graph-ring-inner' })];
+        svg('circle', { cx: center, cy: center, r: laid.rings.outer, class: 'graph-ring' }),
+        svg('circle', { cx: center, cy: center, r: laid.rings.inner, class: 'graph-ring graph-ring-inner' })];
       for (const link of laid.links) {
         const from = byId.get(link.source);
         const to = byId.get(link.target);
