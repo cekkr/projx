@@ -1,6 +1,8 @@
 // Self-test run by `npm run smoke` (electron . --smoke-test): exercises the real renderer, the
 // AudioWorklet + WebAssembly analyzer and the embedded LAN helper, then reports to the main process.
 
+import { Dsp } from 'appx-dsp';
+import { FaftGpu } from 'appx-dsp/gpu';
 import type { DjApi, SmokeReport } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
 import { createNetworkGraph } from 'appx-mobile-ui/network-graph';
@@ -216,6 +218,43 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     check(stopped.state === 'idle', `party stopped (${stopped.state})`);
   } catch (error) {
     check(false, `party: ${String(error)}`);
+  }
+
+  try {
+    // FAFT's compute tiers (dsp/AGENTS.md): a dense Hann scan of a program-like window, in WebAssembly
+    // (scalar and SIMD) and on WebGPU, which must agree with the f64 reference to 2e-4 of the strongest.
+    const dsp = await Dsp.instantiate(await (await fetch('appx-dsp.wasm')).arrayBuffer());
+    let seed = 1;
+    const noise = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648 - 0.5);
+    const samples = Float32Array.from({ length: 4096 }, (_, k) => 0.4 * Math.sin(0.0731 * k) + 0.25 * Math.sin(0.4127 * k + 1)
+      + 0.1 * Math.sin(2.49 * k + 2) + 0.02 * noise());
+    const duration = dsp.prepareFaft(samples);
+    const density = 2;
+    const step = (2 * Math.PI) / duration / density;
+    const count = Math.floor(Math.PI / step);
+    const time = (run: () => unknown) => {
+      const started = performance.now();
+      run();
+      return performance.now() - started;
+    };
+    const scalarMs = time(() => dsp.faftScan(0, step, count, density, false));
+    const simdMs = time(() => dsp.faftScan(0, step, count, density, true));
+    const reference = Float64Array.from(dsp.faftScan(0, step, count, density, true));
+    const gpu = await FaftGpu.create();
+    if (!gpu) {
+      check(true, `FAFT scan ${count} × ${duration}: WebAssembly ${scalarMs.toFixed(0)} ms, SIMD ${simdMs.toFixed(0)} ms; WebGPU unavailable (no adapter)`);
+    } else {
+      await gpu.scan(dsp.faftAtoms, dsp.faftAtomStride, 0, step, count, density);
+      const started = performance.now();
+      const scan = await gpu.scan(dsp.faftAtoms, dsp.faftAtomStride, 0, step, count, density);
+      const gpuMs = performance.now() - started;
+      const strongest = Math.max(...reference);
+      const deviation = Math.max(...reference.map((value, k) => Math.abs(value - scan[k]!))) / strongest;
+      check(deviation < 2e-4, `FAFT scan ${count} × ${duration}: WebAssembly ${scalarMs.toFixed(0)} ms, SIMD ${simdMs.toFixed(0)} ms, WebGPU ${gpuMs.toFixed(1)} ms; GPU off the f64 reference by ${deviation.toExponential(1)} of the strongest`);
+      gpu.destroy();
+    }
+  } catch (error) {
+    check(false, `FAFT tiers: ${String(error)}`);
   }
 
   check(crossOriginIsolated, `crossOriginIsolated = ${crossOriginIsolated}`);

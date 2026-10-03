@@ -20,9 +20,9 @@ import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, scaleClockSync, type Scene
 import { onGround } from '../world/terrain.ts';
 import { plannedPlayback } from './report.ts';
 
-/** The planners compared: the PA's wavefront to the end of the budget, and the relay field. */
+/** The planners compared: the PA's wavefront to the end of the budget (no relay field, lowering, or level regulation), and the relay field with the helper's defaults. */
 export const COUNTRYSIDE_PLANNERS: ReadonlyArray<readonly [string, Partial<PlannerOptions>]> = [
-  ['PA wavefront (before)', { relay: false, thinByLevel: false }],
+  ['PA wavefront (before)', { relay: false, thinByLevel: false, regulate: false }],
   ['Relay field', {}],
 ];
 /** The party ground: listeners within this of a phone, metres. */

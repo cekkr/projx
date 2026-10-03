@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./gpu": "./src/gpu.ts",
     "./appx-dsp.wasm": "./build/appx-dsp.wasm"
   },
   "engines": {

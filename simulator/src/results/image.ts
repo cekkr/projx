@@ -169,7 +169,8 @@ const TRANSPARENT = 255;
 
 /**
  * An animated GIF that loops forever, every frame shown `delayCs` hundredths of a second (the last
- * `holdLastCs`, when given). One palette of at most 255 colours (median cut over every frame).
+ * `holdLastCs`, when given). One palette of at most 255 colours (median cut over every frame, each colour
+ * weighted by the square root of its pixel count).
  */
 export function encodeGif(frames: readonly Raster[], delayCs: number, holdLastCs = delayCs): Uint8Array {
   if (frames.length === 0) throw new Error('encodeGif: no frames');
@@ -299,8 +300,11 @@ function medianCut(frames: readonly Raster[], count: number): Rgb[] {
     }
   }
   type Entry = { color: Rgb; weight: number };
+  // Each colour weighs the square root of its pixel count: a large uniform background still gets most
+  // of the palette's precision, but colours few pixels carry (a faint sound front, a thin line) keep
+  // entries of their own instead of being averaged into the background.
   const entries: Entry[] = [...histogram].sort(([a], [b]) => a - b)
-    .map(([key, weight]) => ({ color: [((key >> 10) << 3) + 4, (((key >> 5) & 31) << 3) + 4, ((key & 31) << 3) + 4], weight }));
+    .map(([key, count]) => ({ color: [((key >> 10) << 3) + 4, (((key >> 5) & 31) << 3) + 4, ((key & 31) << 3) + 4], weight: Math.sqrt(count) }));
   if (entries.length <= count) return entries.map((entry) => entry.color);
   let boxes: Entry[][] = [entries];
   while (boxes.length < count) {

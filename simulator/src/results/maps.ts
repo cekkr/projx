@@ -6,16 +6,18 @@
 
 import type { Dsp } from 'appx-dsp';
 import type { PlannerOptions } from 'appx-node-helper/spatial';
-import { oracleCalibration } from '../calibration/oracle.ts';
+import { ORACLE_BAND_HZ, oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
 import { planInProcess, type InProcessPlan } from '../transport/compare.ts';
 import { capabilitiesOf } from '../party/alignment.ts';
-import { arrivalsAt, metricsFor, playbackGainDb, toneAt, type Playback } from '../world/field.ts';
+import { arrivalsAt, metricsFor, playbackGainDb, PROGRAM_FREQUENCY_HZ, toneAt, type Playback } from '../world/field.ts';
 import { festivalScene } from '../world/festival.ts';
 import { gardenScene } from '../world/garden.ts';
-import { isPrimary, sourceOf, type Path } from '../world/propagation.ts';
-import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
+import { isPrimary, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';
+import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, hillScene, scaleClockSync, sumDb, type Device, type Scene } from '../world/scene.ts';
+import { PLAIN_PHONES, PLAIN_RANGE_M } from '../world/plain.ts';
+import { PLAIN_PLANNERS, plainRound } from './plain.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
 import { encodeGif, encodePng, Raster, textWidth, type Rgb } from './image.ts';
 import { LISTEN_CHUNKS, CHUNK, type ListenCapture } from '../calibration/capture.ts';
@@ -80,6 +82,82 @@ const STATE_COLORS: Record<string, Rgb> = {
   aligned: GREEN, wavefront: CYAN, relay: VIOLET, late: ORANGE, infeasible: RED, excluded: [190, 90, 120], incoherent: [190, 90, 120],
   unmeasured: MUTED, waiting: MUTED, rejected: RED,
 };
+
+// ---- sound fronts --------------------------------------------------------------------------------
+
+/**
+ * A front fades as its level (dB SPL at 1 kHz, after its planned band gain) falls towards FRONT_FLOOR_DB,
+ * where it disappears: it reaches only as far as its power, its owner's volume and its plan carry it (a
+ * phone's about 20 m, a boombox's about 100 m, a PA top's several hundred), the louder the farther.
+ */
+const FRONT_FLOOR_DB = 60;
+/** Peak opacity of a front, and how fast its glow fades behind it, seconds (longer on a coarse grid: a front at least a cell wide). */
+const FRONT_ALPHA = 0.6;
+const FRONT_TRAIL_S = 0.02;
+
+/**
+ * How visible a front arriving at `levelDb` is where the loudest arrival is `loudestDb`: the share of its
+ * reach still ahead of it, 1 − 10^((floor − level)/20) (half at 6 dB over the floor), times its amplitude
+ * against the loudest at half strength (a masked front dims; none 20 dB under the loudest is drawn).
+ */
+function frontWeight(levelDb: number, loudestDb: number): number {
+  if (!(levelDb >= loudestDb - 20) || !(levelDb > FRONT_FLOOR_DB)) return 0;
+  return (1 - 10 ** ((FRONT_FLOOR_DB - levelDb) / 20)) * 10 ** ((levelDb - loudestDb) / 40);
+}
+
+/**
+ * A playing device's level at 1 m on axis under its plan, all six §9 bands together (each at its centre,
+ * after its loudspeaker's response and its plan's band gain), dB SPL; null when every band is muted. A
+ * speaker the relay guard silenced in the mids still shows the treble it plays.
+ */
+function sourceLevelDb(device: Device, play: Playback): number | null {
+  const source = sourceOf(device);
+  const bands = ORACLE_BAND_HZ.flatMap((hz) => {
+    const gain = playbackGainDb(play, hz);
+    return gain === null ? [] : [source.programLevelDb + speakerResponseDb(source, hz) + gain];
+  });
+  return bands.length ? sumDb(bands) : null;
+}
+
+/** How far a source of this level at 1 m carries its front in free field (to FRONT_FLOOR_DB), metres. */
+function frontReachM(levelAt1mDb: number): number {
+  return 10 ** ((levelAt1mDb - FRONT_FLOOR_DB) / 20);
+}
+
+/**
+ * Every playing speaker's front (not the PA's) as a ring around its loudspeaker growing at the speed of
+ * sound from when it plays, fading out at its reach: crisp at any map scale, as far as its power, its
+ * owner's volume and its plan carry it.
+ */
+function speakerRings(v: View, raster: Raster, playback: ReadonlyMap<string, Playback>, t: number): void {
+  for (const [id, play] of playback) {
+    const device = v.scene.devices.find((entry) => entry.id === id)!;
+    if (device.kind === 'pa') continue;
+    const level = sourceLevelDb(device, play);
+    if (level === null) continue;
+    const reach = frontReachM(level);
+    const travelled = (t - play.delayS - play.timingErrorS) * 343;
+    if (!(travelled >= 0 && travelled < reach)) continue;
+    const source = sourceOf(device);
+    raster.ring(v.toX(source.x), v.toY(source.y), Math.max(1.5, travelled / v.metresPerPixel), CYAN, FRONT_ALPHA * (1 - travelled / reach), 1);
+  }
+}
+
+/**
+ * Blends the glow of the fronts that have passed a pixel by `t`: each its colour times its weight, fading
+ * behind it over `trailS` (at least FRONT_TRAIL_S; a coarse grid needs a front as wide as a cell).
+ */
+function glow(raster: Raster, i: number, j: number, entries: ReadonlyArray<{ timeS: number; weight: number; color: Rgb }>, t: number, trailS = FRONT_TRAIL_S): void {
+  const sum = [0, 0, 0];
+  for (const entry of entries) {
+    const since = t - entry.timeS;
+    if (!(since >= 0) || entry.weight <= 0) continue;
+    const weight = entry.weight * Math.exp(-since / trailS);
+    for (let c = 0; c < 3; c++) sum[c]! += entry.color[c]! * weight;
+  }
+  const strength = Math.min(1, Math.max(sum[0]!, sum[1]!, sum[2]!) / 255);
+  if (strength > 0.02) raster.blend(i, j, sum.map((value) => Math.min(255, value / Math.max(strength, 1e-9))) as unknown as Rgb, FRONT_ALPHA * strength);
+}
 
 // ---- scenes, calibrated and planned --------------------------------------------------------------
 
@@ -734,17 +812,25 @@ function festivalMaps(festival: Planned): MapImage[] {
   const background = base(v);
   devices({ ...v, scene: { ...scene, devices: [pa] } }, background);
   const start = new Map([...festival.plan.delays].map(([id, delay]) => [id, delay + (festival.playback.get(id)?.timingErrorS ?? 0)]));
+  // How far each phone's front carries: its level at 1 m in every band it plays, after its plan's gains.
+  const reach = new Map(phones.map((phone) => {
+    const play = festival.playback.get(phone.id);
+    const level = play ? sourceLevelDb(phone, play) : null;
+    return [phone.id, level === null ? 0 : frontReachM(level)] as const;
+  }));
   for (let t = 0; t <= 3.0001; t += step) {
     const raster = background.clone();
-    frontLayer(v, raster, arrival, t, 0.06, AMBER);
+    frontLayer(v, raster, arrival, t, Math.max(FRONT_TRAIL_S, (0.9 * v.metresPerPixel * 2.5) / 343), AMBER);
     for (const phone of phones) {
       const x = v.toX(phone.x);
       const y = v.toY(phone.y);
       const state = festival.states.get(phone.id) ?? 'unmeasured';
       const begin = start.get(phone.id);
       if (begin !== undefined && t >= begin) {
-        const radius = Math.min(30, (t - begin) * 343) / v.metresPerPixel;
-        raster.ring(x, y, radius + 2, CYAN, 0.5 * (1 - Math.min(1, (t - begin) / 0.4)), 1);
+        // The front grows at the speed of sound and fades out where its level reaches the floor.
+        const travelled = (t - begin) * 343;
+        const carry = reach.get(phone.id) ?? 0;
+        if (travelled < carry) raster.ring(x, y, travelled / v.metresPerPixel + 2, CYAN, FRONT_ALPHA * (1 - travelled / carry), 1);
         raster.disc(x, y, 3, CYAN);
       } else {
         raster.disc(x, y, 2.5, STATE_COLORS[state] ?? MUTED, state === 'late' || state === 'infeasible' || state === 'excluded' ? 1 : 0.45);
@@ -755,7 +841,7 @@ function festivalMaps(festival: Planned): MapImage[] {
   }
   images.push({
     file: 'festival-wavefront.gif', title: 'Festival: playing on the wavefront',
-    caption: "The PA\'s sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan). Near the stage phones start as the front passes them; beyond about 500 m they start at 1.5 s at the latest (the relay field, P2P §57), ahead of the front, with the bands the PA still carries there cut, and the parking lot relays at 0.6 s. Phones in the live zone stay orange (late: the PA covers them).",
+    caption: "The PA\'s sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan), its own front growing at the speed of sound and fading out where its level (its loudspeaker, its owner\'s volume, its plan\'s band gains) falls to 60 dB. Near the stage phones start as the front passes them; beyond about 500 m they start at 1.5 s at the latest (the relay field, P2P §57), ahead of the front, with the bands the PA still carries there cut, and the parking lot relays at 0.6 s. Phones in the live zone stay orange (late: the PA covers them).",
     bytes: encodeGif(frames, 10, 250),
   });
   return images;
@@ -784,7 +870,7 @@ function frontLayer(v: View, raster: Raster, arrival: Grid, t: number, trailS: n
       const y = bounds.maxY - ((j + 0.5) / v.height) * (bounds.maxY - bounds.minY);
       const at = sample(v.scene, arrival, x, y);
       if (Number.isNaN(at) || t < at) continue;
-      raster.blend(i, j, color, 0.85 * Math.exp(-(t - at) / trailS));
+      raster.blend(i, j, color, FRONT_ALPHA * Math.exp(-(t - at) / trailS));
     }
   }
 }
@@ -833,28 +919,20 @@ function wavefrontGif(scene: Scene, modes: ReadonlyArray<readonly [string, Reado
             const ci = Math.min(nx - 1, Math.floor((i / v.width) * nx));
             const cj = Math.min(ny - 1, Math.floor(((v.height - 1 - j) / v.height) * ny));
             const k = cj * nx + ci;
-            let loudest = -Infinity;
-            for (const [id, play] of playback) loudest = Math.max(loudest, base.get(id)!.level[k]! + play.gainDb);
-            const glow: number[] = [0, 0, 0];
-            for (const [id, play] of playback) {
+            const heard = [...playback].flatMap(([id, play]) => {
+              const gain = playbackGainDb(play, PROGRAM_FREQUENCY_HZ);
               const entry = base.get(id)!;
-              const level = entry.level[k]! + play.gainDb;
-              if (!(level >= loudest - 20)) continue;
-              const since = t - (entry.time[k]! + play.delayS + play.timingErrorS);
-              if (!(since >= 0)) continue;
-              const weight = 10 ** ((level - loudest) / 20) * Math.exp(-since / 0.04);
-              const color = kindOf(id) === 'pa' ? AMBER : CYAN;
-              for (let c = 0; c < 3; c++) glow[c]! += color[c]! * weight;
-            }
-            const strength = Math.min(1, Math.max(glow[0]!, glow[1]!, glow[2]!) / 255);
-            if (strength > 0.02) raster.blend(i, j, glow.map((value) => Math.min(255, value / Math.max(strength, 1e-9))) as unknown as Rgb, 0.85 * strength);
+              return gain === null ? [] : [{ id, level: entry.level[k]! + gain, timeS: entry.time[k]! + play.delayS + play.timingErrorS }];
+            });
+            const loudest = Math.max(-Infinity, ...heard.map((entry) => entry.level));
+            glow(raster, i, j, heard.map((entry) => ({ timeS: entry.timeS, weight: frontWeight(entry.level, loudest), color: kindOf(entry.id) === 'pa' ? AMBER : CYAN })), t);
           }
         }
         devices(v, raster, { color: (id) => (playback.has(id) ? CYAN : MUTED), labels: false });
         return raster;
       },
     }));
-    frames.push(figure(`${name}: SOUND FRONTS`, v, panels, null, 'AMBER: THE PA. CYAN: PHONES. BRIGHTNESS: LEVEL AGAINST THE LOUDEST ARRIVAL (WITHIN 20 DB).'));
+    frames.push(figure(`${name}: SOUND FRONTS`, v, panels, null, 'AMBER: THE PA. CYAN: PHONES. A FRONT FADES OUT WHERE ITS LEVEL REACHES 60 DB.'));
   }
   return encodeGif(frames, Math.round(stepS * 400), 250);
 }
@@ -1024,7 +1102,22 @@ interface FrontEntry {
  * glowing as they pass: amber the PA, cyan the other speakers, red an echo. With microphone captures, each
  * phone pulses white when its microphone measures the first arrival and then shows what it measured.
  */
-function countryFrontsGif(plans: readonly CountrysidePlan[], listens: ReadonlyArray<ReadonlyMap<string, ListenCapture> | undefined>, width: number, stepS: number): { bytes: Uint8Array; durationS: number } {
+/**
+ * Sound fronts over a party for several plans, from the DJ's beat until the last front that shows has
+ * passed: at every cell, each speaker's first arrival and its echoes (reflections), at 1 kHz with planned
+ * delays and band gains, glowing as they pass (amber the PA, cyan the other speakers, red an echo), each
+ * as visible as `frontWeight` says: by its own level, so a front reaches as far as its speaker's power,
+ * volume and plan carry it, and against the loudest arrival there. With microphone captures, each phone
+ * pulses white when its microphone measures the first arrival and then shows what it measured.
+ */
+function frontsGif(
+  plans: readonly CountrysidePlan[],
+  listens: ReadonlyArray<ReadonlyMap<string, ListenCapture> | undefined>,
+  width: number,
+  stepS: number,
+  heading: string,
+  rangeM: number,
+): { bytes: Uint8Array; durationS: number } {
   const { scene } = plans[0]!;
   const v = view(scene, width);
   const [nx, ny] = [Math.round(width / 2), Math.round(v.height / 2)];
@@ -1049,48 +1142,48 @@ function countryFrontsGif(plans: readonly CountrysidePlan[], listens: ReadonlyAr
     }
   }
   let lastS = 0;
+  // On the grid: the PA's front (shaped by the terrain) and every echo; the speakers' own fronts are
+  // drawn as rings (speakerRings).
   const cells = plans.map((p) => base.map((entries): FrontEntry[] => {
     const heard = entries.flatMap((entry) => {
       const play = p.playback.get(entry.id);
-      const gain = play ? playbackGainDb(play, 1_000) : null;
+      const gain = play ? playbackGainDb(play, PROGRAM_FREQUENCY_HZ) : null;
       return play && gain !== null ? [{ ...entry, timeS: entry.timeS + play.delayS + play.timingErrorS, levelDb: entry.levelDb + gain }] : [];
     });
     const loudest = Math.max(-Infinity, ...heard.map((entry) => entry.levelDb));
-    if (loudest < AUDIBLE_DB) return [];
-    return heard.filter((entry) => entry.levelDb >= loudest - 20).map((entry) => {
+    return heard.flatMap((entry) => {
+      if (!entry.echo && entry.id !== 'pa') {
+        if (frontWeight(entry.levelDb, loudest) >= 0.02) lastS = Math.max(lastS, entry.timeS);
+        return [];
+      }
+      const weight = frontWeight(entry.levelDb, loudest);
+      if (weight < 0.02) return [];
       lastS = Math.max(lastS, entry.timeS);
-      return { timeS: entry.timeS, weight: 10 ** ((entry.levelDb - loudest) / 20), color: entry.echo ? RED : entry.id === 'pa' ? AMBER : CYAN };
+      return [{ timeS: entry.timeS, weight, color: entry.echo ? RED : AMBER }];
     });
   }));
-  // Until the last copy that matters has passed, and its glow has faded.
+  // Until the last front that shows has passed, and its glow has faded; a front at least a cell wide.
   const durationS = Math.ceil((lastS + 0.3) / stepS) * stepS;
+  const trailS = Math.max(FRONT_TRAIL_S, (0.9 * (bounds.maxX - bounds.minX)) / nx / 343);
   const backgrounds = plans.map(() => {
     const raster = terrain(v);
     structures(v, raster);
-    distanceRings(v, raster, 500, COUNTRYSIDE_RANGE_M);
+    distanceRings(v, raster, 500, rangeM);
     return raster;
   });
   const phones = scene.devices.filter((device) => device.kind === 'phone' || device.kind === 'reference');
   const frames: Raster[] = [];
   for (let t = 0; t <= durationS + 1e-9; t += stepS) {
-    frames.push(figure(`COUNTRYSIDE: SOUND FRONTS OVER ${COUNTRYSIDE_RANGE_M / 1000} KM`, v, plans.map((p, m) => ({
+    frames.push(figure(heading, v, plans.map((p, m) => ({
       title: `${p.label.toUpperCase()}  T = ${t.toFixed(2)} S`,
       draw: () => {
         const raster = backgrounds[m]!.clone();
         for (let j = 0; j < v.height; j++) {
           for (let i = 0; i < v.width; i++) {
-            const cell = cells[m]![Math.min(ny - 1, Math.floor(((v.height - 1 - j) / v.height) * ny)) * nx + Math.min(nx - 1, Math.floor((i / v.width) * nx))]!;
-            const glow = [0, 0, 0];
-            for (const entry of cell) {
-              const since = t - entry.timeS;
-              if (!(since >= 0)) continue;
-              const weight = entry.weight * Math.exp(-since / 0.07);
-              for (let c = 0; c < 3; c++) glow[c]! += entry.color[c]! * weight;
-            }
-            const strength = Math.min(1, Math.max(glow[0]!, glow[1]!, glow[2]!) / 255);
-            if (strength > 0.02) raster.blend(i, j, glow.map((value) => Math.min(255, value / Math.max(strength, 1e-9))) as unknown as Rgb, 0.85 * strength);
+            glow(raster, i, j, cells[m]![Math.min(ny - 1, Math.floor(((v.height - 1 - j) / v.height) * ny)) * nx + Math.min(nx - 1, Math.floor((i / v.width) * nx))]!, t, trailS);
           }
         }
+        speakerRings(v, raster, p.playback, t);
         const heard = listens[m];
         devices(v, raster, {
           labels: false, radius: 1.5,
@@ -1115,7 +1208,7 @@ function countryFrontsGif(plans: readonly CountrysidePlan[], listens: ReadonlyAr
 
 const heardFooter = (microphones: boolean) => microphones
   ? 'AMBER: THE PA. CYAN: SPEAKERS. RED: ECHOES. PHONES: WHITE AS THEIR MICROPHONE HEARS THE FIRST ARRIVAL, THEN GREEN, YELLOW OR RED BY THE ECHO IT MEASURED.'
-  : 'AMBER: THE PA. CYAN: SPEAKERS. RED: ECHOES. BRIGHTNESS: LEVEL AGAINST THE LOUDEST (WITHIN 20 DB).';
+  : 'AMBER: THE PA. CYAN: SPEAKERS, EACH FRONT FADING OUT AT ITS REACH (60 DB). RED: ECHOES.';
 
 /** Every microphone listens to a plan (phones, those on guests' loudspeakers included, and the floor reference). */
 export function listenEverywhere(round: CountrysideRound, p: CountrysidePlan): Map<string, ListenCapture> {
@@ -1166,7 +1259,7 @@ function countrysideMaps(program?: Program): MapImage[] {
   const calibration = round.program
     ? `every microphone timing the PA from its own rendered capture of ${round.program} (the oracle for phone pairs and guests' loudspeakers)`
     : 'oracle calibration per band';
-  const fronts = countryFrontsGif(plans, listens, 300, 0.08);
+  const fronts = frontsGif(plans, listens, 300, 0.08, `COUNTRYSIDE: SOUND FRONTS OVER ${COUNTRYSIDE_RANGE_M / 1000} KM`, COUNTRYSIDE_RANGE_M);
   const images: MapImage[] = [
     {
       file: 'countryside-now.png', title: 'Countryside: the relay field, from above',
@@ -1225,6 +1318,116 @@ function countrysideMaps(program?: Program): MapImage[] {
   return images;
 }
 
+// ---- the plain: level regulation over 500 speakers -----------------------------------------------
+
+/** How far regulation took a speaker down (its volume, P2P §23), dB. */
+const CUT: Stops = [[-24, RED], [-12, ORANGE], [-6, YELLOW], [0, GREEN]];
+/** The spread of a listener's band levels over bands 1–5, dB (0: the program's own balance). */
+const SPREAD_DB: Stops = [[0, GREEN], [10, YELLOW], [20, ORANGE], [30, RED]];
+
+/** The mid-band level (bands 2–3) and the spread over bands 1–5 a listener hears, where the music is above 40 dB. */
+function bandGrids(scene: Scene, playback: ReadonlyMap<string, Playback>, nx: number, ny: number): { mid: Grid; spread: Grid } {
+  const { bounds } = scene.terrain;
+  const mid = new Float64Array(nx * ny).fill(NaN);
+  const spread = new Float64Array(nx * ny).fill(NaN);
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const point = onGround(scene.terrain, bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX), bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY), LISTENER_HEIGHT_M);
+      const bands = ORACLE_BAND_HZ.map((hz) => sumDb(arrivalsAt(scene, playback, point, hz, {}).map((arrival) => arrival.levelDb)));
+      const level = sumDb([bands[2]!, bands[3]!]) - 10 * Math.log10(2);
+      if (!(level >= 40)) continue;
+      const heard = bands.slice(1).filter(Number.isFinite);
+      mid[j * nx + i] = level;
+      spread[j * nx + i] = Math.max(...heard) - Math.min(...heard);
+    }
+  }
+  return { mid: { nx, ny, values: mid }, spread: { nx, ny, values: spread } };
+}
+
+/** A plan's volume per speaker (P2P §23: the mean of its active band gains), dB. */
+function volumes(p: CountrysidePlan): Map<string, number> {
+  const result = new Map<string, number>();
+  for (const [id, gains] of p.plan.gains) {
+    const device = p.scene.devices.find((entry) => entry.id === id)!;
+    const bands = capabilitiesOf(device, 0).bands;
+    const active = gains.filter((gain, band) => bands[band] && gain !== null) as number[];
+    if (active.length) result.set(id, active.reduce((sum, gain) => sum + gain, 0) / active.length);
+  }
+  return result;
+}
+
+function plainMaps(): MapImage[] {
+  const { scene, report } = plainRound();
+  const plans = PLAIN_PLANNERS.map(([label, options]) => planCountryside(scene, report, label, options));
+  const [none, regulated] = plans as [CountrysidePlan, CountrysidePlan];
+  const v = view(scene, 330);
+  const grids = plans.map((p) => bandGrids(scene, p.playback, 110, 110));
+  const values = (field: Grid) => Array.from(field.values).filter((value) => !Number.isNaN(value)).sort((a, b) => a - b);
+  const over = (field: Grid, level: number) => pct(share(field, (value) => value > level));
+  const medianOf = (field: Grid) => quantile(values(field), 0.5).toFixed(1);
+  const p90Of = (field: Grid) => quantile(values(field), 0.9).toFixed(1);
+  const levelPanel = (p: CountrysidePlan, field: Grid) => (w: View) => {
+    const raster = terrain(w);
+    overlay(w, raster, field, (value) => [ramp(LEVEL, value), 0.6]);
+    structures(w, raster);
+    devices(w, raster, { color: (id) => (p.playback.has(id) ? CYAN : MUTED), labels: false, radius: 1.2 });
+    distanceRings(w, raster, 500, PLAIN_RANGE_M);
+    scaleBar(w, raster, 200);
+    return raster;
+  };
+  const spreadPanel = (p: CountrysidePlan, field: Grid) => (w: View) => {
+    const raster = terrain(w);
+    overlay(w, raster, field, (value) => [ramp(SPREAD_DB, value), 0.6]);
+    structures(w, raster);
+    devices(w, raster, { color: (id) => (p.playback.has(id) ? CYAN : MUTED), labels: false, radius: 1.2 });
+    scaleBar(w, raster, 200);
+    return raster;
+  };
+  const [before, after] = [volumes(none), volumes(regulated)];
+  const cuts = new Map([...after].map(([id, volume]) => [id, volume - (before.get(id) ?? volume)]));
+  const cutBy = (from: number, to: number) => [...cuts.values()].filter((cut) => cut <= from && cut > to).length;
+  const volumePanel = (w: View) => {
+    const raster = terrain(w);
+    structures(w, raster);
+    distanceRings(w, raster, 500, PLAIN_RANGE_M);
+    for (const device of scene.devices) {
+      if (device.kind !== 'phone') continue;
+      const source = sourceOf(device);
+      const cut = cuts.get(device.id);
+      // Bigger for louder loudspeakers: 80 dB at 1 m (a quiet phone) to 124 dB (a PA top).
+      const radius = 1.2 + 3 * Math.min(1, Math.max(0, (source.programLevelDb - 80) / 44));
+      raster.disc(w.toX(source.x), w.toY(source.y), cut === undefined ? 1 : radius, cut === undefined ? MUTED : ramp(CUT, cut), cut === undefined ? 0.5 : 0.95);
+    }
+    devices({ ...w, scene: { ...scene, devices: scene.devices.filter((device) => device.kind === 'pa') } }, raster);
+    scaleBar(w, raster, 200);
+    return raster;
+  };
+  const fronts = frontsGif(plans, [undefined, undefined], 360, 0.06, `PLAIN: ${PLAIN_PHONES} SPEAKERS WITHIN ${PLAIN_RANGE_M / 1000} KM`, PLAIN_RANGE_M);
+  const party = regulated.plan.partyLevelDb;
+  return [
+    {
+      file: 'plain-level.png', title: 'Plain: level, without and with level regulation',
+      caption: `The ${scene.devices.length}-device plain (${PLAIN_PHONES} speakers within ${PLAIN_RANGE_M / 1000} km of a 112 dB centre stage, ${scene.devices.filter((device) => device.external).length} of them on guests' loudspeakers at their owners' volumes; oracle calibration with band levels; the relay field): the mid-band level (300 Hz–2 kHz) a listener hears, where it is above 40 dB. Without level regulation ${over(grids[0]!.mid, 80)} of the heard plain is over 80 dB and the median is ${medianOf(grids[0]!.mid)} dB (90th percentile ${p90Of(grids[0]!.mid)}); with it (the party level ${party === null ? '—' : `${party.toFixed(1)} dB`} at each speaker's zone edge, PROTOCOL §9.4 step 10) ${over(grids[1]!.mid, 80)}, median ${medianOf(grids[1]!.mid)} dB (90th percentile ${p90Of(grids[1]!.mid)}). The loud islands around PA tops, boomboxes and columns shrink; quiet phones keep their level, so the plain does not get louder anywhere.`,
+      bytes: encodePng(figure('PLAIN: MID-BAND LEVEL', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: levelPanel(p, grids[m]!.mid) })), colorBar(LEVEL, 50, 115, [50, 80, 100, 115], 'DB SPL', '300 HZ - 2 KHZ'), 'CYAN: PLAYING SPEAKERS. RINGS EVERY 500 M.')),
+    },
+    {
+      file: 'plain-bands.png', title: 'Plain: the six bands, without and with level regulation',
+      caption: `The spread of the band levels a listener hears over §9 bands 1–5 (120 Hz–16 kHz; 0 dB is the program's own balance; phones play nothing in band 0), where the music is above 40 dB. Regulation is a six-band EQ: a band that sticks out over the party level comes down most (a subwoofer's bass, a PA top's mids), tied to its neighbours (P2P §20), so the median spread goes from ${medianOf(grids[0]!.spread)} to ${medianOf(grids[1]!.spread)} dB and the 90th percentile from ${p90Of(grids[0]!.spread)} to ${p90Of(grids[1]!.spread)} dB. Cuts only: a band a speaker cannot play (a phone's bass) stays missing.`,
+      bytes: encodePng(figure('PLAIN: SPREAD OF THE SIX BANDS', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: spreadPanel(p, grids[m]!.spread) })), colorBar(SPREAD_DB, 0, 30, [0, 10, 20, 30], 'DB', 'LOUDEST BAND MINUS QUIETEST, 120 HZ - 16 KHZ'), 'WHERE THE MUSIC IS ABOVE 40 DB.')),
+    },
+    {
+      file: 'plain-volume.png', title: 'Plain: who regulation turned down',
+      caption: `Every playing speaker at its loudspeaker, coloured by how far level regulation took its volume down (P2P §23: the mean of its band gains, against the same plan without regulation), and drawn bigger the louder it is at 1 m at its owner's volume (a phone at 80 dB to a PA top at 124). ${cutBy(0, -1)} speakers moved less than 1 dB, ${cutBy(-1, -6)} 1–6 dB, ${cutBy(-6, -12)} 6–12 dB and ${cutBy(-12, -25)} more than 12 dB; grey dots are silent (late near the stage, excluded). The loud ones come down most, and so do speakers where the PA already carries the party level: per band, so a phone near the stage keeps the treble the PA lost to the air.`,
+      bytes: encodePng(figure('PLAIN: WHO REGULATION TURNED DOWN', view(scene, 480), [{ title: 'EACH PLAYING SPEAKER, BY ITS VOLUME CUT', draw: volumePanel }], colorBar(CUT, -24, 0, [-24, -12, -6, 0], 'DB', 'VOLUME CUT'), 'DOT SIZE: THE LOUDSPEAKER\'S LEVEL AT 1 M (80-124 DB).')),
+    },
+    {
+      file: 'plain-fronts.gif', title: 'Plain: sound fronts, without and with level regulation',
+      caption: `From the DJ's beat until the last front that shows has passed (${fronts.durationS.toFixed(1)} s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach: where its level, all its bands together at its owner's volume and under its plan's band gains, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. On this plain the relay guard has already muted the mids of most far speakers (the PA still carries them within 40 dB), so most fronts are their treble.`,
+      bytes: fronts.bytes,
+    },
+  ];
+}
+
 // ---- everything ----------------------------------------------------------------------------------
 
 /** With `program`, the countryside's microphones capture it (calibration/capture.ts); otherwise its oracle stands. */
@@ -1234,7 +1437,7 @@ export function buildMaps(dsp: Dsp, program?: Program): MapImage[] {
   const gardenDelaysOnly = planned(garden.scene, garden.report, 'ideal', 'tcp', { equalize: false, thinByLevel: false });
   const festivalScaled = scaleClockSync(festivalScene(), DEFAULT_CLOCK_SYNC_SCALE);
   const festival = planned(festivalScaled, oracleCalibration(festivalScaled), festivalScaled.network.mode, festivalScaled.network.transport);
-  return [...hillMaps(hill), ...gardenMaps(garden, gardenDelaysOnly), ...festivalMaps(festival), ...countrysideMaps(program)];
+  return [...hillMaps(hill), ...gardenMaps(garden, gardenDelaysOnly), ...festivalMaps(festival), ...countrysideMaps(program), ...plainMaps()];
 }
 
 /** docs/graph/README.md: every image with its caption. */
@@ -1242,10 +1445,10 @@ export function mapsIndex(images: readonly MapImage[], program?: string): string
   return [
     '# Reference maps',
     '',
-    `Generated by \`${MAPS_COMMAND}${program ? ' -- --music <file>' : ''}\` from the simulator's seeded scenes (hill, garden, festival, countryside), calibrated and planned in process exactly as [\`simulator/RESULTS.md\`](../../simulator/RESULTS.md), with clock sync at ${DEFAULT_CLOCK_SYNC_SCALE} × each scene's residuals.${program ? ` The countryside's microphones captured a local track, ${program}: every phone timed the PA from its own recording and listened to the plans (RESULTS.md uses the oracle there).` : ''} Do not edit by hand. The acoustic model is first order (see [\`simulator/AGENTS.md\`](../../simulator/AGENTS.md)); the maps guide design, they do not certify a venue. Colours follow the simulator dashboard. North is up.`,
+    `Generated by \`${MAPS_COMMAND}${program ? ' -- --music <file>' : ''}\` from the simulator's seeded scenes (hill, garden, festival, countryside, plain), calibrated and planned in process exactly as [\`simulator/RESULTS.md\`](../../simulator/RESULTS.md), with clock sync at ${DEFAULT_CLOCK_SYNC_SCALE} × each scene's residuals.${program ? ` The countryside's microphones captured a local track, ${program}: every phone timed the PA from its own recording and listened to the plans (RESULTS.md uses the oracle there).` : ''} Do not edit by hand. The acoustic model is first order (see [\`simulator/AGENTS.md\`](../../simulator/AGENTS.md)); the maps guide design, they do not certify a venue. Colours follow the simulator dashboard. North is up.`,
     '',
     ...images.flatMap((image) => [`## ${image.title}`, '', `![${image.title}](${image.file})`, '', image.caption, '']),
-    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), and every 80 ms shown for 160 ms (countryside).',
+    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), every 80 ms shown for 160 ms (countryside), and every 60 ms shown for 120 ms (plain). A speaker\'s front fades out at its reach, where its level falls to 60 dB.',
     '',
   ].join('\n');
 }

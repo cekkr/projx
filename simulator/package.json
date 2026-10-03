@@ -16,6 +16,7 @@
     "start:garden": "npm run build -w appx-dsp && node src/main.ts --scene garden",
     "start:booth": "npm run build -w appx-dsp && node src/main.ts --scene booth",
     "start:countryside": "npm run build -w appx-dsp && node src/main.ts --scene countryside",
+    "start:plain": "npm run build -w appx-dsp && node src/main.ts --scene plain",
     "results": "npm run build -w appx-dsp && node src/results/main.ts",
     "maps": "npm run build -w appx-dsp && node src/results/maps-main.ts",
     "test": "npm run build -w appx-dsp && node --test \"test/**/*.test.ts\"",

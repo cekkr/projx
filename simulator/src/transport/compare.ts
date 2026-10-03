@@ -114,6 +114,8 @@ export interface InProcessPlan {
   /** Planned band gains per member (dB, null muted). */
   gains: Map<string, Array<number | null>>;
   status: AcousticStatus;
+  /** The party level the planner regulated to (PROTOCOL §9.4 step 10), dB SPL per band; null when it regulated nothing. */
+  partyLevelDb: number | null;
 }
 
 /**
@@ -147,6 +149,7 @@ export function planInProcess(
       ...capabilitiesOf(device, scene.paLookaheadS, undefined, window),
       observations: arrivalObservations(report.observations[device.id] ?? [], peerIdOf, pa?.id),
       ...(report.hostInaudible?.includes(device.id) ? { hostInaudible: true } : {}),
+      ...(report.bandLevelDb?.[device.id] ? { bandLevelDb: report.bandLevelDb[device.id] } : {}),
     }, 0);
   }
   const plans = planner.solve(0);
@@ -155,6 +158,7 @@ export function planInProcess(
     delays: new Map([...plans].map(([id, plan]) => [id, plan.delayNanos / 1e9])),
     gains: new Map([...plans].map(([id, plan]) => [id, [...plan.bandGainDb]])),
     status: planner.status(),
+    partyLevelDb: planner.partyLevelDb,
   };
 }
 

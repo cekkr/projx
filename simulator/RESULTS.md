@@ -45,6 +45,7 @@ Where §9 aligned: at every reporting microphone, the true spread of the first a
 | Bar | DJ booth PA, Bar | 0.07 ms | 133.6 ms |
 | Hill slope | DJ booth PA, Hill slope | 0.28 ms | 232.3 ms |
 | Under the rock face | DJ booth PA, Under the rock face | 0.14 ms | 298.5 ms |
+| Meadow | DJ booth PA, Meadow | 0.27 ms | 316.7 ms |
 
 ### Delivery on the hill (what-if)
 
@@ -72,7 +73,7 @@ Every §10 delivery mode for the same round, through the village mast. The hill'
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0–50 m | 18 | 1 | 1 | 1 | 17 | 0 | 0 | 0 | 286.5 ms – 286.5 ms | — |
 | 50–150 m | 29 | 8 | 8 | 2 | 20 | 0 | 1 | 0 | 310.8 ms – 415.2 ms | — |
-| 150–300 m | 33 | 26 | 17 | 0 | 1 | 4 | 2 | 0 | 438.2 ms – 793.9 ms | 0.91 ms |
+| 150–300 m | 33 | 26 | 26 | 0 | 1 | 4 | 2 | 0 | 438.2 ms – 793.9 ms | 0.91 ms |
 | 300–500 m | 27 | 27 | 26 | 7 | 0 | 0 | 0 | 0 | 968.0 ms – 1445.2 ms | 19.64 ms |
 | 500–700 m | 13 | 13 | 13 | 9 | 0 | 0 | 0 | 0 | 1421.3 ms – 1500.0 ms | — |
 | 700–1030 m | 8 | 7 | 7 | 7 | 0 | 0 | 1 | 0 | 1494.4 ms – 1500.0 ms | — |
@@ -124,15 +125,15 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 
 | Phone | Plays through | Power | Aperture | Aim | Latency error | Bands | Axis error | Heard at | PA heard | Planned | Band gains | Planned without the sub | PA arrival |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Dance floor phone | its own loudspeaker | 88 dB | 180° × 180° | 177° | 0.1 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 5 | yes | aligned 89.0 ms | − / − / 0 / 0 / 0 / 0 | aligned 89.0 ms | 89.2 ms |
-| Table mini | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | 135° | 3.3 ms | ▯▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 117.8 ms | 0 / 0 / 0 / 0 / -4.4 / 0 | aligned 117.8 ms | 121.4 ms |
-| Picnic 360° | 360° Bluetooth speaker (bluetooth) | 98 dB | 360° × 60° | 33° | 5.1 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 212.6 ms | 0 / 0 / 0 / 0 / -5.5 / -4.5 | aligned 212.6 ms | 215.0 ms |
-| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° | 9 | yes | aligned 240.3 ms | 0 / -11.6 / 0 / -4.2 / -7.1 / -1.4 | aligned 240.3 ms | 240.6 ms |
+| Dance floor phone | its own loudspeaker | 88 dB | 180° × 180° | 177° | 0.1 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 5 | yes | aligned 89.0 ms | − / − / -0.6 / -0.8 / -1.0 / -1.1 | aligned 89.0 ms | 89.2 ms |
+| Table mini | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | 135° | 3.3 ms | ▯▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 117.8 ms | -0.9 / -1.7 / -2.0 / -2.5 / -7.7 / -3.3 | aligned 117.8 ms | 121.4 ms |
+| Picnic 360° | 360° Bluetooth speaker (bluetooth) | 98 dB | 360° × 60° | 33° | 5.1 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 212.6 ms | -3.2 / -4.1 / -3.9 / -3.6 / -8.7 / -9.0 | aligned 212.6 ms | 215.0 ms |
+| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° | 9 | yes | aligned 240.3 ms | -15.3 / -14.5 / -11.2 / -8.9 / -10.4 / -6.0 | aligned 240.3 ms | 240.6 ms |
 | Boombox facing the stage | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 180° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 45° | 8 | yes | late — | — | aligned 263.5 ms | 259.6 ms |
 | Back lawn PA top | Active PA top (12" + horn) (wired) | 124 dB | 90° × 50° | 0° | 9.4 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 145° | 10 | no | unmeasured — | — | unmeasured — | 394.7 ms |
 | Back lawn sub | Subwoofer (18") (wired) | 124 dB | 360° × 360° | 2° | 8.9 ms | ▮▯▯▯▯▯ / ▮▮▯▯▯▯ | — | 4 | no | unmeasured — | — | — — | 394.9 ms |
 | Terrace column | Column array (1.2 m) (wired) | 118 dB | 120° × 20° | 108° | 2.7 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 49° | 7 | no | unmeasured — | — | unmeasured — | 375.6 ms |
-| Mini face up on the grass | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | up | 4.5 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 0 | yes | wavefront 254.7 ms | 0 / 0 / 0 / 0 / 0 / 0 | wavefront 254.7 ms | 253.8 ms |
+| Mini face up on the grass | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | up | 4.5 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 0 | yes | wavefront 254.7 ms | -0.6 / -0.7 / -1.3 / -0.8 / -0.3 / -0.2 | wavefront 254.7 ms | 253.8 ms |
 | Lone phone by the hedge | its own loudspeaker | 88 dB | 180° × 180° | 57° | -0.0 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 4 | no | unmeasured — | — | unmeasured — | 392.3 ms |
 
 "Band gains": the plan's gain per §9 band, dB (0 neutral, − not reproduced or muted): the planner cuts a band where that speaker cannot be timed right and would otherwise be heard (P2P §56.4).
@@ -277,11 +278,11 @@ The loudest gain at which strong echoes stay on at most 1 % of the listeners, at
 | Distance | Phones | PA wavefront (before): playing | silent | delays | Relay field: playing | silent | delays | Local now (relay field) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0–100 m | 40 | 0 + 0 | late 37, unmeasured 3 | — | 0 + 0 | late 37, unmeasured 3 | — | 0.12 s – 0.28 s |
-| 100–300 m | 35 | 6 + 2 | excluded 4, incoherent 20, late 3 | 0.44 s / 0.72 s / 0.85 s | 6 + 22 | excluded 2, late 5 | 0.44 s / 0.66 s / 0.85 s | 0.41 s – 0.85 s |
-| 300–600 m | 46 | 15 + 4 | excluded 12, incoherent 15 | 0.95 s / 1.36 s / 1.72 s | 14 + 29 | excluded 2, late 1 | 0.60 s / 1.31 s / 1.50 s | 1.01 s – 1.69 s |
-| 600–900 m | 93 | 21 + 10 | excluded 26, incoherent 32, late 4 | 1.79 s / 2.23 s / 2.62 s | 1 + 81 | excluded 7, late 4 | 0.49 s / 1.50 s / 1.50 s | 1.81 s – 2.51 s |
-| 900–1200 m | 122 | 11 + 7 | excluded 30, incoherent 34, infeasible 36, late 1, unmeasured 3 | 2.66 s / 2.91 s / 3.00 s | 15 + 94 | excluded 12, late 1 | 0.39 s / 1.08 s / 1.50 s | 1.00 s – 3.23 s |
-| over 1200 m | 62 | 4 + 2 | excluded 3, infeasible 43, late 10 | 2.99 s / 3.00 s / 3.00 s | 14 + 37 | excluded 1, late 10 | 0.46 s / 1.04 s / 1.50 s | 1.08 s – 3.90 s |
+| 100–300 m | 35 | 6 + 2 | excluded 4, incoherent 20, late 3 | 0.44 s / 0.72 s / 0.85 s | 0 + 28 | excluded 2, late 5 | 0.44 s / 0.66 s / 0.85 s | 0.41 s – 0.84 s |
+| 300–600 m | 46 | 15 + 4 | excluded 12, incoherent 15 | 0.95 s / 1.36 s / 1.72 s | 0 + 43 | excluded 2, late 1 | 0.60 s / 1.31 s / 1.50 s | 1.00 s – 1.69 s |
+| 600–900 m | 93 | 21 + 10 | excluded 26, incoherent 32, late 4 | 1.79 s / 2.23 s / 2.62 s | 0 + 82 | excluded 7, late 4 | 0.49 s / 1.50 s / 1.50 s | 1.82 s – 2.52 s |
+| 900–1200 m | 122 | 11 + 7 | excluded 30, incoherent 34, infeasible 36, late 1, unmeasured 3 | 2.66 s / 2.91 s / 3.00 s | 7 + 102 | excluded 12, late 1 | 0.39 s / 1.08 s / 1.50 s | 1.06 s – 3.28 s |
+| over 1200 m | 62 | 4 + 2 | excluded 3, infeasible 43, late 10 | 2.99 s / 3.00 s / 3.00 s | 7 + 44 | excluded 1, late 10 | 0.46 s / 1.04 s / 1.50 s | 1.08 s – 3.96 s |
 
 ### Over the party ground
 
@@ -290,7 +291,7 @@ Listeners on a 25 m grid within 150 m of a phone, at 1 kHz. "Strong echoes": a c
 | Planner | Phones at full level | Lowered | Silent | Guests' loudspeakers playing | Longest delay | Local now beyond 0.9 km | On the PA's cone | Strong echoes | Echoes within 20 dB | Median level | Party level | Its group: strong echoes | Its group: 60 dB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | PA wavefront (before) | 57 | 25 | 316 (excluded 75, incoherent 101, infeasible 79, late 55, unmeasured 6) | 17 + 19 of 200 (excluded 46, incoherent 59, infeasible 45, late 13, unmeasured 1) | 3.00 s | 3.51 s (2.92 s – 4.21 s) | 49 % | 24 % | 52 % | 58 dB | 24 % | 19 % | 65 % |
-| Relay field | 50 | 263 | 85 (excluded 24, late 58, unmeasured 3) | 14 + 157 of 200 (late 16, excluded 13) | 1.50 s | 2.13 s (1.04 s – 3.60 s) | 31 % | 56 % | 69 % | 60 dB | 29 % | 31 % | 82 % |
+| Relay field | 14 | 299 | 85 (excluded 24, late 58, unmeasured 3) | 1 + 170 of 200 (late 16, excluded 13) | 1.50 s | 2.48 s (1.07 s – 3.67 s) | 38 % | 56 % | 65 % | 58 dB | 22 % | 29 % | 80 % |
 
 ### The plateau and the faint threshold
 
@@ -298,9 +299,58 @@ The relay field with other settings (a 50 m grid of the party ground). The plate
 
 | Relay field | Full level | Lowered | Silent | Longest delay | Local now beyond 0.9 km | Strong echoes | Party level |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| plateau 0.6 s (default) | 50 | 263 | 85 | 1.50 s | 2.09 s (1.03 s – 3.59 s) | 56 % | 29 % |
-| plateau 1 s | 50 | 263 | 85 | 1.50 s | 2.27 s (1.32 s – 3.62 s) | 56 % | 29 % |
-| plateau 1.5 s, at most 3 s | 76 | 239 | 83 | 3.00 s | 2.82 s (1.82 s – 3.66 s) | 63 % | 33 % |
-| faint under −30 dB | 75 | 248 | 75 | 1.50 s | 2.05 s (1.07 s – 3.36 s) | 72 % | 32 % |
+| plateau 0.6 s (default) | 14 | 299 | 85 | 1.50 s | 2.48 s (1.07 s – 3.67 s) | 56 % | 23 % |
+| plateau 1 s | 14 | 299 | 85 | 1.50 s | 2.60 s (1.35 s – 3.69 s) | 55 % | 23 % |
+| plateau 1.5 s, at most 3 s | 20 | 295 | 83 | 3.00 s | 2.88 s (1.91 s – 3.74 s) | 61 % | 24 % |
+| faint under −30 dB | 25 | 298 | 75 | 1.50 s | 2.19 s (1.10 s – 3.45 s) | 73 % | 24 % |
 | exclude instead of lowering | 44 | 99 | 255 | 1.50 s | 2.48 s (0.93 s – 3.74 s) | 48 % | 27 % |
+
+## Plain
+
+`--scene plain`: 500 speakers scattered at random within 1 km of a centre stage (a 112 dB PA sounding all around) over open farmland with low swells and a farmstead: a small dance floor, then everyone alone, in pairs or in threes. 220 of them play through guests' loudspeakers of every kind at their owner's volume (0 to 12 dB under full), and the phones are turned 0 to 9 dB down by their owners, so the plain has every power and every volume at once (502 devices with the PA and the floor reference). Oracle calibration per band, with each microphone's band levels (`bandLevelDb`, PROTOCOL §9.3); delivery `offload` over `datagram` through two masts. Planned with the helper's defaults (the relay field) twice: without level regulation, and with it (PROTOCOL §9.4 step 10, P2P §19–§23: per band, every speaker brought down towards the party level at its zone's edge, never above the hearing ceiling of 96 dB per band at a microphone, never unmasking an arrival timing left masked). Regulation moves no delay and no state.
+
+### Who plays, by distance from the stage
+
+"Playing" counts speakers with a plan (identical with and without regulation); "silent" lists the others' planner states; delays are the smallest / median / largest planned; "regulated" counts playing speakers that regulation took at least 1 dB further down in some band.
+
+| Distance | Speakers | Playing | Silent | Delays | Regulated |
+| --- | --- | --- | --- | --- | --- |
+| 0–100 m | 33 | 0 | late 33 | — | 0 |
+| 100–300 m | 29 | 13 | late 15, unmeasured 1 | 0.59 s / 0.68 s / 1.16 s | 5 |
+| 300–600 m | 153 | 128 | excluded 14, late 11 | 0.55 s / 1.35 s / 1.50 s | 50 |
+| over 600 m | 285 | 261 | excluded 14, late 10 | 0.60 s / 1.49 s / 1.50 s | 140 |
+
+### Level regulation, where people are
+
+"Party level": what the planner regulated to (the median speaker's own level at its zone's edge, in bands 2–3, from its report). "Zone edge": each playing speaker alone at its zone's edge (half-way to its nearest playing neighbour beyond 8 m, 4–40 m), mid bands, from the model; "edge band spread": the spread of its band levels there over bands 1–5 (0 is the program's own balance). Listener rings: 4 listeners 5 m and 30 m from each of the 500 loudspeakers; "over 85 dB": mid bands; "band spread": as at the edges, everything heard; "strong echo": a copy over 50 ms late within 10 dB of the loudest arrival (1 kHz, with reflections). "Ground": a 50 m grid within 150 m of a phone.
+
+| Planner | Party level | Zone edge: median / 90th | Edge band spread: median / 90th | 5 m: level median / 90th | 5 m: over 85 dB | 5 m: band spread | 5 m: strong echoes | 30 m: strong echoes | Ground: strong echoes | Ground: median level |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No level regulation | — | 51.6 dB / 61.9 dB | 5.0 dB / 17.8 dB | 61.9 dB / 78.5 dB | 3 % | 20.9 dB | 47 % | 70 % | 76 % | 54.0 dB |
+| Level regulation | 60.5 dB | 50.0 dB / 60.8 dB | 4.9 dB / 15.3 dB | 60.8 dB / 77.5 dB | 2 % | 18.6 dB | 49 % | 70 % | 74 % | 53.3 dB |
+
+### Volume and EQ by kind
+
+Playing speakers of each kind, without → with level regulation: the median volume (P2P §23: the mean of a plan's active band gains, dB) and the 10th percentile with regulation, the median EQ range (largest − smallest active band gain), muted bands (masking, the relay guard, and regulation's echo guard when on), and each speaker's own mid-band level at its zone's edge (median, and the loudest).
+
+| Kind | Speakers | Playing | Volume | Volume, 10th percentile | EQ range | Muted bands | Zone edge | Loudest zone edge |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Phones (own loudspeaker) | 280 | 219 | -0.6 dB → -4.1 dB | -20.1 dB | 0.0 dB → 0.0 dB | 306 → 306 | 49.7 dB → 48.7 dB | 68.5 dB → 66.6 dB |
+| Mini | 60 | 47 | -3.2 dB → -4.8 dB | -16.3 dB | 0.2 dB → 2.8 dB | 141 → 141 | 47.9 dB → 47.9 dB | 73.6 dB → 66.4 dB |
+| 360° | 50 | 45 | -7.7 dB → -11.0 dB | -20.6 dB | 0.3 dB → 0.1 dB | 165 → 165 | 52.5 dB → 51.2 dB | 60.8 dB → 60.3 dB |
+| Boombox | 55 | 45 | -10.2 dB → -13.6 dB | -24.0 dB | 0.0 dB → 0.4 dB | 177 → 177 | 62.5 dB → 54.5 dB | 73.2 dB → 71.1 dB |
+| PA top | 18 | 15 | 0.0 dB → -11.6 dB | -24.0 dB | 0.0 dB → 0.0 dB | 74 → 74 | 77.9 dB → 66.8 dB | 77.9 dB → 66.8 dB |
+| Column | 17 | 13 | -14.0 dB → -17.5 dB | -22.9 dB | 0.0 dB → 0.0 dB | 59 → 59 | — → — | — → — |
+| Subwoofer | 20 | 18 | 0.0 dB → 0.0 dB | -7.3 dB | 0.0 dB → 0.0 dB | 32 → 32 | 60.8 dB → 60.8 dB | 71.5 dB → 71.5 dB |
+
+### Settings
+
+Level regulation with other settings: `levelTargetQuantile` (which speaker sets the party level), `levelCoverageWeight` (how much a zone's edge under the party level holds a speaker up), and the echo guard at zone edges (`levelEchoGuard`: an arrival that may land 50 ms off the loudest at a speaker's zone edge comes 10 dB under it).
+
+| Level regulation | Party level | Zone edge: median / 90th | Edge band spread: median / 90th | 5 m: level median / 90th | 5 m: over 85 dB | 5 m: band spread | 5 m: strong echoes | 30 m: strong echoes | Ground: strong echoes | Ground: median level |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| default (median, coverage 1) | 60.5 dB | 50.0 dB / 60.8 dB | 4.9 dB / 15.3 dB | 60.8 dB / 77.5 dB | 2 % | 18.6 dB | 49 % | 70 % | 74 % | 53.3 dB |
+| party level from the 75th percentile | 65.5 dB | 51.0 dB / 60.8 dB | 4.9 dB / 15.3 dB | 61.2 dB / 77.8 dB | 3 % | 19.4 dB | 48 % | 69 % | 75 % | 53.8 dB |
+| coverage weight 0.3 | 60.5 dB | 50.0 dB / 60.7 dB | 4.7 dB / 15.4 dB | 60.8 dB / 77.5 dB | 2 % | 18.4 dB | 49 % | 70 % | 73 % | 53.2 dB |
+| with the echo guard | 60.5 dB | 43.8 dB / 60.1 dB | 0.9 dB / 16.8 dB | 57.0 dB / 75.8 dB | 2 % | 17.9 dB | 49 % | 61 % | 64 % | 52.2 dB |
 

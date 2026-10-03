@@ -26,7 +26,7 @@ import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
 import { devicePosition, micPosition, propagate, sourceOf, speakerResponseDb } from '../world/propagation.ts';
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';
 import { bandLevelDb, type Device, type Scene } from '../world/scene.ts';
-import { coarseLocation, firstArrival, type CalibrationReport, type DeviceResult, type Observation } from './run.ts';
+import { bandLevels, coarseLocation, firstArrival, type CalibrationReport, type DeviceResult, type Observation } from './run.ts';
 
 /** Phones range each other up to this distance (a phone's announce carries about 60 m). */
 export const ORACLE_PHONE_RANGE_M = 50;
@@ -76,6 +76,7 @@ export function oracleCalibration(
   };
 
   const observations: Record<string, Observation[]> = {};
+  const referenceLevels: Record<string, Array<number | null>> = {};
   const received = new Map<string, number>();
   let detections = 0;
   for (const receiver of devices) {
@@ -135,6 +136,7 @@ export function oracleCalibration(
     }
     const loudest = new Map<number, number>();
     for (const entry of heard) loudest.set(entry.band, Math.max(loudest.get(entry.band) ?? -Infinity, entry.levelDb));
+    referenceLevels[receiver.id] = bandLevels((band) => loudest.get(band));
     observations[receiver.id] = heard.map(({ levelDb, ...entry }) => ({
       ...entry,
       propagationS: round(entry.propagationS, 9),
@@ -184,6 +186,7 @@ export function oracleCalibration(
     slots: 0,
     announce: null,
     observations,
+    bandLevelDb: referenceLevels,
     hostInaudible: pa ? devices.filter((device) => device.kind === 'phone' && !observations[device.id]!.some((entry) => entry.emitterId === pa.id)).map((device) => device.id) : [],
     listeningPointSpreadMs: 0,
     playback,

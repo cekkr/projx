@@ -12,6 +12,9 @@ export const MAX_SIGMA_NANOS = 1_000_000_000;
 export const MAX_AGE_NANOS = 3_600_000_000_000;
 export const MAX_PEER_ID_LENGTH = 64;
 export const MAX_REASON_LENGTH = 40;
+/** Range of a report's band levels, dB SPL (§9.3). */
+export const MIN_BAND_LEVEL_DB = 0;
+export const MAX_BAND_LEVEL_DB = 160;
 
 /** Who solves a session's alignment (§9.1). */
 export type PlannerKind = 'helper' | 'host';
@@ -43,6 +46,14 @@ export interface AcousticReport {
    * meaningful without an observation of the host; absent means false.
    */
   hostInaudible?: boolean;
+  /**
+   * Per band, the level (dB SPL) at the member's listening point of the loudest contributor it observed
+   * there (the level its observations' relevance is relative to), for the program at an equal level in
+   * every band, at the members' set volumes and neutral band gains; null where it observed nothing. An
+   * observation's level is `bandLevelDb[band] + 20·log10(relevance)`. Absent: the planner regulates no
+   * level at this member's point (§9.4 step 10).
+   */
+  bandLevelDb?: Array<number | null>;
 }
 
 /** One member's entry of a session plan. */
@@ -105,6 +116,15 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
   if (value.hostInaudible !== undefined && typeof value.hostInaudible !== 'boolean') {
     return fail('hostInaudible must be a boolean');
   }
+  const levels = value.bandLevelDb;
+  if (
+    levels !== undefined &&
+    (!Array.isArray(levels) ||
+      levels.length !== BAND_COUNT ||
+      !levels.every((level) => level === null || (typeof level === 'number' && level >= MIN_BAND_LEVEL_DB && level <= MAX_BAND_LEVEL_DB)))
+  ) {
+    return fail(`bandLevelDb must be ${BAND_COUNT} levels from ${MIN_BAND_LEVEL_DB} to ${MAX_BAND_LEVEL_DB} dB or nulls`);
+  }
   return {
     ok: true,
     value: {
@@ -113,6 +133,7 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
       maxBandSpreadNanos: value.maxBandSpreadNanos as number,
       observations,
       ...(value.hostInaudible === true ? { hostInaudible: true } : {}),
+      ...(levels !== undefined ? { bandLevelDb: [...(levels as Array<number | null>)] } : {}),
     },
   };
 }

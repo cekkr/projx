@@ -13,6 +13,23 @@ export {
   fftSpectrumDb,
   fftSpectrumPtr,
 } from './fft';
+export {
+  faftAtomStride,
+  faftAtomsPtr,
+  faftEvaluate,
+  faftInputPtr,
+  faftIntervals,
+  faftMaxInput,
+  faftMaxPeaks,
+  faftMaxQueries,
+  faftOmegasPtr,
+  faftOutputPtr,
+  faftPeaks,
+  faftPeaksPtr,
+  faftPrepare,
+  faftScan,
+  faftValues,
+} from './faft';
 export { meterAnalyze, meterBlockPtr, meterMaxFrames, meterPeak, meterSumSquares } from './meter';
 export {
   resampleHalfTaps,

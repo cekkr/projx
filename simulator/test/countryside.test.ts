@@ -91,10 +91,13 @@ test('every microphone times the PA from its own capture of the program, and hea
       if (k >= 2) assert.ok(Math.abs(error) < 5e-4, `${host.id} band ${k}: ${error * 1e3} ms`);
     }
   }
-  // Listening to the relay field's plan, the first arrival each microphone measures is the model's.
+  // Listening to the relay field's plan, the first arrival each microphone measures is the model's. (Its
+  // delays and masking only: level regulation evens out levels, and where two arrivals a few
+  // milliseconds apart come within 10 dB of each other, which one is "first" is ambiguous.)
+  const unregulated = planCountryside(scene, report, 'Relay field without level regulation', { regulate: false });
   for (const id of ids) {
     const device = scene.devices.find((entry) => entry.id === id)!;
-    const heard = capture.listen(device, relay!.playback, gpsOf(id));
+    const heard = capture.listen(device, unregulated.playback, gpsOf(id));
     assert.ok(heard.measured && heard.predicted, `${id} hears the party`);
     assert.ok(Math.abs(heard.measured.firstS - heard.predicted.firstS) < 2e-3, `${id}: ${heard.measured.firstS} vs ${heard.predicted.firstS}`);
   }

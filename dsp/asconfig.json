@@ -10,6 +10,9 @@
   },
   "options": {
     "runtime": "stub",
-    "bindings": false
+    "bindings": false,
+    "enable": [
+      "simd"
+    ]
   }
 }

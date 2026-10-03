@@ -139,10 +139,17 @@ export class AlignmentClient {
    * Sends the device's observations; `peerIdOf` maps scene device ids to session peer ids, and the
    * host's (`hostId`) go first, so the wavefront (§10.3) survives the 32-observation limit.
    */
-  report(observations: readonly Observation[], peerIdOf: (deviceId: string) => string | undefined, hostId?: string, hostInaudible = false): void {
+  report(
+    observations: readonly Observation[],
+    peerIdOf: (deviceId: string) => string | undefined,
+    hostId?: string,
+    hostInaudible = false,
+    bandLevelDb?: ReadonlyArray<number | null>,
+  ): void {
     this.#peer.send({
       type: 'acoustic.report', ...this.#capabilities, observations: arrivalObservations(observations, peerIdOf, hostId),
       ...(hostInaudible ? { hostInaudible: true } : {}),
+      ...(bandLevelDb ? { bandLevelDb: [...bandLevelDb] } : {}),
     });
   }
 

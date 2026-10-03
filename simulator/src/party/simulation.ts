@@ -539,7 +539,7 @@ export class Simulation {
       client.capabilities = capabilitiesOf(device, this.scene.paLookaheadS, device.external ? check?.supportedBands.estimated : undefined,
         this.#deliveryWindow(id));
       const reported = (report.observations[id] ?? []).filter(wanted(id));
-      client.report(reported, peerIdOf, this.#pa?.id, report.hostInaudible?.includes(id) ?? false);
+      client.report(reported, peerIdOf, this.#pa?.id, report.hostInaudible?.includes(id) ?? false, report.bandLevelDb?.[id]);
       members++;
       observations += Math.min(reported.length, 32);
     }

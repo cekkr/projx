@@ -237,6 +237,7 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel retains all 200 test speakers, updates membership and hides when stopped. The title is AppX DJ Set.
 5. The shared mobile view renders native-shaped snapshots, draws cached joined state before a delayed poll, focuses and reveals the code fallback, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data. Long graph labels use two safe text lines.
 6. The speaker overview counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
+7. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar and SIMD) and on WebGPU (`appx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the three timings. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
 
@@ -250,7 +251,7 @@ Run from the repository root.
 npm ci                                  # all workspaces
 node node_modules/electron/install.js      # fetch the Electron binary (checksum-verified) if dist/ is missing
 npm run check -w appx-dj-app            # typecheck + Node tests (verified 2026-09-27)
-npm run smoke -w appx-dj-app            # headless end-to-end run (verified 2026-09-27, macOS arm64)
+npm run smoke -w appx-dj-app            # headless end-to-end run (verified 2026-10-02, macOS arm64, WebGPU on Apple Metal 3)
 npm start -w appx-dj-app                # run the app
 ```
 

@@ -22,6 +22,10 @@ object AcousticLimits {
     const val MAX_AGE_NANOS = 3_600_000_000_000L
     const val MAX_PEER_ID_LENGTH = 64
 
+    /** Range of a report's band levels, dB SPL (`docs/PROTOCOL.md` §9.3). */
+    const val MIN_BAND_LEVEL_DB = 0.0
+    const val MAX_BAND_LEVEL_DB = 160.0
+
     /** Largest integer a JSON number carries exactly (2^53 − 1). */
     internal const val MAX_EXACT_INTEGER = 9_007_199_254_740_991L
 }
@@ -167,11 +171,22 @@ data class AcousticReport(
      * is inaudible here, not merely unmeasured, so the planner may relay it (P2P §57.2). Sent only when true.
      */
     val hostInaudible: Boolean = false,
+    /**
+     * Per band, the level (dB SPL) at this device's listening point of the loudest contributor it observed
+     * there (the level its observations' relevance is relative to), for the program at an equal level in
+     * every band, at the members' set volumes and neutral band gains; null where it observed nothing. Lets
+     * the planner regulate levels per band (`docs/PROTOCOL.md` §9.4 step 10). Sent only when given.
+     */
+    val bandLevelDb: List<Double?>? = null,
 ) {
     init {
         require(observations.size <= AcousticLimits.MAX_OBSERVATIONS) { "too many observations" }
         require(observations.map { it.band to it.peerId }.toSet().size == observations.size) {
             "at most one observation per peer and band"
+        }
+        if (bandLevelDb != null) {
+            require(bandLevelDb.size == FrequencyBands.COUNT) { "one level per band" }
+            require(bandLevelDb.all { it == null || it in AcousticLimits.MIN_BAND_LEVEL_DB..AcousticLimits.MAX_BAND_LEVEL_DB }) { "band level range" }
         }
     }
 
@@ -192,5 +207,6 @@ data class AcousticReport(
                     "relevance" to it.relevance,
                 )
             },
-        ) + if (hostInaudible) mapOf("hostInaudible" to true) else emptyMap()
+        ) + (if (hostInaudible) mapOf("hostInaudible" to true) else emptyMap()) +
+            (if (bandLevelDb != null) mapOf("bandLevelDb" to bandLevelDb) else emptyMap())
 }

@@ -1,0 +1,189 @@
+// FAFT on the GPU (dsp/AGENTS.md, compute tier 3): the rectangular transform of SinWhisky's circle curve at
+// many frequencies at once, one WebGPU invocation per frequency, from the rotations the WebAssembly kernel
+// prepared (Dsp.prepareFaft, Dsp.faftAtoms). For dense scans only (peak seeds, zoomed spectra): f32 on the
+// GPU, about 1e-5 of the strongest value, against the kernel's f64; Newton refinement stays in
+// WebAssembly. Runs where WebGPU exists (Electron's renderer, browsers); Node has no WebGPU. The DJ app's
+// smoke test checks its parity with the WebAssembly reference and times both.
+
+/**
+ * The kernel. Per frequency ω: the DC and line terms once, then over every interval its two arcs'
+ * E₀(±rate − ω) (series under |δ| < 0.25, the ratio form above), times the interval's support phase
+ * e^{−iωn}. The phase is not chained in f32 (its error would grow with n): ω/2π is split on the CPU into
+ * a part with at most 11 significant bits, whose product with n < 2¹³ is exact in f32, and a small rest,
+ * so the fraction of a turn is exact to about 1e-7.
+ */
+export const FAFT_WGSL = /* wgsl */ `
+struct Params {
+  intervals: u32,
+  count: u32,
+  stride: u32,
+  unused: u32,
+};
+
+@group(0) @binding(0) var<storage, read> atoms: array<f32>;
+@group(0) @binding(1) var<storage, read> omegas: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> values: array<vec2<f32>>;
+@group(0) @binding(3) var<uniform> params: Params;
+
+fn e0(delta: f32, e: vec2<f32>) -> vec2<f32> {
+  if (abs(delta) < 0.25) {
+    let d2 = delta * delta;
+    let re = 1.0 + d2 * (-1.0 / 6.0 + d2 * (1.0 / 120.0 + d2 * (-1.0 / 5040.0 + d2 * (1.0 / 362880.0))));
+    let im = delta * (0.5 + d2 * (-1.0 / 24.0 + d2 * (1.0 / 720.0 + d2 * (-1.0 / 40320.0 + d2 * (1.0 / 3628800.0)))));
+    return vec2<f32>(re, im);
+  }
+  return vec2<f32>(e.y / delta, (1.0 - e.x) / delta);
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let k = id.x;
+  if (k >= params.count) {
+    return;
+  }
+  let w = omegas[k];
+  let omega = w.x;
+  let q = vec2<f32>(cos(omega), -sin(omega));
+  let dc = e0(-omega, q);
+  var line: vec2<f32>;
+  if (abs(omega) < 0.25) {
+    let d2 = omega * omega;
+    line = vec2<f32>(
+      0.5 + d2 * (-1.0 / 8.0 + d2 * (1.0 / 144.0 + d2 * (-1.0 / 5760.0))),
+      -omega * (1.0 / 3.0 + d2 * (-1.0 / 30.0 + d2 * (1.0 / 840.0 + d2 * (-1.0 / 45360.0)))));
+  } else {
+    let d = q - dc;
+    line = vec2<f32>(d.y / -omega, -d.x / -omega);
+  }
+  var sum = vec2<f32>(0.0, 0.0);
+  for (var n = 0u; n < params.intervals; n = n + 1u) {
+    let base = n * params.stride;
+    var p = atoms[base] * dc + atoms[base + 1u] * line;
+    for (var s = 0u; s < 2u; s = s + 1u) {
+      let b = base + 2u + s * 5u;
+      let a = atoms[b];
+      let bb = atoms[b + 1u];
+      if (a == 0.0 && bb == 0.0) {
+        continue;
+      }
+      let rate = atoms[b + 2u];
+      let cr = atoms[b + 3u];
+      let sr = atoms[b + 4u];
+      let up = e0(rate - omega, vec2<f32>(cr * q.x - sr * q.y, cr * q.y + sr * q.x));
+      let down = e0(-rate - omega, vec2<f32>(cr * q.x + sr * q.y, cr * q.y - sr * q.x));
+      let cosine = 0.5 * (up + down) - dc;
+      let sine = vec2<f32>(0.5 * (up.y - down.y), -0.5 * (up.x - down.x));
+      p = p + a * cosine + bb * sine;
+    }
+    let turns = fract(fract(w.y * f32(n)) + w.z * f32(n));
+    let angle = -6.283185307179586 * turns;
+    let support = vec2<f32>(cos(angle), sin(angle));
+    sum = sum + vec2<f32>(support.x * p.x - support.y * p.y, support.x * p.y + support.y * p.x);
+  }
+  values[k] = sum;
+}
+`;
+
+/** WebGPU's buffer usage and map mode flags (the spec's values; TypeScript's DOM types declare no constants). */
+const MAP_READ = 0x0001;
+const COPY_SRC = 0x0004;
+const COPY_DST = 0x0008;
+const UNIFORM = 0x0040;
+const STORAGE = 0x0080;
+const MAP_MODE_READ = 0x0001;
+
+/** Per-frequency inputs: ω, then ω/2π split into an exactly multipliable part and the rest. */
+function frequencyTable(omegas: ArrayLike<number>): Float32Array {
+  const table = new Float32Array(4 * omegas.length);
+  for (let k = 0; k < omegas.length; k++) {
+    const omega = omegas[k]!;
+    const cycles = omega / (2 * Math.PI);
+    const high = Math.round(cycles * 2048) / 2048;
+    table[4 * k] = omega;
+    table[4 * k + 1] = high;
+    table[4 * k + 2] = cycles - high;
+  }
+  return table;
+}
+
+export class FaftGpu {
+  readonly #device: GPUDevice;
+  readonly #pipeline: GPUComputePipeline;
+
+  private constructor(device: GPUDevice, pipeline: GPUComputePipeline) {
+    this.#device = device;
+    this.#pipeline = pipeline;
+  }
+
+  /** A device and the compiled kernel, or null where WebGPU or an adapter is missing. */
+  static async create(gpu: GPU | undefined = (globalThis.navigator as Navigator | undefined)?.gpu): Promise<FaftGpu | null> {
+    const adapter = await gpu?.requestAdapter();
+    if (!adapter) return null;
+    const device = await adapter.requestDevice();
+    const module = device.createShaderModule({ code: FAFT_WGSL });
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+    return new FaftGpu(device, pipeline);
+  }
+
+  /**
+   * The unnormalized rectangular transform at each of `omegas` (phase origin at the window start), as
+   * (re, im) pairs, from `atoms` (Dsp.faftAtoms, `stride` f64 per interval; Dsp.faftAtomStride). Inputs
+   * up to 4096 intervals (the phase split is exact up to there for |ω| ≤ 3π).
+   */
+  async rect(atoms: Float64Array, stride: number, omegas: ArrayLike<number>): Promise<Float32Array> {
+    const intervals = atoms.length / stride;
+    if (!Number.isInteger(intervals) || intervals < 1 || intervals > 4096) throw new RangeError('FAFT GPU: 1 to 4096 intervals');
+    const device = this.#device;
+    const count = omegas.length;
+    const atomBuffer = device.createBuffer({ size: Math.max(16, atoms.length * 4), usage: STORAGE | COPY_DST });
+    device.queue.writeBuffer(atomBuffer, 0, Float32Array.from(atoms));
+    const omegaBuffer = device.createBuffer({ size: Math.max(16, count * 16), usage: STORAGE | COPY_DST });
+    device.queue.writeBuffer(omegaBuffer, 0, frequencyTable(omegas));
+    const valueBuffer = device.createBuffer({ size: Math.max(16, count * 8), usage: STORAGE | COPY_SRC });
+    const readBuffer = device.createBuffer({ size: Math.max(16, count * 8), usage: MAP_READ | COPY_DST });
+    const paramBuffer = device.createBuffer({ size: 16, usage: UNIFORM | COPY_DST });
+    device.queue.writeBuffer(paramBuffer, 0, Uint32Array.of(intervals, count, stride, 0));
+    const group = device.createBindGroup({
+      layout: this.#pipeline.getBindGroupLayout(0),
+      entries: [atomBuffer, omegaBuffer, valueBuffer, paramBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })),
+    });
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.#pipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(count / 64));
+    pass.end();
+    encoder.copyBufferToBuffer(valueBuffer, 0, readBuffer, 0, count * 8);
+    device.queue.submit([encoder.finish()]);
+    await readBuffer.mapAsync(MAP_MODE_READ);
+    const values = new Float32Array(readBuffer.getMappedRange().slice(0, count * 8));
+    readBuffer.unmap();
+    for (const buffer of [atomBuffer, omegaBuffer, valueBuffer, readBuffer, paramBuffer]) buffer.destroy();
+    return values;
+  }
+
+  /**
+   * Magnitudes on the grid lower + k·step (k < count), normalized as Dsp.faftScan: with `density` > 0
+   * the Hann window (½F(ω) − ¼F(ω ∓ 2π/T), its neighbours `density` steps away on one extended
+   * rectangular grid), else rectangular.
+   */
+  async scan(atoms: Float64Array, stride: number, lower: number, step: number, count: number, density = 0): Promise<Float64Array> {
+    const intervals = atoms.length / stride;
+    const total = count + 2 * density;
+    const values = await this.rect(atoms, stride, Float64Array.from({ length: total }, (_, k) => lower + step * (k - density)));
+    const norm = density > 0 ? 2 / intervals : 1 / intervals;
+    return Float64Array.from({ length: count }, (_, j) => {
+      let re = values[2 * (j + density)]!;
+      let im = values[2 * (j + density) + 1]!;
+      if (density > 0) {
+        re = 0.5 * re - 0.25 * (values[2 * j]! + values[2 * (j + 2 * density)]!);
+        im = 0.5 * im - 0.25 * (values[2 * j + 1]! + values[2 * (j + 2 * density) + 1]!);
+      }
+      return Math.hypot(re, im) * norm;
+    });
+  }
+
+  destroy(): void {
+    this.#device.destroy();
+  }
+}

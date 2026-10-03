@@ -16,6 +16,7 @@ import { festivalScene } from '../world/festival.ts';
 import { isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
 import { countrysideSection } from './countryside.ts';
+import { plainSection } from './plain.ts';
 import { speakerSections } from './speakers.ts';
 
 export const RESULTS_COMMAND = 'npm run results -w appx-simulator';
@@ -30,6 +31,7 @@ export function buildResults(dsp: Dsp): string {
     ...festivalSection(),
     ...speakerSections(dsp, table),
     ...countrysideSection(table),
+    ...plainSection(table),
   ].join('\n');
 }
 

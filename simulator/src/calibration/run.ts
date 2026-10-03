@@ -23,7 +23,7 @@ import {
   alignment, angleDifference, bearingDeg, localize, median, oneWayDistance, selfLatency, sourceLevel, twoWayDistance,
 } from './estimate.ts';
 import { probeWaveform, type Waveform } from './probe.ts';
-import type { SoundingReport } from './sounding.ts';
+import { SOUNDING_BELOW_PROGRAM_DB, type SoundingReport } from './sounding.ts';
 import { digitalToSpl, localTime, pathLengthRate, renderMix, signalPaths, type MixRequest } from './render.ts';
 
 /** Recording window per slot: covers 0.3 s of output latency plus ~370 m of travel. */
@@ -156,6 +156,14 @@ export interface CalibrationReport {
    * rendered modes, which do not correlate the program.
    */
   hostInaudible?: string[];
+  /**
+   * Per receiving device and §9 band: the level (dB SPL) at its listening point of the loudest emitter it
+   * observed in that band, for the program at an equal level in every band (the reference its
+   * observations' relevance is relative to); null where it observed nothing. Its reports carry it as
+   * `bandLevelDb` (PROTOCOL §9.3), for the planner's level regulation. Absent without per-band levels
+   * (the rendered modes without output checks).
+   */
+  bandLevelDb?: Record<string, Array<number | null>>;
   /** Spread of every playing speaker's direct arrival at the listening point (estimated alignment), ms. */
   listeningPointSpreadMs: number;
   /** How the speakers play: estimated calibration, ideal (true) alignment, or no acoustic alignment. */
@@ -557,6 +565,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
     const jitter = 1 / (2 * Math.PI * (bandwidth / Math.sqrt(12)) * Math.sqrt(2 * 10 ** (best.snrDb! / 10)));
     return { method: 'one-way', propagationS: neighbour.propagationS, sigmaS: Math.hypot(jitter, receiver.clockUncertaintyS, emitter.clockUncertaintyS) };
   };
+  const bandLevelDb: Record<string, Array<number | null>> = {};
   if (checks.size > 0) {
     // With output checks, relevance is judged per band from what this microphone heard of each band:
     // the level of each device's chirp relative to the loudest device's in that band (its own route
@@ -579,6 +588,11 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
       });
       const loudest = new Map<number, number>();
       for (const entry of entries) loudest.set(entry.band, Math.max(loudest.get(entry.band) ?? 0, entry.amplitude));
+      // The chirps sound SOUNDING_BELOW_PROGRAM_DB under each device's program: the program's level here.
+      bandLevelDb[receiver.id] = bandLevels((band) => {
+        const amplitude = loudest.get(band);
+        return amplitude ? 20 * Math.log10(amplitude) + SOUNDING_BELOW_PROGRAM_DB : null;
+      });
       observations[receiver.id] = entries.map(({ amplitude, ...entry }) => ({
         ...entry,
         propagationS: round(entry.propagationS, 9),
@@ -699,9 +713,18 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
     slots,
     announce: announceStats,
     observations,
+    ...(checks.size > 0 ? { bandLevelDb } : {}),
     listeningPointSpreadMs: listenerArrivals.length
       ? round((Math.max(...listenerArrivals.map((entry) => entry.timeS)) - earliest) * 1000) : 0,
     playback,
     computeMs: Math.round(performance.now() - started),
   };
+}
+
+/** A report's band levels (PROTOCOL §9.3): per band, `level(band)` rounded to 0.1 dB within 0–160 dB SPL, or null. */
+export function bandLevels(level: (band: number) => number | null | undefined): Array<number | null> {
+  return Array.from({ length: 6 }, (_, band) => {
+    const value = level(band);
+    return value === null || value === undefined || !Number.isFinite(value) ? null : Math.min(160, Math.max(0, Math.round(value * 10) / 10));
+  });
 }

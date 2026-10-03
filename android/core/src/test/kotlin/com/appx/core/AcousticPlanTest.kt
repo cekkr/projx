@@ -122,6 +122,20 @@ class AcousticPlanTest {
         assertEquals(false, AcousticReport(capabilities, emptyList()).message.containsKey("hostInaudible"))
     }
 
+    @Test
+    fun reportCarriesBandLevelsOnlyWhenGiven() {
+        val capabilities = SpeakerCapabilities(0, 1_000_000_000, listOf(false, true, true, true, true, true))
+        // The same levels as `node/test/spatial.test.ts`, which the helper accepts.
+        val levels = listOf(null, 71.5, 80.0, 82.25, 79.0, 0.0)
+        assertEquals(levels, AcousticReport(capabilities, emptyList(), bandLevelDb = levels).message["bandLevelDb"])
+        assertEquals(false, AcousticReport(capabilities, emptyList()).message.containsKey("bandLevelDb"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun reportsRejectBandLevelsOutOfRange() {
+        AcousticReport(SpeakerCapabilities(0, 0, List(6) { true }), emptyList(), bandLevelDb = listOf(80.0, 80.0, 80.0, 80.0, 80.0, 161.0))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun reportsRejectDuplicateObservations() {
         val observation = ArrivalObservation("p1", 2, 1, 1, 0, 1.0)

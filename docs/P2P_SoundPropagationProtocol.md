@@ -14,6 +14,7 @@ For a guided reading, start with the final sections: they develop the reasoning 
 | [§53 — Shared pilots and rate-matched detection](#shared-pilots) | Inaudible pilots described over the network, FFT limits, and reading recordings faster or slower to match them. |
 | [§55 — Guests' loudspeakers](#guests-loudspeakers) | Speakers by power, aperture, and aim against the PA: where they echo, the echo-safe level, stacks, and far components. |
 | [§56 — The appointment field](#appointment-field) | The "waving delay": zero latency at the DJ, every listener's own "now", speakers timed where their sound goes, and per-band equalization by masking. Adopted in PROTOCOL §9. |
+| [§58 — Level regulation](#level-regulation) | Volume and six-band EQ from §19–§23: every speaker brought to the party level at its zone's edge, a hearing ceiling, never unmasking; what 500 speakers on a plain show. Adopted in PROTOCOL §9.4 step 10. |
 
 ## 1. Objective
 
@@ -3039,7 +3040,7 @@ Results for a phone dancing at 1.2 m/s in the simulator's quiet field:
 ### 53.4 Design choices still open
 
 - **Doppler-robust codes.** A cubic hop pattern ($k i^3 \bmod 17$, still one pass over every sub-band per code) cuts the worst ghost from 0.97 to 0.60 at the same sidelobes (0.21). Its cross-talk rises from 0.15 to 0.18 and codes may coincide three times instead of once. A quadratic pattern cuts the ghost to 0.45 but doubles the sidelobes.
-- **A frequency pilot.** A short tone per code, at its own sub-band's centre, lets the receiver measure the frequency offset directly: FFT, peak interpolation, one resampling to the exact frequency, then one correlation. It avoids searching at the cost of 14 ms per announce.
+- **A frequency pilot.** A short tone per code, at its own sub-band's centre, lets the receiver measure the frequency offset directly: FFT, peak interpolation, one resampling to the exact frequency, then one correlation. It avoids searching at the cost of 14 ms per announce. Prototyped in the simulator ([`calibration/pilot.ts`](../simulator/src/calibration/pilot.ts)) with FAFT, the continuous Fourier transform of SinWhisky's circles (`appx-dsp`), instead of an FFT and peak interpolation: a 60 ms tone at 17.3 kHz read once gives a dancer's radial speed within 0.01 m/s at 5–30 m (the 45-rate search within 0.01 m/s too), in about a thirtieth of the search's computation (8–15 ms against about 0.4 s, measured once in Node on this project's arm64 Mac), and reading the announce at that one rate finds it where the search did. Its own code assignment and slot timing are not designed.
 - **What speed is for.** A device's radial speeds tell the planner who is moving. A moving device's times describe no fixed point, so it should follow (§51.3), not be ranged.
 
 ## 54. Delay budget, the live zone, and hybrid delivery
@@ -3199,3 +3200,69 @@ The countryside was then redrawn around a centre stage (400 devices 1.5 km aroun
 - **Rhythm across bands.** Relevance is relative per band, so the planner cannot weigh a far PA's bass rumble (seconds late) against a relayed speaker's mids. Reports would need each band's level above the noise.
 - **The ceiling.** 1.5 s keeps delays short but puts the PA's late copy against speakers 0.6–1.5 km out wherever it still carries; a longer ceiling there, or a gentler ramp from the wavefront to the plateau, remains to be compared by ear.
 - **Dense crowds** (§51.5) remain: lowering keeps friends' phones playing but does not align them.
+
+<a id="level-regulation"></a>
+
+## 58. Level regulation: the party level at every zone's edge
+
+Adopted, in its normative form, in [PROTOCOL.md §9.4 step 10](PROTOCOL.md#94-solving-the-common-delay-and-the-band-gains). Until here band gains only came down to resolve timing: masking an intruder (§56.4), the relay guard (§57.3), lowering (§57.4). Level regulation is §19–§23's volume and EQ: every speaker band is set so the field reaches the party's level where its listeners are, never louder than its user set (gains ≤ 0).
+
+### 58.1 Levels in reports
+
+Relevance is relative to the loudest contributor at a point, per band, so it cannot compare one point with another or one band with another. A report may carry `bandLevelDb` (PROTOCOL §9.3): per band, the level in dB SPL of the loudest contributor it observed, the level relevance is relative to. Then every observation has an absolute level $L_{ikb}=\ell_{kb}+20\log_{10}a_{ikb}$ and an energy $c_{ikb}=10^{L_{ikb}/10}$ (§19's $c_{ki,b}$ for $q=1$). It is a derived value, measured as relevance is: no audio leaves the device.
+
+### 58.2 Where the listeners are: zone edges
+
+The microphones sit at the loudspeakers (a phone's, 1 m from it by convention, or a guest's loudspeaker a metre or two away). Regulating levels there would equalize what a listener hears with an ear next to the speaker: at 1.5 m a boombox is 25 dB louder than at 30 m, and no gain can make those equal. The listeners a speaker serves stand around it, out to where the next speaker takes over. So each playing speaker $k$ has a **zone** of radius
+
+$$
+r_k=\operatorname{clamp}\Big(	frac12\min\{d_{kj} : j\ 	ext{plays},\ d_{kj}>8\ 	ext{m}\},\ 4,\ 40\Big)\ 	ext{m},
+$$
+
+$d_{kj}$ from the propagation times between them (343 m/s; distance only sets spreading here, nothing is timed with it), and friends' phones within 8 m counting as one group. Its **zone edge** in band $b$ is the microphone's arrivals referred to a listener $r_k$ away: an arrival from $d$ (at least 1 m) is taken from $\sqrt{d^2+r_k^2}$,
+
+$$
+E^{
+m edge}_{kb}=\sum_i c_{ikb}\,q_{ib}\,rac{d_{ik}^2}{d_{ik}^2+r_k^2},
+$$
+
+so the speaker's own loudspeaker and its group fall by about $20\log_{10}r_k$ and far sources barely change. No coordinates are needed: only the times and levels already reported.
+
+### 58.3 The party level
+
+The target $T$ is the **party level**: the median, over playing speakers, of their own level at their zone's edge in the middle bands (2–3) at neutral gains, within 50–93 dB SPL. It is the typical speaker's reach, so regulation brings the loud ones (a PA top, a boombox, a column) towards it and leaves the typical and the quiet ones alone: "nearer speakers are attenuated so all reach the listeners at the same level", where the listeners are. The target is flat across the six bands (the program's own balance), so a band that sticks out (a subwoofer's bass, a horn's treble) comes down most: a six-band EQ.
+
+### 58.4 The cost, and why not §22's normalized step
+
+Per point, a dead-zone quadratic on the level $L=10\log_{10}E$ (the host's and held members' energy fixed): $(L-T-3)^2$ above $T+3$ dB; $(T-6-L)^2$ below $T-6$ dB at zone edges (coverage: a speaker stays up where its own listeners need it); nothing between. Each microphone of a playing speaker is also held under a **hearing ceiling** of 96 dB SPL per band, with ten times the weight. §20's terms complete it: adjacent active bands tied by $0.1\,(g_b-g_{b+1})^2$ (an EQ, not a notch) and every cut costing $0.1\,g^2$, the change penalty against neutral (inside a dead zone nothing else would hold a band up, and the spectral term alone dragged every band down to the most cut one).
+
+§22 proposes $q\leftarrow q-\eta\sum_k c\,e/\sum_k c$, normalized by the speaker's share. The simulator showed why not: a speaker whose share at a point is 1 % (a phone next to the PA) gets the same step as one whose share is 100 %, though cutting it barely changes that point; it was driven to −24 dB for nothing. The adopted solver takes Gauss–Seidel coordinate Newton steps in dB: for $g_{ib}$, the gradient $\sum_p
+ho'_p\,s_{ip}$ and curvature $\sum_p(
+ho''_p s_{ip}^2+
+ho'_p s_{ip}(1-s_{ip})\ln 10/10)$, $s_{ip}$ its energy share at point $p$ (the exact derivatives of $L$), each step at most 6 dB, projected onto $[-24\ 	ext{dB}, g^{
+m cap}]$ where $g^{
+m cap}$ is what timing left. Deterministic, and converged in tens of sweeps for 500 speakers.
+
+### 58.5 Never unmasking
+
+Regulation runs once timing is settled (it moves no delay and no state). Lowering the loudest contributor at a microphone raises everything it masked there relative to it, and an arrival that was masked need not be coherent (§56.4). So the result is checked like §9's step 5 with the delays already chosen: where a pair now fails, the arrivals other than the point's loudest come down with it until masked again (they were masked: nothing audible is lost); one that cannot (the host, a held member, one already at −24 dB) raises that loudest back and pins it. First tried the other way round (always raising the loudest back), the check undid most of the regulation; regulating inside the timing loop instead let the masking it changed reshape the components (in the countryside, 101 speakers incoherent and 41 waiting).
+
+### 58.6 An echo guard at zone edges (option)
+
+Evening levels between incoherent neighbours makes them alike, which is what an echo needs (two copies within 10 dB, over 50 ms apart). The option `levelEchoGuard` judges every zone edge: a source farther than $r_k$ arrives anywhere within $\pm r_k/c$ of its arrival at the microphone, the speaker's own loudspeaker $r_k/c$ later; going down from the loudest, one that may land more than 50 ms off a louder one kept there is cut to 10 dB under the loudest, and the loudest yields under the host. It is off by default: on the plain it takes strong echoes over the whole party ground from 76 % to 64 % and at 30 m from the speakers from 70 % to 61 %, but none at 5 m, where most listeners stand.
+
+### 58.7 What the simulator shows
+
+The plain (500 speakers within 1 km of a 112 dB centre stage, 220 on guests' loudspeakers, every owner at their own volume; [`simulator/RESULTS.md`](../simulator/RESULTS.md#plain), [`docs/graph`](graph/README.md)):
+
+- **The loud come down, the typical stay.** The party level is 60.5 dB at a zone's edge. PA tops' own level there falls from 77.9 to 66.8 dB (median volume −11.6 dB), boomboxes' from 62.5 to 54.5 dB, while phones on their own loudspeakers move 1 dB; the loudest zone edges of minis go from 73.6 to 66.4 dB.
+- **An EQ, not only a volume.** The spread of a speaker's six bands at its zone's edge falls at the 90th percentile from 17.8 to 15.3 dB, and of what listeners 5 m from the speakers hear from 20.9 to 18.6 dB (median).
+- **The relay guard did most of the shaping first.** On this plain the PA still carries within 40 dB out to 1 km, so the guard has muted the mid bands of most far guests' loudspeakers (at 1 kHz 239 of 402 playing speakers are silent): regulation acts on what remains.
+- **Echoes do not fall.** Strong echoes stay at 47–49 % of the listeners 5 m from a speaker, 70 % at 30 m and 74–76 % of the party ground: lowering the loud ones evens levels between incoherent neighbours. Only dominance (one speaker 10 dB over the others where they could echo) removes those echoes, which is the echo guard's trade (§58.6) or fewer speakers.
+- **Elsewhere.** In the garden every guest is regulated (the boombox with the flow 6–15 dB down per band) and the hill gains a microphone where the PA and a phone are now aligned (0.27 ms). In the countryside the same 313 phones play, 299 of them lowered in some band (263 before); strong echoes stay at 56 % of the party ground and those within 20 dB fall from 69 % to 65 %.
+
+### 58.8 Still open
+
+- **Dominance as a target.** The echoes between zones need one speaker per area 10 dB over the others; the echo guard does it greedily at zone edges and costs echoes near speakers. A target that elects leaders per area (§51) and caps followers under them is the next step.
+- **Levels above the noise** in reports (a far listener's party level is bounded by the ambient), and tone targets other than the program's own balance (a dance floor wants more bass).
+- **Measured zones.** The zone radius comes from the nearest speaker; where people stand is not known. Listening microphones between zones (§57.6) would replace the model's spreading with measurements.

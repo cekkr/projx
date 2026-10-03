@@ -120,4 +120,14 @@ struct AcousticPlanTests {
         #expect(inaudible.message["hostInaudible"] as? Bool == true)
         #expect(AcousticReport(capabilities: capabilities, observations: []).message["hostInaudible"] == nil)
     }
+
+    @Test func reportCarriesBandLevelsOnlyWhenGiven() throws {
+        let capabilities = SpeakerCapabilities(minDelayNanos: 0, maxDelayNanos: 1_000_000_000, supportedBands: [false, true, true, true, true, true])
+        let levels: [Double?] = [nil, 71.5, 80, 82.25, 79, 0]
+        let report = AcousticReport(capabilities: capabilities, observations: [], bandLevelDb: levels)
+        // The same levels as `node/test/spatial.test.ts`, which the helper accepts.
+        let json = try JSONSerialization.data(withJSONObject: ["bandLevelDb": report.message["bandLevelDb"]!], options: [.sortedKeys])
+        #expect(String(decoding: json, as: UTF8.self) == #"{"bandLevelDb":[null,71.5,80,82.25,79,0]}"#)
+        #expect(AcousticReport(capabilities: capabilities, observations: []).message["bandLevelDb"] == nil)
+    }
 }

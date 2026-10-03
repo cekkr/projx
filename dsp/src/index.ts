@@ -15,6 +15,21 @@ export interface DspExports {
   fftSize(): number;
   fftSpectrumDb(): void;
   fftSpectrumPtr(): number;
+  faftAtomStride(): number;
+  faftAtomsPtr(): number;
+  faftEvaluate(position: number): number;
+  faftInputPtr(): number;
+  faftIntervals(): number;
+  faftMaxInput(): number;
+  faftMaxPeaks(): number;
+  faftMaxQueries(): number;
+  faftOmegasPtr(): number;
+  faftOutputPtr(): number;
+  faftPeaks(lower: number, upper: number, density: number, relativeFloor: number, maxPeaks: number, hann: number, tolerance: number): number;
+  faftPeaksPtr(): number;
+  faftPrepare(length: number): number;
+  faftScan(lower: number, step: number, count: number, density: number, simd: number): number;
+  faftValues(count: number, hann: number, simd: number): number;
   meterAnalyze(frames: number): void;
   meterBlockPtr(): number;
   meterMaxFrames(): number;
@@ -75,6 +90,41 @@ export interface CorrelationPeak {
   value: number;
 }
 
+/**
+ * A continuous peak of a FAFT spectrum: its frequency (radians per sample, any real value), its
+ * normalized value with phase origin at the window start (a unit sinusoid reads about 0.5), and
+ * d²|F|²/dω² there (negative at a maximum).
+ */
+export interface FaftPeak {
+  omega: number;
+  re: number;
+  im: number;
+  magnitude: number;
+  /**
+   * The amplitude of a tone at `omega` that the curve's peak stands for: 2·magnitude over the curve's
+   * own response there (`faftToneGain`: SinWhisky's circles lose 0.45 dB of a tone at 1.23 rad/sample,
+   * 4 dB at 2.52).
+   */
+  amplitude: number;
+  curvature: number;
+}
+
+/** What `Dsp.faftPeaks` searches (sinwhisky.rs `PeakParams`, with its defaults). */
+export interface FaftPeakOptions {
+  /** Search range, radians per sample (default 0 to π). */
+  lower?: number;
+  upper?: number;
+  /** Scan points per 2π/T, T the window's duration in samples (default 2). */
+  density?: number;
+  /** Peaks under this share of the strongest are dropped (default 0.01). */
+  relativeFloor?: number;
+  maxPeaks?: number;
+  /** The periodic Hann window, applied analytically (default true). */
+  hann?: boolean;
+  /** Newton's convergence tolerance, radians per sample (default 1e-12). */
+  tolerance?: number;
+}
+
 /** SWC encoder settings (see dsp/AGENTS.md). */
 export interface SwcEncoderOptions {
   /** Core rate factor: 1, 2, 3, or 4 (a 48, 24, 16, or 12 kHz core). */
@@ -119,6 +169,12 @@ export class Dsp {
   #swcEncoderFrame = 0;
   #swcDecoderFrame = 0;
   #fftSpectrum: Float32Array | undefined;
+  readonly #faftInput: Float32Array;
+  readonly #faftOmegas: Float64Array;
+  readonly #faftOutput: Float64Array;
+  readonly #faftPeaks: Float64Array;
+  readonly #faftAtoms: Float64Array;
+  #faftGain: Float64Array | undefined;
 
   private constructor(instance: WebAssembly.Instance) {
     this.#exports = instance.exports as unknown as DspExports;
@@ -138,6 +194,12 @@ export class Dsp {
     this.#swcPacket = new Uint8Array(buffer, this.#exports.swcPacketPtr(), bytes);
     this.#swcDecoderPacket = new Uint8Array(buffer, this.#exports.swcDecoderPacketPtr(), bytes);
     this.#swcOutput = new Float32Array(buffer, this.#exports.swcDecoderOutputPtr(), frame);
+    const queries = this.#exports.faftMaxQueries();
+    this.#faftInput = new Float32Array(buffer, this.#exports.faftInputPtr(), this.#exports.faftMaxInput());
+    this.#faftOmegas = new Float64Array(buffer, this.#exports.faftOmegasPtr(), queries);
+    this.#faftOutput = new Float64Array(buffer, this.#exports.faftOutputPtr(), 2 * queries);
+    this.#faftPeaks = new Float64Array(buffer, this.#exports.faftPeaksPtr(), 4 * this.#exports.faftMaxPeaks());
+    this.#faftAtoms = new Float64Array(buffer, this.#exports.faftAtomsPtr(), this.#exports.faftMaxInput() * this.#exports.faftAtomStride());
   }
 
   /** Compiles and instantiates from bytes, or instantiates an already compiled module. */
@@ -479,6 +541,119 @@ export class Dsp {
   /** SWC's delay beyond the frame (filter plus SinWhisky look-ahead), samples at 48 kHz. */
   swcDelay(rate: number): number {
     return this.#exports.swcDelay(rate);
+  }
+
+  // ---- FAFT: the Fourier transform of SinWhisky's circles (assembly/faft.ts) ----------------------
+
+  get maxFaftInput(): number {
+    return this.#exports.faftMaxInput();
+  }
+
+  get maxFaftQueries(): number {
+    return this.#exports.faftMaxQueries();
+  }
+
+  /**
+   * Fits SinWhisky's circles through `samples` (2 to maxFaftInput) and prepares their curve's rotations
+   * over the window [0, samples.length − 1). Returns the window's duration in samples; throws RangeError
+   * for a size beyond the buffer or a non-finite sample. Does not allocate.
+   */
+  prepareFaft(samples: ArrayLike<number>): number {
+    if (samples.length < 2 || samples.length > this.#faftInput.length) throw new RangeError(`FAFT takes 2 to ${this.#faftInput.length} samples`);
+    this.#faftInput.set(samples);
+    const intervals = this.#exports.faftPrepare(samples.length);
+    if (intervals < 0) throw new RangeError('FAFT input must be finite');
+    return intervals;
+  }
+
+  /** The prepared window's duration in samples (0 before prepareFaft). */
+  get faftDuration(): number {
+    return this.#exports.faftIntervals();
+  }
+
+  /** The prepared rotations, `faftAtomStride` f64 per interval (y0, slope, then two arcs × a, b, rate, cos, sin): for the WebGPU path. */
+  get faftAtoms(): Float64Array {
+    return this.#faftAtoms.subarray(0, this.#exports.faftIntervals() * this.#exports.faftAtomStride());
+  }
+
+  get faftAtomStride(): number {
+    return this.#exports.faftAtomStride();
+  }
+
+  /** The curve at a real position in [0, duration] (what SinWhisky's zoom samples); NaN outside. */
+  faftEvaluate(position: number): number {
+    return this.#exports.faftEvaluate(position);
+  }
+
+  /**
+   * The normalized transform at each of `omegas` (radians per sample, any real values, at most
+   * maxFaftQueries): a view of (re, im) pairs, valid until the next FAFT call. Rectangular or Hann
+   * (applied analytically); `simd` evaluates two frequencies per instruction. Does not allocate beyond
+   * the returned subarray.
+   */
+  faftValues(omegas: ArrayLike<number>, options: { hann?: boolean; simd?: boolean } = {}): Float64Array {
+    if (omegas.length > this.#faftOmegas.length) throw new RangeError(`at most ${this.#faftOmegas.length} frequencies`);
+    this.#faftOmegas.set(omegas);
+    if (!this.#exports.faftValues(omegas.length, options.hann ? 1 : 0, options.simd ? 1 : 0)) throw new RangeError('FAFT not prepared, or a frequency is not finite');
+    return this.#faftOutput.subarray(0, 2 * omegas.length);
+  }
+
+  /**
+   * Magnitudes on the grid lower + k·step, k < count: a view valid until the next FAFT call. With
+   * `density` > 0 the Hann window applies and `step` must be (2π/T)/density (its neighbours are density
+   * steps away); 0 is rectangular.
+   */
+  faftScan(lower: number, step: number, count: number, density = 0, simd = true): Float64Array {
+    if (!this.#exports.faftScan(lower, step, count, density, simd ? 1 : 0)) throw new RangeError('FAFT not prepared, or the scan exceeds the buffer');
+    return this.#faftOutput.subarray(0, count);
+  }
+
+  /**
+   * Continuous relevant peaks (sinwhisky.rs `Faft::peaks`): a duration-spaced scan (SIMD), each local
+   * maximum refined by Newton with exact derivatives, flanks and unconverged seeds dropped, close peaks
+   * merged, sorted by frequency. Allocates its result.
+   */
+  faftPeaks(options: FaftPeakOptions = {}): FaftPeak[] {
+    const count = this.#exports.faftPeaks(
+      options.lower ?? 0, options.upper ?? Math.PI, options.density ?? 2, options.relativeFloor ?? 0.01,
+      options.maxPeaks ?? this.#exports.faftMaxPeaks(), options.hann === false ? 0 : 1, options.tolerance ?? 1e-12,
+    );
+    if (count < 0) throw new RangeError('FAFT not prepared, or invalid peak options');
+    const peaks: FaftPeak[] = [];
+    for (let k = 0; k < count; k++) {
+      const [omega, re, im, curvature] = this.#faftPeaks.subarray(4 * k, 4 * k + 4) as unknown as [number, number, number, number];
+      peaks.push({ omega, re, im, magnitude: Math.hypot(re, im), amplitude: 0, curvature });
+    }
+    for (const peak of peaks) peak.amplitude = (2 * peak.magnitude) / this.faftToneGain(peak.omega);
+    return peaks;
+  }
+
+  /**
+   * The curve's response to a tone at `omega` (radians per sample): the amplitude of its fundamental
+   * over the sampled tone's. SinWhisky's circles follow a tone closely at low frequencies and lose some of
+   * it near Nyquist; the loss depends on the frequency alone (not the phase or the amplitude), so it is
+   * measured once, on unit tones at 257 frequencies from 0 to π, and interpolated. The first call
+   * measures it (about 20 ms) and then prepares the current curve again.
+   */
+  faftToneGain(omega: number): number {
+    if (!this.#faftGain) {
+      const length = this.#exports.faftIntervals() + 1;
+      const saved = length > 1 ? Float32Array.from(this.#faftInput.subarray(0, length)) : undefined;
+      const table = new Float64Array(257);
+      const tone = new Float32Array(2048);
+      for (let k = 0; k <= 256; k++) {
+        const w = (Math.PI * Math.min(Math.max(k, 2), 254)) / 256;
+        for (let n = 0; n < tone.length; n++) tone[n] = Math.sin(w * n + 0.3);
+        this.prepareFaft(tone);
+        const [re, im] = this.faftValues([w], { hann: true });
+        table[k] = 2 * Math.hypot(re!, im!);
+      }
+      this.#faftGain = table;
+      if (saved) this.prepareFaft(saved);
+    }
+    const x = (Math.min(Math.PI, Math.abs(omega)) / Math.PI) * 256;
+    const k = Math.min(255, Math.floor(x));
+    return this.#faftGain[k]! + (this.#faftGain[k + 1]! - this.#faftGain[k]!) * (x - k);
   }
 
   /** Linear amplitude to dBFS with the kernel's −120 dB floor. */

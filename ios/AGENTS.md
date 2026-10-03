@@ -146,7 +146,7 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 
 ### [`Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift`](Packages/AppXCore/Sources/AppXCore/AcousticPlan.swift)
 
-§9.3 and §9.5 on the device: `PlanRejection` (raw values are wire codes), `AcousticLimits`, `SpeakerCapabilities`, `SpeakerPlan.parse` (untrusted messages; rejects `CFBoolean`), `PlanAck.message`, `PlanAcceptance.evaluate` / `decide`, `ArrivalObservation`, and `AcousticReport.message` (with the optional `hostInaudible`, sent only when true: the device found the host's program under its noise, P2P §57.2). Messages omit `v`, which the future helper client adds. No helper client uses them yet.
+§9.3 and §9.5 on the device: `PlanRejection` (raw values are wire codes), `AcousticLimits`, `SpeakerCapabilities`, `SpeakerPlan.parse` (untrusted messages; rejects `CFBoolean`), `PlanAck.message`, `PlanAcceptance.evaluate` / `decide`, `ArrivalObservation`, and `AcousticReport.message` (with the optional `hostInaudible`, sent only when true: the device found the host's program under its noise, P2P §57.2; and the optional `bandLevelDb`, six levels in dB SPL or `nil` (sent as `null`) within `minBandLevelDb`–`maxBandLevelDb` 0–160, sent only when given: the loudest contributor's level per band, for the planner's level regulation, PROTOCOL §9.3 and §9.4 step 10). Messages omit `v`, which the future helper client adds. No helper client uses them yet.
 
 - **Tests:** [`AcousticPlanTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/AcousticPlanTests.swift).
 

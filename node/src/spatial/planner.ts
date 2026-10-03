@@ -17,6 +17,7 @@
 
 import { BAND_COUNT, MINIMUM_BAND_GAIN_DB, neutralBandControls, roundHalfAwayFromZero } from './bands.ts';
 import { solveDifferenceGraph, type GraphNode, type GraphRow, type GraphSolution } from './graph.ts';
+import { edgeEchoGuard, quantileOf, regulateLevels, type EdgePoint, type LevelPoint } from './levels.ts';
 import type { AcousticAck, AcousticReport, SpeakerPlan } from './messages.ts';
 import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos, type TransitionLimits } from './transition.ts';
 
@@ -130,6 +131,46 @@ export interface PlannerOptions {
    * until it is masked where it conflicts, before excluding it (P2P §57.4).
    */
   thinByLevel: boolean;
+  /**
+   * Level regulation (§9.4 step 10, P2P §19–§23): per band, gains come down towards the session's party
+   * level at every microphone that reports band levels, never above what timing left (and never above
+   * 0 dB). Off: gains come only from masking, the relay guard, and lowering.
+   */
+  regulate: boolean;
+  /** The party level, dB SPL per band at a zone's edge; undefined derives it every solve (`levelTargetQuantile`). */
+  levelTargetDb: number | undefined;
+  /**
+   * The derived party level: this quantile, over the playing speakers, of the level at their zone's edge
+   * in the middle bands (2 and 3) at neutral gains, within [`levelFloorDb`, `levelCeilingDb` −
+   * `levelToleranceDb`].
+   */
+  levelTargetQuantile: number;
+  levelFloorDb: number;
+  /** Hearing safety: a microphone's band level over this (dB SPL) costs, wherever it is. */
+  levelCeilingDb: number;
+  /** A zone's edge (or a silent listener's microphone) may be this much over the party level for free, dB. */
+  levelToleranceDb: number;
+  /** A zone's edge may be this much under the party level for free, dB. */
+  levelCoverageDb: number;
+  /** Weight of an edge under the party level against one over it (coverage against loudness). */
+  levelCoverageWeight: number;
+  /** Ties a speaker's adjacent bands together (P2P §20's spectral term). */
+  levelSmoothing: number;
+  /** What a cut costs against leaving the band neutral (P2P §20's change penalty): cut only as far as needed. */
+  levelRestraint: number;
+  /**
+   * A speaker's zone reaches half-way to its nearest playing neighbour outside its group (those within
+   * `levelGroupM` play together, like friends' phones), at most `levelZoneMaxM`, at least half a group.
+   */
+  levelZoneMaxM: number;
+  levelGroupM: number;
+  /**
+   * The echo guard at zone edges: an arrival that may land more than `levelEchoNanos` off the loudest
+   * one at a speaker's zone edge stays `levelEchoMarginDb` under it (a strong echo otherwise), per band.
+   */
+  levelEchoGuard: boolean;
+  levelEchoMarginDb: number;
+  levelEchoNanos: number;
   transition: TransitionLimits;
 }
 
@@ -156,6 +197,21 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   relayFaintRelevance: 0.01,
   relayZoneRelevance: 0.01,
   thinByLevel: true,
+  regulate: true,
+  levelTargetDb: undefined,
+  levelTargetQuantile: 0.5,
+  levelFloorDb: 50,
+  levelCeilingDb: 96,
+  levelToleranceDb: 3,
+  levelCoverageDb: 6,
+  levelCoverageWeight: 1,
+  levelSmoothing: 0.1,
+  levelRestraint: 0.1,
+  levelZoneMaxM: 40,
+  levelGroupM: 8,
+  levelEchoGuard: false,
+  levelEchoMarginDb: 10,
+  levelEchoNanos: 50_000_000,
   transition: DEFAULT_TRANSITION_LIMITS,
 };
 
@@ -237,6 +293,7 @@ export class AcousticPlanner {
   #changedAt = -Infinity;
   #solvedAt = -Infinity;
   #maxArrivalSpread: number | null = null;
+  #partyLevelDb: number | null = null;
 
   constructor(options: Partial<PlannerOptions> = {}) {
     this.#options = { ...DEFAULT_PLANNER_OPTIONS, ...options };
@@ -244,6 +301,11 @@ export class AcousticPlanner {
 
   get planVersion(): number {
     return this.#version;
+  }
+
+  /** The party level of the last solve (§9.4 step 10), dB SPL per band at a zone's edge; null when nothing was regulated. */
+  get partyLevelDb(): number | null {
+    return this.#partyLevelDb;
   }
 
   addMember(peerId: string, role: MemberRole): void {
@@ -438,13 +500,13 @@ export class AcousticPlanner {
       }
       // A relayed speaker is off the host's front: its bands that the host still reaches are cut until
       // the host masks them there (P2P §57.3).
-      if (options.relay && this.#guard(relayed, played.delays, observations, gains, hostIndex, hostDelay, attenuable)) {
+      if (options.relay && this.#guard(relayed, played.delays, observations, gains, gains, hostIndex, hostDelay, attenuable)) {
         continue;
       }
       if (coherence.incoherent.size === 0) {
         break;
       }
-      if (options.equalize && this.#equalize(coherence.violations, observations, gains, attenuable, hostIndex)) {
+      if (options.equalize && this.#equalize(coherence.violations, observations, gains, gains, attenuable, hostIndex)) {
         continue;
       }
       const tooLate = participants
@@ -474,7 +536,7 @@ export class AcousticPlanner {
       // Lower the worst speaker of each separate conflict before excluding it: it keeps playing, masked
       // where it conflicts (P2P §57.4). Only a component's worst that cannot be lowered any further is
       // excluded (one per component per pass); the others wait for a later pass.
-      const lowered = options.thinByLevel ? worst.filter((index) => this.#thin(index, coherence.violations, observations, gains)) : [];
+      const lowered = options.thinByLevel ? worst.filter((index) => this.#thin(index, coherence.violations, observations, gains, gains)) : [];
       for (const index of lowered) thinned.add(index);
       const excludedIn = new Set<number>();
       for (const index of worst.filter((entry) => !lowered.includes(entry))) {
@@ -494,16 +556,9 @@ export class AcousticPlanner {
       const component = solution.componentOf[index]!;
       speakersIn.set(component, (speakersIn.get(component) ?? 0) + 1);
     });
-    const publish: Array<[Member, Omit<SpeakerPlan, 'version'>]> = [];
-    const plan = (member: Member, delayNanos: number) => {
-      const controls = neutralBandControls(member.report!.bands);
-      const linear = gains[indexOf.get(member.peerId)!]!;
-      const bandGainDb = controls.gainsDb.map((gain, band) => (gain === null ? null : gainDb(linear[band]!)));
-      const entry = { delayNanos, bandGainDb, bandDelayNanos: [...controls.delaysNanos] };
-      if (!member.plan || !sameEntry(member.plan, entry)) {
-        publish.push([member, entry]);
-      }
-    };
+    // The delay each member's plan carries, by participant index; members without one get no plan.
+    const planned = new Map<number, number>();
+    const plan = (member: Member, delayNanos: number) => planned.set(indexOf.get(member.peerId)!, delayNanos);
     // A component that neither holds the host nor hears its sound (no wavefront) has no appointment to
     // meet (P2P §56.5): it waits, rather than anchoring at 0 ahead of the host's sound. Without a host in
     // the session, the tightest-member anchor stands (§9.4 step 3).
@@ -537,6 +592,26 @@ export class AcousticPlanner {
       }
     });
     this.#maxArrivalSpread = coherence.maxAlignedSpread;
+
+    // Level regulation (step 10), once timing is settled: the delays and states stay, the gains of every
+    // speaker that gets a plan come down towards the party level, and under the loudest arrival at its
+    // zone's edge where it would echo, never unmasking an arrival timing left masked.
+    const unplanned = new Set(participants.map((_, index) => index).filter((index) => !planned.has(index)));
+    const partyLevel = options.regulate ? this.#partyLevel(participants, all, unplanned) : undefined;
+    this.#partyLevelDb = partyLevel ?? null;
+    const effective: Gains = partyLevel === undefined ? gains
+      : this.#regulated(participants, all, gains, unplanned, thinned, attenuable, partyLevel, solution.componentOf, delays, planned);
+    const publish: Array<[Member, Omit<SpeakerPlan, 'version'>]> = [];
+    for (const [index, delayNanos] of planned) {
+      const member = participants[index]!;
+      const controls = neutralBandControls(member.report!.bands);
+      const linear = effective[index]!;
+      const bandGainDb = controls.gainsDb.map((gain, band) => (gain === null ? null : gainDb(linear[band]!)));
+      const entry = { delayNanos, bandGainDb, bandDelayNanos: [...controls.delaysNanos] };
+      if (!member.plan || !sameEntry(member.plan, entry)) {
+        publish.push([member, entry]);
+      }
+    }
 
     const plans = new Map<string, SpeakerPlan>();
     if (publish.length > 0) {
@@ -785,7 +860,7 @@ export class AcousticPlanner {
    * A cut below −24 dB mutes the band, as long as the speaker keeps another. Returns whether any gain came
    * down.
    */
-  #equalize(violations: readonly Violation[], observations: readonly WeightedObservation[], gains: Gains, attenuable: (index: number) => boolean, hostIndex: number): boolean {
+  #equalize(violations: readonly Violation[], observations: readonly WeightedObservation[], gains: Gains, effective: Gains, attenuable: (index: number) => boolean, hostIndex: number): boolean {
     const { minRelevance, maskMarginDb, intruderMarginDb } = this.#options;
     const quieter = 10 ** (-intruderMarginDb / 20);
     const byPoint = new Map<number, WeightedObservation[]>();
@@ -823,7 +898,7 @@ export class AcousticPlanner {
           continue;
         }
         // Masked when its level falls under the target times the loudest other playing contributor.
-        const others = Math.max(0, ...here.filter((o) => o.playing && o.emitter !== candidate.emitter).map((o) => o.relevance * gains[o.emitter]![o.band]!));
+        const others = Math.max(0, ...here.filter((o) => o.playing && o.emitter !== candidate.emitter).map((o) => o.relevance * effective[o.emitter]![o.band]!));
         const gain = Math.min(gains[candidate.emitter]![violation.band]!, (target * others) / candidate.relevance);
         if (!best || gain > best.gain) {
           best = { emitter: candidate.emitter, gain };
@@ -1022,6 +1097,7 @@ export class AcousticPlanner {
     delays: ReadonlyMap<number, number>,
     observations: readonly WeightedObservation[],
     gains: Gains,
+    effective: Gains,
     hostIndex: number,
     hostDelay: number,
     attenuable: (index: number) => boolean,
@@ -1059,7 +1135,7 @@ export class AcousticPlanner {
       if (miss <= 0) {
         continue;
       }
-      const others = Math.max(0, ...byPoint.get(observation.point)!.filter((o) => o.emitter !== observation.emitter).map((o) => o.relevance * gains[o.emitter]![o.band]!));
+      const others = Math.max(0, ...byPoint.get(observation.point)!.filter((o) => o.emitter !== observation.emitter).map((o) => o.relevance * effective[o.emitter]![o.band]!));
       recordCut(cuts, observation.emitter, observation.band, Math.min(gains[observation.emitter]![observation.band]!, (target * others) / observation.relevance));
     }
     return applyCuts(cuts.values(), gains, true);
@@ -1071,7 +1147,7 @@ export class AcousticPlanner {
    * its listeners then hear the neighbour it conflicted with). It keeps playing; its last band stays at
    * −24 dB. Returns false when nothing can come down any more (then it is excluded).
    */
-  #thin(index: number, violations: readonly Violation[], observations: readonly WeightedObservation[], gains: Gains): boolean {
+  #thin(index: number, violations: readonly Violation[], observations: readonly WeightedObservation[], gains: Gains, effective: Gains): boolean {
     const { minRelevance, maskMarginDb } = this.#options;
     const target = minRelevance * 10 ** (-maskMarginDb / 20);
     const byPoint = new Map<number, WeightedObservation[]>();
@@ -1084,10 +1160,198 @@ export class AcousticPlanner {
       if (!mine) {
         continue;
       }
-      const others = Math.max(0, ...(byPoint.get(violation.point) ?? []).filter((o) => o.emitter !== index).map((o) => o.relevance * gains[o.emitter]![o.band]!));
+      const others = Math.max(0, ...(byPoint.get(violation.point) ?? []).filter((o) => o.emitter !== index).map((o) => o.relevance * effective[o.emitter]![o.band]!));
       recordCut(cuts, index, violation.band, Math.min(gains[index]![violation.band]!, (target * others) / mine.relevance));
     }
     return applyCuts(cuts.values(), gains, true);
+  }
+
+  /**
+   * The listening points of level regulation (§9.4 step 10), with absolute energies (10^(L/10), L in dB
+   * SPL) per contributor, from the reports that carry band levels. For a playing speaker's microphone:
+   * its **zone's edge** (every arrival there referred from the microphone to the edge of the speaker's
+   * zone, `zoneRadii`: spreading over √(d² + r²) instead of d, each distance from its propagation time,
+   * so its own loudspeaker and its group's fall by about 20·log10(r) and far sources barely change),
+   * held to the party level, and the microphone itself under the hearing ceiling. A silent member's
+   * microphone (a listener, a late or waiting speaker) is a listener's point held to the party level.
+   */
+  #levelPoints(participants: readonly Member[], all: readonly Observation[], silent: ReadonlySet<number>): RawLevelPoint[] {
+    const { levelGroupM, levelZoneMaxM } = this.#options;
+    const plays = (index: number) => !silent.has(index) && participants[index]!.role !== 'host' && participants[index]!.report!.bands.some(Boolean);
+    // Each playing speaker's nearest playing neighbour outside its group, heard either way.
+    const nearest = participants.map(() => Number.POSITIVE_INFINITY);
+    for (const observation of all) {
+      const { emitter, reporter } = observation;
+      if (emitter === reporter || !plays(emitter) || !plays(reporter)) continue;
+      const distance = (observation.propagationNanos * NOMINAL_SPEED_OF_SOUND) / 1e9;
+      if (distance <= levelGroupM) continue;
+      nearest[emitter] = Math.min(nearest[emitter]!, distance);
+      nearest[reporter] = Math.min(nearest[reporter]!, distance);
+    }
+    const radius = nearest.map((distance) => Math.min(levelZoneMaxM, Math.max(levelGroupM / 2, distance / 2)));
+    const points = new Map<string, RawLevelPoint>();
+    const at = (key: string, band: number, kind: RawLevelPoint['kind'], radiusM: number, reporter: number) => {
+      let point = points.get(key);
+      if (!point) {
+        point = { band, kind, reporter, radiusM, terms: [] };
+        points.set(key, point);
+      }
+      return point;
+    };
+    for (const observation of all) {
+      const { emitter, reporter, band } = observation;
+      const reference = participants[reporter]!.report!.bandLevelDb?.[band];
+      if (typeof reference !== 'number' || silent.has(emitter) || participants[reporter]!.role === 'host') continue;
+      const energy = 10 ** (reference / 10) * observation.relevance ** 2;
+      const distanceM = (observation.propagationNanos * NOMINAL_SPEED_OF_SOUND) / 1e9;
+      const term = { index: emitter, energy, propagationNanos: observation.propagationNanos, distanceM };
+      if (plays(reporter)) {
+        const distance = Math.max(1, distanceM);
+        const r = radius[reporter]!;
+        at(`e${observation.point}`, band, 'edge', r, reporter).terms.push({ ...term, energy: (energy * distance * distance) / (distance * distance + r * r) });
+        at(`m${observation.point}`, band, 'ceiling', 0, reporter).terms.push(term);
+      } else {
+        at(`m${observation.point}`, band, 'listener', 0, reporter).terms.push(term);
+      }
+    }
+    return [...points.values()];
+  }
+
+  /**
+   * The party level (§9.4 step 10), dB SPL per band at a zone's edge: `levelTargetDb`, or the
+   * `levelTargetQuantile` over the playing speakers of their own level at their zone's edge in bands 2
+   * and 3 at neutral gains (the typical speaker's reach: louder ones come down to it), within
+   * [`levelFloorDb`, `levelCeilingDb` − `levelToleranceDb`]. Undefined when no report carries band
+   * levels: nothing is regulated.
+   */
+  #partyLevel(participants: readonly Member[], all: readonly Observation[], silent: ReadonlySet<number>): number | undefined {
+    const { levelTargetDb, levelTargetQuantile, levelFloorDb, levelCeilingDb, levelToleranceDb } = this.#options;
+    if (!participants.some((member) => member.report!.bandLevelDb?.some((level) => typeof level === 'number'))) return undefined;
+    if (levelTargetDb !== undefined) return levelTargetDb;
+    const edges = this.#levelPoints(participants, all, silent)
+      .filter((point) => point.kind === 'edge' && (point.band === 2 || point.band === 3))
+      .flatMap((point) => point.terms.filter((term) => term.index === point.reporter).map((term) => 10 * Math.log10(term.energy)));
+    const level = quantileOf(edges, levelTargetQuantile);
+    return level === undefined ? undefined : Math.min(levelCeilingDb - levelToleranceDb, Math.max(levelFloorDb, level));
+  }
+
+  /**
+   * Level regulation (§9.4 step 10, P2P §19–§23) over `#levelPoints`: zone edges and silent listeners'
+   * microphones held to the party level (`levelToleranceDb` over, `levelCoverageDb` under, the latter
+   * weighted `levelCoverageWeight`), every microphone under `levelCeilingDb`. The host's and held
+   * members' energy is fixed; every other playing speaker's band moves between −24 dB and its cap
+   * (`regulateLevels`). Returns dB per participant and band.
+   */
+  #regulate(
+    participants: readonly Member[],
+    all: readonly Observation[],
+    caps: Gains,
+    silent: ReadonlySet<number>,
+    attenuable: (index: number) => boolean,
+    partyLevel: number,
+    start: number[][] | undefined,
+  ): number[][] {
+    const options = this.#options;
+    const variable = (index: number, band: number) => attenuable(index) && !silent.has(index) && caps[index]![band]! > 0;
+    const scale = 10 ** (-partyLevel / 10);
+    const points = this.#levelPoints(participants, all, silent).map((raw): LevelPoint => {
+      // The hearing ceiling weighs ten party levels: it holds against a cut's restraint.
+      const point: LevelPoint = raw.kind === 'ceiling'
+        ? { band: raw.band, overDb: options.levelCeilingDb - partyLevel, underDb: Number.POSITIVE_INFINITY, underWeight: 0, weight: 10, fixed: 0, terms: [] }
+        : { band: raw.band, overDb: options.levelToleranceDb, underDb: raw.kind === 'edge' ? options.levelCoverageDb : Number.POSITIVE_INFINITY, underWeight: options.levelCoverageWeight, weight: 1, fixed: 0, terms: [] };
+      for (const term of raw.terms) {
+        const cap = caps[term.index]![raw.band]!;
+        if (variable(term.index, raw.band)) point.terms.push({ index: term.index, energy: term.energy * scale });
+        else point.fixed += term.energy * scale * cap * cap;
+      }
+      return point;
+    });
+    return regulateLevels(points, caps, variable, { smoothing: options.levelSmoothing, restraint: options.levelRestraint, sweeps: 200 }, start);
+  }
+
+  /**
+   * The regulated gains (§9.4 step 10): `#regulate` from the caps timing left, then checked like step 5
+   * with the delays timing chose. A regulated cut can unmask an arrival that the loudest contributor at
+   * a point masked there (it came down). Where such a pair fails, the arrivals other than that loudest
+   * one come down with it in that band until masked again (`maskMarginDb` under `minRelevance`): what a
+   * speaker masked stays masked, so regulation lowers the level without adding echoes. One that cannot
+   * come down (the host, a held member, or already at −24 dB) raises the loudest one back instead,
+   * towards its cap. Without a fix in sight the caps stand: at the caps every pair passed.
+   */
+  #regulated(
+    participants: readonly Member[],
+    all: readonly Observation[],
+    caps: Gains,
+    silent: ReadonlySet<number>,
+    thinned: ReadonlySet<number>,
+    attenuable: (index: number) => boolean,
+    partyLevel: number,
+    componentOf: readonly number[],
+    delays: ReadonlyArray<number | undefined>,
+    planned: ReadonlyMap<number, number>,
+  ): Gains {
+    const { minRelevance, maskMarginDb, levelEchoGuard, levelEchoMarginDb, levelEchoNanos } = this.#options;
+    const db = this.#regulate(participants, all, caps, silent, attenuable, partyLevel, undefined);
+    if (levelEchoGuard) {
+      const edges: EdgePoint[] = this.#levelPoints(participants, all, silent)
+        .filter((point) => point.kind === 'edge')
+        .map((point) => ({
+          band: point.band,
+          radiusM: point.radiusM,
+          sources: point.terms.filter((term) => planned.has(term.index))
+            .map((term) => ({ index: term.index, energy: term.energy, arrivalNanos: planned.get(term.index)! + term.propagationNanos, distanceM: term.distanceM })),
+        }));
+      edgeEchoGuard(edges, db, (index, band) => attenuable(index) && !silent.has(index) && caps[index]![band]! > 0, {
+        marginDb: levelEchoMarginDb, echoNanos: levelEchoNanos, speedOfSound: NOMINAL_SPEED_OF_SOUND,
+      });
+    }
+    const gains: Gains = db.map((row, index) => row.map((value, band) => (!(caps[index]![band]! > 0) ? caps[index]![band]! : value === Number.NEGATIVE_INFINITY ? 0 : Math.min(caps[index]![band]!, linearGain(value)))));
+    const masked = minRelevance * 10 ** (-maskMarginDb / 20);
+    const loudestAtCaps = new Map<number, WeightedObservation>();
+    for (const observation of this.#weighted(all, caps, silent, thinned)) {
+      const current = loudestAtCaps.get(observation.point);
+      if (observation.playing && (!current || observation.relevance * caps[observation.emitter]![observation.band]! > current.relevance * caps[current.emitter]![current.band]!)) {
+        loudestAtCaps.set(observation.point, observation);
+      }
+    }
+    // Raised to keep an arrival masked: never lowered again, so the checks cannot undo each other.
+    const pinned = new Set<string>();
+    for (let round = 0; round < 4 * participants.length + 16; round++) {
+      const coherence = this.#coherence(this.#weighted(all, gains, silent, thinned), componentOf, delays);
+      if (coherence.violations.length === 0) return gains;
+      let changed = false;
+      for (const violation of coherence.violations) {
+        const dominant = loudestAtCaps.get(violation.point);
+        if (!dominant) continue;
+        const { emitter, band } = dominant;
+        for (const entry of [violation.first, violation.second]) {
+          if (entry.emitter === emitter) continue;
+          const wanted = (masked * dominant.relevance * gains[emitter]![band]!) / entry.relevance;
+          const current = gains[entry.emitter]![band]!;
+          if (!(wanted < current)) continue;
+          const lowerable = attenuable(entry.emitter) && !pinned.has(`${entry.emitter}:${band}`);
+          if (lowerable && wanted >= FLOOR_GAIN) {
+            gains[entry.emitter]![band] = wanted;
+            changed = true;
+            continue;
+          }
+          // It cannot come down that far: down to the floor if it may, and the loudest back up until
+          // it masks it there (at most to its cap, where every pair passed).
+          if (lowerable && current > FLOOR_GAIN) {
+            gains[entry.emitter]![band] = FLOOR_GAIN;
+            changed = true;
+          }
+          const raisedTo = Math.min(caps[emitter]![band]!, ((entry.relevance * gains[entry.emitter]![band]!) / (masked * dominant.relevance)) * (1 + 1e-9));
+          pinned.add(`${emitter}:${band}`);
+          if (raisedTo > gains[emitter]![band]!) {
+            gains[emitter]![band] = raisedTo;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+    return caps.map((row) => [...row]);
   }
 
   #node(member: Member, nowNanos: number): GraphNode {
@@ -1238,6 +1502,21 @@ interface Coherence {
   maxAlignedSpread: number | null;
 }
 
+/** A listening point of level regulation before it is scaled to the party level (`#levelPoints`). */
+interface RawLevelPoint {
+  band: number;
+  /** A playing speaker's zone edge, the hearing ceiling at a microphone, or a silent listener's microphone. */
+  kind: 'edge' | 'ceiling' | 'listener';
+  /** Whose microphone it is (participant index). */
+  reporter: number;
+  /** The zone's radius (edges), metres. */
+  radiusM: number;
+  terms: Array<{ index: number; energy: number; propagationNanos: number; distanceM: number }>;
+}
+
+/** Distances from propagation times, for the spreading of level regulation only (m/s; nothing is timed with it). */
+const NOMINAL_SPEED_OF_SOUND = 343;
+
 /** A band cut: the linear gain one speaker's band should come down to. */
 interface Cut {
   emitter: number;
@@ -1256,6 +1535,11 @@ function recordCut(cuts: Map<string, Cut>, emitter: number, band: number, gain: 
 
 /** The −24 dB floor as a linear gain, a hair above so that it rounds to −24.0 dB, never below. */
 const FLOOR_GAIN = 10 ** (MINIMUM_BAND_GAIN_DB / 20) * (1 + 1e-6);
+
+/** A regulated gain in dB as a linear gain; at the floor, `FLOOR_GAIN` (it publishes as −24.0, not muted). */
+function linearGain(db: number): number {
+  return db <= MINIMUM_BAND_GAIN_DB + 1e-6 ? FLOOR_GAIN : 10 ** (db / 20);
+}
 
 /**
  * Applies cuts: a gain only ever comes down. Below the −24 dB floor a band is muted as long as the

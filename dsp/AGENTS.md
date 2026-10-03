@@ -2,7 +2,7 @@
 
 Scope: everything under `dsp/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 32 KB). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it.
+`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 48 KB, built with WebAssembly SIMD). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it, and [`src/gpu.ts`](src/gpu.ts) runs FAFT's dense scans on WebGPU where it exists.
 
 The same module runs in:
 
@@ -22,7 +22,8 @@ This is the project's "write generic code, compile it for speed" layer.
   - Band-limited fractional resampling (`resample*`): reading a block at `start + n·step`, for Doppler- and drift-matched detection (P2P model §53.3) and, later, the §9.6 playback resampler.
   - SinWhisky (`sw*`, **experimental**): R. Cecchini's 2014 circle interpolation, faithful to the recovered original, at any rate, and its circle continued one step as a predictor.
   - SWC (`swc*`, **experimental**): a low-latency program codec built on SinWhisky. [`simulator/CODEC_EXPERIMENTS.md`](../simulator/CODEC_EXPERIMENTS.md) measures it against Opus: Opus needs fewer bits, and SWC is faster with 1 ms-class delay.
-- The cross-correlation, resampling, SinWhisky, and SWC kernels' first user is the simulator; no product code calls them yet.
+  - FAFT (`faft*`): R. Cecchini's Fast Angular Fourier Transform (sinwhisky.rs), the Fourier transform of SinWhisky's circle curve in closed form at any real frequency, with the Hann window applied analytically, Newton-refined continuous peaks with exact derivatives, a scalar and a SIMD path, and a WebGPU scan ([`src/gpu.ts`](src/gpu.ts)) for dense spectra. A tone's frequency comes out to 1e-8 rad/sample or better between any two FFT bins; its amplitude through the curve's known response (`faftToneGain`).
+- The cross-correlation, resampling, SinWhisky, SWC, and FAFT kernels' first user is the simulator (FAFT reads its frequency pilot, `simulator/src/calibration/pilot.ts`); no product code calls them yet. The DJ app's smoke test runs FAFT on WebGPU against the WebAssembly reference.
 - **Planned** (see [Planned kernels](#planned-kernels)): the transport codec, dynamics processing, and ML.
 
 ## Compute tiering (project rule)
@@ -30,7 +31,7 @@ This is the project's "write generic code, compile it for speed" layer.
 Pick the lowest tier that meets the budget, and move up only with a profiler measurement recorded in this file:
 
 1. **WebAssembly kernel here**, scalar code. This is the default for all DSP.
-2. **WebAssembly SIMD** (`--enable simd`, `v128`) in the same kernel. Keep the scalar path for tests.
+2. **WebAssembly SIMD** (`--enable simd`, `v128`) in the same kernel. Keep the scalar path for tests. The module is built with SIMD enabled (`asconfig.json`), so it needs a runtime with WebAssembly SIMD (Node 24, Chromium, Safari 16.4 and later).
 3. **Platform-native acceleration**, only for hot spots proven by the profiler:
    - Electron: WebGPU compute (WGSL), or WebGL where WebGPU is unavailable.
    - iOS: Metal, or Accelerate/vDSP.
@@ -42,6 +43,14 @@ Pick the lowest tier that meets the budget, and move up only with a profiler mea
    - Adding any of these is a dependency decision that needs user approval.
 
 GPU work never runs on the audio rendering thread; its results feed back asynchronously.
+
+Measurements (the reason a kernel is on a tier; re-measure after changing it):
+
+| Kernel | Work | Scalar | SIMD | WebGPU | Where measured |
+| --- | --- | --- | --- | --- | --- |
+| FAFT dense Hann scan (`faftScan` / `FaftGpu.scan`) | 4095 frequencies × 4095 intervals of a program-like window | 192–195 ms | 124–126 ms (1.55×) | 6–11 ms with uploads and readback over two runs (12–20× SIMD), 1.2e-6 of the strongest off the f64 reference | Node 24 and the DJ app's smoke test (Electron 44, Apple Metal 3), 2026-10-02 |
+
+The SIMD path evaluates two frequencies per instruction and needs one division per arc (the reciprocal of (r − ω)(−r − ω) gives both 1/δ), computing E₀'s series only in a lane that needs it; computing both forms in every lane and returning through memory made it no faster than scalar. Newton refinement (`faftPeaks`) stays scalar f64: it needs exact derivatives, and a peak costs tens of evaluations, not thousands.
 
 ## Local Rules
 
@@ -58,13 +67,13 @@ GPU work never runs on the audio rendering thread; its results feed back asynchr
 
 Workspace `appx-dsp`.
 
-- **Exports:** `.` → `src/index.ts`, and `./appx-dsp.wasm` → `build/appx-dsp.wasm`. The DJ app's build resolves the module through this export.
+- **Exports:** `.` → `src/index.ts`, `./gpu` → `src/gpu.ts` (FAFT on WebGPU), and `./appx-dsp.wasm` → `build/appx-dsp.wasm`. The DJ app's build resolves the module through this export.
 - **Scripts:** `build` (`asc … --target release`), `test` (build, then `node --test`), `typecheck`, `check`.
 - **Dev dependencies:** `assemblyscript` 0.28, `typescript`, `@types/node`.
 
 ### [`asconfig.json`](asconfig.json)
 
-AssemblyScript build targets. `release` sets `optimizeLevel 3`, `noAssert`, `outFile build/appx-dsp.wasm`, and `textFile build/appx-dsp.wat`. The shared options set `runtime: "stub"` and `bindings: false`: there is no generated JS glue, because the wrapper is hand-written.
+AssemblyScript build targets. `release` sets `optimizeLevel 3`, `noAssert`, `outFile build/appx-dsp.wasm`, and `textFile build/appx-dsp.wat`. The shared options set `runtime: "stub"`, `bindings: false` (there is no generated JS glue, because the wrapper is hand-written), and `enable: ["simd"]` (FAFT's two-frequency path).
 
 ### [`assembly/tsconfig.json`](assembly/tsconfig.json)
 
@@ -72,7 +81,7 @@ Editor typing for AssemblyScript sources (extends `assemblyscript/std/assembly.j
 
 ### [`assembly/index.ts`](assembly/index.ts)
 
-The export surface: `linearToDb`, the `fft*` functions, the `meter*` functions, the `resample*` functions, the `sw*` (SinWhisky) and `swc*` (SWC codec) functions, and the `xcorr*` functions.
+The export surface: `linearToDb`, the `fft*` functions, the `faft*` functions, the `meter*` functions, the `resample*` functions, the `sw*` (SinWhisky) and `swc*` (SWC codec) functions, and the `xcorr*` functions.
 
 ### [`assembly/fft.ts`](assembly/fft.ts)
 
@@ -204,6 +213,28 @@ SWC, an **experimental** low-latency program codec: mono at 48 kHz, frames of 1�
   - Making the decoder's arithmetic differ from the encoder's in the prediction loop. It must stay trigonometry-free (hence `swCircleNext`), with the same ±8 clamp on both sides.
   - Judging the decimated modes by waveform SNR: their high band is rebuilt noise by design. Use the log-spectral distance and listen.
 
+### [`assembly/faft.ts`](assembly/faft.ts)
+
+FAFT, the Fast Angular Fourier Transform of R. Cecchini's sinwhisky.rs (`src/faft.rs`, `docs/FAFT.md` there): the Fourier transform of the curve SinWhisky's circles draw through the samples, in closed form at any real frequency. No bin grid tied to the sample count, no sampling, no FFT, no quadrature.
+
+- **The curve:** through every three consecutive samples passes one circle (x scaled by the triplet's range, as `swFit` fits it), with its angles unwrapped in the direction that visits the middle point (sinwhisky.rs `arc_angles`; `swFit` keeps the 2014 original's direction rule instead). Read at equal angles, its arc over one sample interval is a rotation `y(u) = y_start + a·(cos(r·u) − 1) + b·sin(r·u)`. Each interval averages the two circles that cover it (the AFT's angular frame; one at the ends), a straight, flat or numerically inconsistent triplet giving the samples' line, so the curve passes through every sample. 12 f64 per interval: `y0`, `slope`, then two arcs × (`a`, `b`, rate, cos rate, sin rate), the weights folded in.
+- **The transform:** over the window [0, n − 1), Σ e^{−iωk}·Φ_k(ω), each interval's Φ from E₀(δ) = (e^{iδ} − 1)/(iδ) at δ = ±r − ω and −ω, and E₁(−ω) for lines: "rotate and add", each arc's e^{±ir} prepared once and the support phase chained by one complex product per interval (re-anchored with sin/cos every 64). E₀ and E₁ use their series under |δ| < 0.05 (|δ| < 0.5 for the derivative moments). The periodic Hann window is ½F(ω) − ¼F(ω ∓ 2π/T); values are normalized by T (or T/2), so a unit sinusoid reads about 0.5, with phase origin at the window start. Frequencies above π are the curve's own content, not recorded content.
+- **Peaks** (`faftPeaks`, sinwhisky.rs `Faft::peaks`): a scan spaced by the window's duration ((2π/T)/density), its local maxima over the relative floor as seeds (a parabola on log magnitude to start), Newton on |F|² with exact first and second derivatives (closed-form moments ∫uᵏe^{iδu}du, centred phase origin) inside a bracket narrowed by the derivative's sign, bisection otherwise; maxima on a bracket edge and unconverged seeds dropped; peaks within a quarter of 2π/T merged, the strongest kept.
+- **The curve's response:** SinWhisky's circles follow a tone exactly at low frequencies and lose some of its fundamental near Nyquist (−0.01 dB at 0.3 rad/sample, −0.45 dB at 1.23, −4 dB at 2.52), depending on the frequency alone. Frequencies are unaffected (a clean tone is found to 1e-8 rad/sample or better at every frequency); `Dsp.faftToneGain` measures the response once and `faftPeaks` reports amplitudes corrected by it.
+- **Static memory:** `input` (4096 f32), the rotations (4096 × 12 f64), `omegas` (8192 f64), `output` (8192 complex), and `peaks` (256 × 4 f64): about 600 KB more per instance, the DJ app's analyzer worklets included.
+- **Key symbols:** `faftPrepare(length)` (the interval count, or −1 for fewer than 2 samples, more than 4096, or a non-finite one), `faftEvaluate(position)` (the curve, NaN outside), `faftValues(count, hann, simd)`, `faftScan(lower, step, count, density, simd)` (magnitudes; with `density` > 0 the Hann neighbours come from one extended rectangular grid), `faftPeaks(lower, upper, density, relativeFloor, maxPeaks, hann, tolerance)`, and the pointers and limits (`faftInputPtr`, `faftAtomsPtr`, `faftAtomStride`, `faftIntervals`, `faftOmegasPtr`, `faftOutputPtr`, `faftPeaksPtr`, `faftMaxInput`, `faftMaxQueries`, `faftMaxPeaks`). `rectPair` is the SIMD path: two frequencies per `f64x2` lane pair, one division per arc.
+- **Tests:** [`test/faft.test.ts`](test/faft.test.ts):
+  - the curve passes through every sample and matches an independent double-precision reference between them (lines where flat or straight);
+  - values equal Gauss–Legendre quadrature of that reference curve to 1e-10 of the strongest, rectangular and Hann, at DC, 1e-9, between bins, at an arc's own rate, above π, and negative;
+  - the SIMD path equals the scalar one to 1e-12, and a Hann scan equals its values;
+  - a unit tone reads 0.5 at low frequencies and amplitude 1 after the response at any, with its frequency within 2e-6;
+  - three tones (one a 19.25 kHz pilot) within a twentieth of a bin in noise, two tones 3 bins apart kept apart, a 300 ppm Doppler read to 3e-6;
+  - validation of sizes, non-finite input and frequencies, scans and peak options.
+- **Common mistakes:**
+  - Reading a tone's amplitude off the curve's magnitude near Nyquist: use `amplitude` (the response undone).
+  - Expecting a dense spectrum to beat an FFT: a query is O(intervals), a grid O(intervals × frequencies). FAFT is for values between bins and refined peaks; for a dense grid use the SIMD scan, or the GPU.
+  - Chaining support phases in f32 (the GPU): the error grows with the interval index. `src/gpu.ts` splits ω/2π so the phase is exact instead.
+
 ### [`assembly/meter.ts`](assembly/meter.ts)
 
 Stateless block analysis. `meterAnalyze(frames)` over `block` (up to 4096 frames) stores the peak (`meterPeak`) and sum of squares (`meterSumSquares`). Callers accumulate per channel, so a single instance serves any channel count.
@@ -239,12 +270,17 @@ Wrapper class `Dsp`.
     - `configureSwcDecoder(rate, frame)` returns the output view, and `decodeSwc(packet | null)` returns `{ output, ok }` (null conceals).
     - `swcDelay(rate)`.
     - None of these allocates, except the configure calls' subarray views.
+  - FAFT: `prepareFaft(samples)` (the window's duration; `RangeError` beyond 2–4096 samples or for a non-finite one), `faftDuration`, `faftEvaluate(position)`, `faftValues(omegas, { hann, simd })` ((re, im) pairs, a view valid until the next FAFT call), `faftScan(lower, step, count, density, simd)` (a view of magnitudes), `faftPeaks(options)` (`FaftPeak`: `omega`, `re`, `im`, `magnitude`, `amplitude`, `curvature`; allocates), `faftToneGain(omega)` (the curve's response, measured once on unit tones at 257 frequencies, about 20 ms, then the current curve is prepared again), `faftAtoms` and `faftAtomStride` (the rotations, for `FaftGpu`), `maxFaftInput`, and `maxFaftQueries`. Not for the audio thread.
   - `DspExports` types the raw module.
 - **Common mistakes:** Holding a `spectrum` view across a later `configureFft` with a different size. The view's length is then wrong.
 
-### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts), [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts), [`test/swc.test.ts`](test/swc.test.ts)
+### [`src/gpu.ts`](src/gpu.ts)
 
-`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, and SWC.
+FAFT on WebGPU (compute tier 3): `FAFT_WGSL` (one invocation per frequency over every interval's two arcs, E₀'s series under |δ| < 0.25, the support phase from ω/2π split on the CPU into a part with at most 11 significant bits, whose product with the interval index is exact in f32, and a small rest) and `FaftGpu`: `create(gpu?)` (null without WebGPU or an adapter), `rect(atoms, stride, omegas)` (unnormalized (re, im) pairs, f32; at most 4096 intervals), `scan(atoms, stride, lower, step, count, density)` (normalized magnitudes as `Dsp.faftScan`, the Hann combination on the CPU), and `destroy()`. f32 on the GPU: for dense scans and seeds, not Newton. WebGPU's usage flags are local constants (TypeScript's DOM types declare none). Node has no WebGPU; the DJ app's smoke test checks parity and times it (see the measurements above).
+
+### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts), [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts), [`test/swc.test.ts`](test/swc.test.ts), [`test/faft.test.ts`](test/faft.test.ts)
+
+`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, SWC, and FAFT.
 
 ### [`tsconfig.json`](tsconfig.json)
 
@@ -256,7 +292,8 @@ Run from the repository root (npm workspaces).
 
 ```sh
 npm run build -w appx-dsp   # assembly → build/appx-dsp.wasm (+ .wat)
-npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-09-27: 36 tests)
+npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-10-02: 42 tests)
+npm run smoke -w appx-dj-app   # includes FAFT on WebGPU against the WebAssembly reference, with timings
 ```
 
 Inspect the generated code in `build/appx-dsp.wat` when optimizing.

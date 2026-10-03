@@ -18,6 +18,8 @@ import {
   parseAcousticStatus,
   parseSpeakerPlan,
   roundHalfAwayFromZero,
+  edgeEchoGuard,
+  regulateLevels,
   solveDifferenceGraph,
   type AcousticReport,
   type ArrivalObservation,
@@ -210,6 +212,9 @@ describe('messages', () => {
     // hostInaudible is optional and copied only when true (P2P §57.2).
     assert.deepEqual(parseAcousticReport(report({ hostInaudible: true })), { ok: true, value: report({ hostInaudible: true }) });
     assert.deepEqual(parseAcousticReport(report({ hostInaudible: false })), { ok: true, value: report() });
+    // bandLevelDb is optional: six levels in dB SPL or nulls (§9.3), copied as they are.
+    const levels = [null, 71.5, 80, 82.25, 79, 0];
+    assert.deepEqual(parseAcousticReport(report({ bandLevelDb: levels })), { ok: true, value: report({ bandLevelDb: levels }) });
   });
 
   test('reports: invalid fields are rejected', () => {
@@ -227,6 +232,12 @@ describe('messages', () => {
       { observations: [observation, observation] },
       { observations: Array.from({ length: MAX_OBSERVATIONS + 1 }, (_, band) => ({ ...observation, peerId: `p${band}` })) },
       { hostInaudible: 'yes' },
+      { bandLevelDb: [80, 80, 80] },
+      { bandLevelDb: [80, 80, 80, 80, 80, 161] },
+      { bandLevelDb: [80, 80, 80, 80, 80, -1] },
+      { bandLevelDb: [80, 80, 80, 80, 80, '80'] },
+      { bandLevelDb: [80, 80, 80, 80, 80, Number.NaN] },
+      { bandLevelDb: null },
     ];
     for (const overrides of invalid) {
       assert.equal(parseAcousticReport(report(overrides)).ok, false, JSON.stringify(overrides));
@@ -839,5 +850,118 @@ describe('AcousticPlanner', () => {
     assert.equal(planner.dueAt(), 1_150);
     planner.removeMember('A', 300);
     assert.equal(planner.dueAt(), 1_150);
+  });
+
+  // Level regulation (§9.4 step 10, P2P §19–§23): far speakers where the host is faint, each heard only by
+  // its own microphone, with band levels in their reports.
+  function regulatedParty(options: Partial<PlannerOptions> = {}, boxLevels = [104, 104, 104, 104, 104, 104]) {
+    const planner = new AcousticPlanner(options);
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    const members: Record<string, { self: number; levels: number[] }> = {
+      // A boombox 1.5 m from its phone's microphone, two phones at 1 m.
+      box: { self: 4_373_000, levels: boxLevels },
+      phone: { self: 300_000, levels: [88, 88, 88, 88, 88, 88] },
+      quiet: { self: 300_000, levels: [82, 82, 82, 82, 82, 82] },
+    };
+    for (const [id, { self, levels }] of Object.entries(members)) {
+      planner.addMember(id, 'speaker');
+      const observations = Array.from({ length: 6 }, (_, band) => [{ ...faint('dj', 2_400 * MS, band) }, { ...observe(id, self), band }]).flat();
+      planner.report(id, { ...reportOf(observations, window(3_000, 300)), bandLevelDb: levels }, 0);
+    }
+    return { planner, plans: planner.solve(0) };
+  }
+
+  test('level regulation: a speaker louder than the party level at its zone edge comes down, per band; timing does not move', () => {
+    const { planner, plans } = regulatedParty();
+    const { planner: unregulated, plans: neutral } = regulatedParty({ regulate: false });
+    // The party level is the typical speaker's own level at its zone's edge (40 m with no neighbour):
+    // the phone's 88 dB at 1 m falls 32 dB there.
+    assert.ok(Math.abs(planner.partyLevelDb! - (88 - 10 * Math.log10(1 + 40 * 40))) < 0.01, String(planner.partyLevelDb));
+    assert.equal(unregulated.partyLevelDb, null);
+    // The boombox (104 dB at 1.5 m: 75.5 dB at its edge) comes down to about the party level + 3 dB there
+    // (a little over: each dB of cut also costs); the phones, within the dead zone, keep 0 dB.
+    const box = plans.get('box')!.bandGainDb as number[];
+    for (const gain of box) assert.ok(gain <= -14.5 && gain >= -16.6, JSON.stringify(box));
+    assert.ok(box.every((gain) => gain === box[0]), 'one volume, no EQ, for a flat speaker');
+    assert.deepEqual(plans.get('phone')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(plans.get('quiet')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
+    // Delays and states are timing's alone.
+    assert.deepEqual(delays(plans), delays(neutral));
+    assert.deepEqual(states(planner), states(unregulated));
+    assert.deepEqual(neutral.get('box')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
+  });
+
+  test('level regulation is a six-band EQ: the band that sticks out comes down most, tied to its neighbours', () => {
+    // A subwoofer-heavy box: 12 dB more in band 0.
+    const { plans } = regulatedParty({}, [116, 104, 104, 104, 104, 104]);
+    const box = plans.get('box')!.bandGainDb as number[];
+    assert.ok(box[0]! < box[1]! - 6, JSON.stringify(box));
+    assert.ok(box[1]! <= box[2]!, JSON.stringify(box));
+    // Tied harder (P2P §20's spectral term), the EQ flattens: the volume carries more of the cut.
+    const tied = regulatedParty({ levelSmoothing: 10 }, [116, 104, 104, 104, 104, 104]).plans.get('box')!.bandGainDb as number[];
+    assert.ok(tied[2]! - tied[0]! < box[2]! - box[0]!, `${JSON.stringify(tied)} vs ${JSON.stringify(box)}`);
+  });
+
+  test('level regulation: a set party level, the hearing ceiling at microphones, and gains never above the caps', () => {
+    // At a party level of 70 dB nobody's edge is over: only the hearing ceiling acts, at the boombox's
+    // phone (104 dB at 1.5 m, 96 dB allowed).
+    const loud = regulatedParty({ levelTargetDb: 70 }).plans.get('box')!.bandGainDb as number[];
+    for (const gain of loud) assert.ok(gain <= -7.9 && gain > -9, JSON.stringify(loud));
+    // A low party level takes everyone down, never below −24 dB and never muted.
+    const low = regulatedParty({ levelTargetDb: 30, levelFloorDb: 0 });
+    for (const id of ['box', 'phone', 'quiet']) {
+      for (const gain of low.plans.get(id)!.bandGainDb) assert.ok(gain !== null && gain >= -24 && gain <= 0, `${id}: ${gain}`);
+    }
+    assert.ok((low.plans.get('quiet')!.bandGainDb[3] as number) < 0);
+  });
+});
+
+describe('level regulation, pure parts', () => {
+  test('regulateLevels: over the dead zone comes down, under it stays, never above the cap or below −24 dB', () => {
+    const point = (index: number, energyDb: number, overDb = 3) => ({ band: 3, overDb, underDb: 6, underWeight: 1, weight: 1, fixed: 0, terms: [{ index, energy: 10 ** (energyDb / 10) }] });
+    const caps = [[1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1], [1, 1, 1, 0.5, 1, 1], [1, 1, 1, 1, 1, 1]];
+    const gains = regulateLevels([point(0, 10), point(1, 2), point(2, -20), point(3, 40)], caps, () => true, { smoothing: 0, restraint: 0, sweeps: 200 });
+    assert.ok(Math.abs(gains[0]![3]! - -7) < 0.02, String(gains[0]![3]));
+    assert.equal(gains[1]![3], 0);
+    assert.ok(Math.abs(gains[2]![3]! - 20 * Math.log10(0.5)) < 1e-9, 'stays at its cap');
+    assert.equal(gains[3]![3], -24);
+    // Bands without a point keep their caps.
+    assert.equal(gains[0]![2], 0);
+  });
+
+  test('regulateLevels: a point under its dead zone holds up a speaker that is over at another', () => {
+    // One speaker, its own point 10 dB over, a neighbour's point 8 dB under where it is the only source.
+    const points = [
+      { band: 3, overDb: 3, underDb: Number.POSITIVE_INFINITY, underWeight: 0, weight: 1, fixed: 0, terms: [{ index: 0, energy: 10 }] },
+      { band: 3, overDb: 3, underDb: 6, underWeight: 1, weight: 1, fixed: 0, terms: [{ index: 0, energy: 10 ** (-8 / 10) }] },
+    ];
+    const alone = regulateLevels(points.slice(0, 1), [[1, 1, 1, 1, 1, 1]], () => true, { smoothing: 0, restraint: 0, sweeps: 200 });
+    const held = regulateLevels(points, [[1, 1, 1, 1, 1, 1]], () => true, { smoothing: 0, restraint: 0, sweeps: 200 });
+    assert.ok(Math.abs(alone[0]![3]! - -7) < 0.02);
+    // Balanced: (10 + g − 3) = −(−8 + g + 6) → g = −2.5 dB... at most as far as the first wants.
+    assert.ok(held[0]![3]! > alone[0]![3]! && Math.abs(held[0]![3]! - -2.5) < 0.05, String(held[0]![3]));
+  });
+
+  test('edgeEchoGuard: an arrival that may land 50 ms off the loudest comes 10 dB under it; one in step stays', () => {
+    const edge = (sources: Array<[number, number, number, number]>) => [{ band: 3, radiusM: 10, sources: sources.map(([index, energyDb, arrivalMs, distanceM]) => ({ index, energy: 10 ** (energyDb / 10), arrivalNanos: arrivalMs * MS, distanceM })) }];
+    const options = { marginDb: 10, echoNanos: 50 * MS, speedOfSound: 343 };
+    // 0: its own loudspeaker; 1: 5 dB under, 100 ms off; 2: a friend's phone a metre away, 4 dB under, in
+    // step. (A source 20 m away could land up to 58 ms apart along a 10 m edge, so it would be cut.)
+    const gains = [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]];
+    assert.equal(edgeEchoGuard(edge([[0, 80, 0, 0.3], [1, 75, 100, 60], [2, 76, 0.5, 1]]), gains, () => true, options), true);
+    assert.ok(Math.abs(gains[1]![3]! - -5.05) < 1e-9, String(gains[1]![3]));
+    assert.equal(gains[2]![3], 0);
+    assert.equal(gains[0]![3], 0);
+    const far = [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]];
+    edgeEchoGuard(edge([[0, 80, 0, 0.3], [1, 76, 2, 20]]), far, () => true, options);
+    assert.ok(Math.abs(far[1]![3]! - -6.05) < 1e-9, String(far[1]![3]));
+    // The host cannot come down: the loudest speaker yields under it instead.
+    const yielded = [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]];
+    edgeEchoGuard(edge([[0, 80, 0, 0.3], [1, 75, 400, 600]]), yielded, (index) => index !== 1, options);
+    assert.ok(Math.abs(yielded[0]![3]! - -15.05) < 1e-9, String(yielded[0]![3]));
+    // 20 dB under the loudest, the host's late copy is no strong echo: nothing moves.
+    const quiet = [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]];
+    assert.equal(edgeEchoGuard(edge([[0, 100, 0, 0.3], [1, 80, 400, 600]]), quiet, (index) => index !== 1, options), false);
   });
 });

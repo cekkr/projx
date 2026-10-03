@@ -18,6 +18,9 @@ public enum AcousticLimits {
     public static let maxSigmaNanos: Int64 = 1_000_000_000
     public static let maxAgeNanos: Int64 = 3_600_000_000_000
     public static let maxPeerIdLength = 64
+    /// Range of a report's band levels, dB SPL (`docs/PROTOCOL.md` §9.3).
+    public static let minBandLevelDb = 0.0
+    public static let maxBandLevelDb = 160.0
     /// Largest integer a JSON number carries exactly (2^53 − 1).
     static let maxExactInteger: Int64 = 9_007_199_254_740_991
 }
@@ -198,16 +201,37 @@ public struct AcousticReport: Sendable, Equatable {
     /// host is inaudible here, not merely unmeasured, so the planner may relay it (P2P §57.2). Sent only
     /// when true.
     public let hostInaudible: Bool
+    /// Per band, the level (dB SPL) at this device's listening point of the loudest contributor it
+    /// observed there (the level its observations' relevance is relative to), for the program at an equal
+    /// level in every band, at the members' set volumes and neutral band gains; `nil` where it observed
+    /// nothing. Lets the planner regulate levels per band (`docs/PROTOCOL.md` §9.4 step 10). Sent only when
+    /// given.
+    public let bandLevelDb: [Double?]?
 
-    public init(capabilities: SpeakerCapabilities, observations: [ArrivalObservation], hostInaudible: Bool = false) {
+    public init(
+        capabilities: SpeakerCapabilities,
+        observations: [ArrivalObservation],
+        hostInaudible: Bool = false,
+        bandLevelDb: [Double?]? = nil
+    ) {
         precondition(observations.count <= AcousticLimits.maxObservations, "too many observations")
         precondition(
             Set(observations.map { "\($0.band):\($0.peerId)" }).count == observations.count,
             "at most one observation per peer and band"
         )
+        if let levels = bandLevelDb {
+            precondition(levels.count == FrequencyBands.count, "one level per band")
+            precondition(
+                levels.allSatisfy { level in
+                    level.map { $0 >= AcousticLimits.minBandLevelDb && $0 <= AcousticLimits.maxBandLevelDb } ?? true
+                },
+                "band level range"
+            )
+        }
         self.capabilities = capabilities
         self.observations = observations
         self.hostInaudible = hostInaudible
+        self.bandLevelDb = bandLevelDb
     }
 
     /// The `acoustic.report` message, without `v`, which the helper transport adds.
@@ -215,6 +239,9 @@ public struct AcousticReport: Sendable, Equatable {
         var message = body
         if hostInaudible {
             message["hostInaudible"] = true
+        }
+        if let levels = bandLevelDb {
+            message["bandLevelDb"] = levels.map { level -> Any in level ?? NSNull() }
         }
         return message
     }
