@@ -328,7 +328,7 @@ Claude Code preview-pane servers:
 
 ### [`README.md`](README.md)
 
-Public summary with pointers to each part.
+Public summary: what AppX does, how it works (calibration, the appointment field, the relay field, level regulation), the reference maps from [`docs/graph`](docs/graph/README.md) that illustrate each step, and pointers to each part. Its figures quote the generated maps; update them when the maps change.
 
 ### [`.gitignore`](.gitignore)
 

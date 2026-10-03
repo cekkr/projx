@@ -1,17 +1,195 @@
 # appx
 Distributed Destroying of Sound
 
-![](https://github.com/cekkr/appx/blob/main/docs/graph/hill-wavefront.gif?raw=true)
+![Sound fronts on the hill: every phone at once (left) and with the §9 plans (right)](docs/graph/hill-wavefront.gif)
 
-AppX turns a DJ's computer and the guests' phones into one distributed sound system: the DJ app creates the party and transmits the music, and every phone joins as a speaker, with synchronized timing, automatic acoustic calibration, and level alignment.
+AppX turns a DJ's computer and the guests' phones into one distributed sound system. The DJ app creates the party and transmits the music, and every phone joins as a speaker. Timing is synchronized, the room is calibrated acoustically and automatically, and levels are aligned.
 
-- [`dj-app/`](dj-app) — DJ desktop app (Electron): party control, multi-input capture, analysis
-- [`dsp/`](dsp) — signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps
-- [`node/`](node) — helper server for sessions, peer signaling and audio relay (embedded LAN or cloud)
-- [`mobile-ui/`](mobile-ui) — shared HTML/CSS/JS interface shown by both phone apps
-- [`ios/`](ios) — iOS speaker app (Swift, WKWebView) and the `AppXCore` Swift package
-- [`android/`](android) — Android speaker app (Kotlin, WebView) and the `:core` module
-- [`simulator/`](simulator) — development tool: a simulated hill venue with speakers, echoes and noise, phones running the real mobile UI, and an embedded helper for testing the DJ app
-- [`docs/`](docs) — synchronization protocol, calibration and web↔native bridge contracts
+> **Status:** early scaffold, version 0.1.0, nothing released. Music transmission, phone playback, and automatic calibration in the apps are **not implemented yet**. What exists is listed below:
+> - the timing and acoustics math;
+> - the helper server and its planner;
+> - the DSP kernels;
+> - the DJ app's party control and analysis;
+> - a venue simulator that runs the whole alignment loop on simulated phones.
+>
+> All the figures on this page come from that simulator.
 
-Status: early scaffold; music transmission, phone playback and automatic calibration are not implemented yet. Contributors and AI agents: start with [`AGENTS.md`](AGENTS.md).
+## The idea
+
+A party has one PA next to the DJ and many small speakers scattered around it: phones, and the guests' Bluetooth boomboxes. If they all play the same music at the same instant, a listener hears each copy arrive at a different time, because sound travels at about 343 m/s. That smears the beat into echoes, and the louder devices drown out the rest.
+
+AppX's answer is to decide, for every speaker:
+
+- **when** it plays;
+- **how loud** it plays, separately in each of six frequency bands.
+
+The decision follows from what the microphones actually hear. Nobody is ever asked to type in a distance, a delay, or a volume.
+
+## How it works
+
+### 1. One clock, nanosecond timing
+
+Every device keeps a common reference time as signed 64-bit nanoseconds on a monotonic clock. Playback is scheduled against the audio hardware clock, never against UI timers. See [`docs/PROTOCOL.md` §1–§4](docs/PROTOCOL.md).
+
+### 2. Automatic calibration
+
+The DJ app and the phones emit short coded "announces" just under the ultrasonic range. Every microphone times their arrivals with a matched filter from the `dsp` WebAssembly kernels. From those times the planner rebuilds the venue's geometry: who hears whom, how late, and how loud.
+
+![Calibration round on the hill](docs/graph/hill-calibration.png)
+
+In the simulated hill, coded announces in three shared slots ranged devices with a median error of about 9 cm. No detection named the wrong speaker. A dancer's movement shifts the pilot's frequency (Doppler). **FAFT**, the closed-form Fourier transform of SinWhisky's circle curve, reads that frequency in one pass and gives the dancer's radial speed. FAFT runs on WebAssembly SIMD and on a WebGPU kernel. See [`dsp/`](dsp).
+
+### 3. Zero latency at the DJ, a waving delay elsewhere
+
+The DJ never waits: the PA plays at once. A phone near the stage plays only when the PA's sound front passes it, so the two fronts leave together (the right half of the GIF above).
+
+Where the PA rules, the listener's "now" is the PA's own sound cone. Elsewhere, "now" is the energy-weighted arrival of whatever the local speakers carry. This **appointment field** waves over the venue:
+
+- it rises just upstream of a speaker;
+- it dips where a speaker leads a PA that is masked there.
+
+![The appointment field on the hill, from above and in relief](docs/graph/hill-appointment.png)
+
+When a speaker can't be put in step at some microphone, AppX handles it in this order:
+
+1. It cuts the speaker's offending band until another source masks it.
+2. If that isn't enough, it lowers the speaker further.
+3. Only as a last resort does it silence the speaker.
+
+The garden scene shows what this does to guests' loudspeakers. The first planner left strong echoes over about 69% of the lawn. With per-band equalization they cover 9%, against 8% with the PA alone.
+
+| Echoes with guests' loudspeakers | Level with the planned guests |
+| --- | --- |
+| ![Garden echoes](docs/graph/garden-echo.png) | ![Garden level](docs/graph/garden-level.png) |
+
+![Garden: guests join one by one](docs/graph/garden-guests.gif)
+
+### 4. Festival scale: late, wavefront, relay
+
+With 130 phones, the planner sorts speakers into roles:
+
+- **Late:** phones in the live zone around the stage stay silent, because the PA already covers them.
+- **Wavefront:** phones farther out start as the PA's front reaches them.
+- **Relay:** beyond the PA's reach, phones play at most 1.5 s after the DJ. The PA's own front would need seconds more to get there.
+
+![Festival: who plays](docs/graph/festival-delivery.png)
+
+![Festival: phones starting on the PA's wavefront](docs/graph/festival-wavefront.gif)
+
+### 5. The relay field, over 1.5 km
+
+In the countryside, 400 devices spread up to 1.5 km around a centre stage. If every speaker followed the PA's wavefront, the edge would be 4.4 s behind the DJ, and most speakers could not play within the budget.
+
+The **relay field** caps that delay. It follows the wavefront out to a plateau of about 600 ms. Beyond the plateau, groups of speakers that hear each other form relay zones, each on the PA's cone shifted to the plateau. No speaker plays more than 1.5 s late.
+
+| The local "now", seconds after the DJ | The same surface in relief |
+| --- | --- |
+| ![Countryside: local now](docs/graph/countryside-now.png) | ![Countryside: relief](docs/graph/countryside-relief.png) |
+
+| Who plays | Echoes |
+| --- | --- |
+| ![Countryside: planner states](docs/graph/countryside-states.png) | ![Countryside: echoes](docs/graph/countryside-echo.png) |
+
+In the simulation, every phone's microphone recorded 15 s of Beethoven as the plan played, and timed the PA from the music alone. That worked out to 1.5 km, with a median error of 0.06 ms. Each dot on the map below is one microphone's verdict: one arrival, an echo, or a strong echo.
+
+![Countryside: what every microphone heard](docs/graph/countryside-microphones.png)
+
+![Countryside: sound fronts over 1.5 km until they fade](docs/graph/countryside-fronts.gif)
+
+There is a price: with more speakers playing, more of the party ground hears echoes between relay zones. Timing cannot remove those, because only one source's cone is consistent everywhere. That remains an open problem.
+
+### 6. Level regulation: everyone at the party level, per band
+
+Microphones sit right next to their own loudspeakers, where every speaker sounds loud. Level regulation therefore judges each speaker at its **zone's edge**: half-way to the next speaker, where its listeners actually stand.
+
+From there, regulation:
+
+- brings every speaker towards a common **party level**, the median speaker's own level at its zone edge;
+- holds every microphone under a hearing ceiling of 96 dB per band;
+- acts like a six-band EQ that only ever cuts, so a band that sticks out comes down most.
+
+It never moves a delay, and never unmasks an arrival that timing left masked.
+
+The plain is the test scene: 500 speakers within 1 km of a 112 dB stage, 220 of them guests' loudspeakers, each at its owner's volume. With regulation, PA tops come down about 11 dB, boomboxes about 8 dB, and phones about 1 dB.
+
+| Mid-band level, without and with regulation | Band spread, without and with regulation |
+| --- | --- |
+| ![Plain: level](docs/graph/plain-level.png) | ![Plain: six bands](docs/graph/plain-bands.png) |
+
+![Plain: who regulation turned down](docs/graph/plain-volume.png)
+
+In the GIF below, every speaker's front is a ring that fades out where its level falls to 60 dB. A phone's ring barely leaves it, while a PA top's carries for hundreds of metres. With regulation, the loudest rings shrink to their own zones.
+
+![Plain: sound fronts without and with level regulation](docs/graph/plain-fronts.gif)
+
+Evening out the levels does **not** remove echoes between neighbours: it makes them more alike. That needs one speaker to dominate each area, which is still to be designed.
+
+### More maps
+
+The hill's sync spread, echo risk, level, and tone:
+
+| Sync spread | Echo risk |
+| --- | --- |
+| ![Hill: sync spread](docs/graph/hill-spread.png) | ![Hill: echo risk](docs/graph/hill-echo.png) |
+
+| Level | Tone (treble minus bass) |
+| --- | --- |
+| ![Hill: level](docs/graph/hill-level.png) | ![Hill: tone](docs/graph/hill-tone.png) |
+
+The garden's appointment field:
+
+![Garden: the appointment field](docs/graph/garden-appointment.png)
+
+Every map, with the exact figures it shows, is indexed in [`docs/graph/README.md`](docs/graph/README.md). The maps are regenerated with `npm run maps -w appx-simulator`. The acoustic model is first order: the maps guide the design, they do not certify a venue.
+
+## Repository
+
+- [`dj-app/`](dj-app): DJ desktop app (Electron). Party control, multi-input capture, and analysis.
+- [`dsp/`](dsp): signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps. They cover FFT, metering, probe correlation, resampling, and FAFT (with SIMD and WebGPU), plus the experimental SinWhisky interpolator and the SWC codec.
+- [`node/`](node): helper server for sessions, peer signaling, audio relay, and the alignment planner (embedded on the LAN or in the cloud).
+- [`mobile-ui/`](mobile-ui): the shared HTML/CSS/JS interface shown by both phone apps.
+- [`ios/`](ios): the iOS speaker app (Swift, WKWebView) and the `AppXCore` Swift package.
+- [`android/`](android): the Android speaker app (Kotlin, WebView) and the `:core` module.
+- [`simulator/`](simulator): a development tool. It provides:
+  - venues with terrain, buildings, echoes, and noise (the hill, garden, festival, countryside, and plain);
+  - simulated phones running the real mobile UI;
+  - an embedded helper for testing the DJ app.
+
+  Its measured results are in [`simulator/RESULTS.md`](simulator/RESULTS.md).
+- [`docs/`](docs): the contracts. They cover the synchronization protocol, calibration and alignment ([`PROTOCOL.md`](docs/PROTOCOL.md)), the web↔native bridge ([`BRIDGE.md`](docs/BRIDGE.md)), the exploratory sound-propagation model ([`P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)), and the reference maps ([`graph/`](docs/graph/README.md)).
+
+## Try it
+
+The JavaScript parts need Node 24 or later. The iOS and Android apps need Xcode and Android Studio; see [`AGENTS.md`](AGENTS.md#build-run-test-debug-and-release).
+
+Install the dependencies from the repository root:
+
+```bash
+npm ci
+```
+
+Run the typechecks and tests in every workspace:
+
+```bash
+npm run check
+```
+
+Start the venue simulator. Its dashboard is at http://127.0.0.1:8790.
+
+```bash
+npm start -w appx-simulator
+```
+
+Start the 500-speaker plain instead:
+
+```bash
+npm run start:plain -w appx-simulator
+```
+
+Run the DJ app:
+
+```bash
+npm start -w appx-dj-app
+```
+
+Contributors and AI agents: start with [`AGENTS.md`](AGENTS.md).
