@@ -16,6 +16,14 @@
 // - `offload`: as `hybrid`, but only elected feeders take the internet stream. Every other phone gets it
 //   over Bluetooth from feeders (forwarded at once), which takes the crowd's phones off the cell.
 //
+// Adaptive bitrate (`network.adaptive`, PROTOCOL §10.6): the DJ app encodes a ladder of rungs with the
+// same frames, so any rung of a frame plays in its place and a switch never moves a phone's delay. Each
+// phone on a cell steps between rungs once a window from what a receiver can observe (frames missing,
+// and its median delay rising over the lowest it has seen, the cell's queue; a long run of missing frames
+// is an outage, not congestion): down fast, up one rung after clean windows, and the cell's load follows the rungs its subscribers take. The Bluetooth mesh carries one
+// rung, the highest that keeps every radio's offered load under `meshLoad`, so repairs stay
+// interchangeable; phones on the mesh take no more than it over their cell.
+//
 // Internet transport: `tcp` is the helper's WebSocket fan-out today (a lost packet is retransmitted after
 // a timeout and holds every frame behind it); `datagram` sends frames unordered (QUIC or WebRTC-style):
 // a lost frame is asked for again once, and holds nothing else back. Either way Opus conceals up to
@@ -65,15 +73,59 @@ export interface BluetoothSpec {
   repairAfterS: number;
   /** Hops from the DJ laptop within which phones forward its frames at once (the booth seed). */
   seedHops: number;
+  /**
+   * Application throughput one radio gives the mesh, kbit/s, shared by everything it sends (an assumption:
+   * BLE 2M PHY between phones carries about 0.7–1.4 Mbit/s of L2CAP data on quiet air, less in a crowd).
+   */
+  capacityKbps: number;
 }
+
+/** Bytes a Bluetooth packet adds to a frame: L2CAP and ATT headers, a sequence number. */
+export const BLUETOOTH_HEADER_BYTES = 12;
+/** A radio's offered load is capped here for its queueing delay; beyond 1 the excess is dropped. */
+const MAX_QUEUED_LOAD = 0.95;
+
+/** Adaptive bitrate (PROTOCOL §10.6): the ladder, and how each phone's controller and the mesh choose a rung. */
+export interface AdaptiveBitrate {
+  /** The rungs the DJ app encodes, kbit/s, highest first; every rung has the same frames and timestamps. */
+  ladderKbps: number[];
+  /** The rung a phone starts at (then climbs as its cell allows), kbit/s. */
+  startKbps: number;
+  /** How often a phone's controller decides, seconds. */
+  windowS: number;
+  /**
+   * Step down one rung when a window loses this share of its frames (congestion's losses: a weak signal's
+   * steady few percent are not helped by a lower rung) ...
+   */
+  downLoss: number;
+  /** ... or its median delay rises this far over the lowest delay the phone has seen (the cell's queue), seconds. */
+  downRiseS: number;
+  /**
+   * Step up one rung after this many clean windows in a row (losses under a quarter, rise under half of the
+   * above), up to twice as many, drawn per phone so a cell's phones do not climb together. Twice the
+   * losses or the rise steps down two rungs at once.
+   */
+  upAfterWindows: number;
+  /** Missing frames in a row this long are an outage (a handover), not congestion: the window holds its rung, seconds. */
+  outageS: number;
+  /** The mesh carries the highest rung whose air time keeps every radio's offered load under this. */
+  meshLoad: number;
+}
+
+/** The ladder and controller the simulator proposes: Opus 128 down to 32 kbit/s, deciding every second. */
+export const DEFAULT_ADAPTIVE: AdaptiveBitrate = {
+  ladderKbps: [128, 96, 64, 48, 32], startKbps: 64, windowS: 1, downLoss: 0.1, downRiseS: 0.05, upAfterWindows: 5, outageS: 0.3, meshLoad: 0.8,
+};
 
 export interface NetworkSpec {
   /** The delivery and internet transport the simulation starts with. */
   mode: DeliveryMode;
   transport: Transport;
-  /** Opus frame, seconds, and stream bitrate, kbit/s. */
+  /** Opus frame, seconds, and stream bitrate, kbit/s (the top rung with adaptive bitrate). */
   frameS: number;
   bitrateKbps: number;
+  /** Adaptive bitrate; absent or null: one stream at `bitrateKbps` for everyone. */
+  adaptive?: AdaptiveBitrate | null;
   /** From the start of a frame's capture to its packet leaving the DJ app (frame + encoder look-ahead). */
   encodeS: number;
   decodeS: number;
@@ -117,6 +169,19 @@ export interface DeliveryDevice {
   minDelayS: number | null;
   /** Share of played frames whose first copy came over Bluetooth. */
   viaBluetooth: number;
+  /**
+   * Its radio's offered load: the air time the frames it would send need, as a share of
+   * `capacityKbps` (above 1 it drops the excess); 0 off the mesh.
+   */
+  bluetoothLoad: number;
+  /**
+   * The bitrate it received over the played part: the rung most of its arrived frames came at, and their
+   * mean, kbit/s (the stream's bitrate without adaptive bitrate).
+   */
+  kbps: number;
+  meanKbps: number;
+  /** How often its controller changed rung while playing, a minute (0 without adaptive bitrate or a cell). */
+  rungSwitchesPerMinute: number;
 }
 
 export interface CellLoad {
@@ -141,6 +206,17 @@ export interface DeliveryRun {
   cells: CellLoad[];
   /** Bluetooth links, by device id (`host` for the DJ laptop). */
   links: Array<[string, string]>;
+  /**
+   * Frames each mesh node (`host` for the DJ laptop) sent over Bluetooth, over the whole run: an eager
+   * node pushes each frame to every neighbour that did not have it yet when it got it; a repairing node
+   * sends it only where its repair is the neighbour's first copy. Air time, not latency: the model's hop
+   * time grows with the load it offers (`bluetoothLoad`), and an overloaded radio drops what it cannot send.
+   */
+  bluetoothSends: Map<string, number>;
+  /** Each mesh node's offered load (see `DeliveryDevice.bluetoothLoad`), by id (`host` for the DJ laptop). */
+  bluetoothLoad: Map<string, number>;
+  /** The rung the mesh carried, kbit/s; null without adaptive bitrate or a mesh. */
+  meshKbps: number | null;
   computeMs: number;
 }
 
@@ -174,9 +250,22 @@ export const HOST_NODE = 'host';
 export function simulateDelivery(
   scene: Scene,
   network: NetworkSpec,
-  options: { deviceIds: readonly string[]; mode: DeliveryMode; transport?: Transport },
+  options: { deviceIds: readonly string[]; mode: DeliveryMode; transport?: Transport; meshKbps?: number },
 ): DeliveryRun {
   const started = performance.now();
+  const adaptive = options.mode === 'ideal' ? null : network.adaptive ?? null;
+  const usesMesh = options.mode === 'hybrid' || options.mode === 'offload';
+  if (adaptive && usesMesh && options.meshKbps === undefined) {
+    // The mesh's rung: from every radio's offered load at the top rung, which scales with its packets.
+    const ladder = adaptive.ladderKbps;
+    const top = simulateDelivery(scene, network, { ...options, meshKbps: ladder[0]! });
+    const maxLoad = Math.max(0, ...top.bluetoothLoad.values());
+    const fits = ladder.find((kbps) => maxLoad * packetBytes(kbps, network.frameS) / packetBytes(ladder[0]!, network.frameS) <= adaptive.meshLoad);
+    const meshKbps = fits ?? ladder.at(-1)!;
+    if (meshKbps === ladder[0]) return top;
+    const run = simulateDelivery(scene, network, { ...options, meshKbps });
+    return { ...run, computeMs: run.computeMs + top.computeMs };
+  }
   const { mode } = options;
   const transport = options.transport ?? network.transport;
   const f = network.frameS;
@@ -202,23 +291,67 @@ export function simulateDelivery(
     electFeeders(links, neighbours).forEach((value, index) => { feeder[index] = value; subscribes[index] = value && links[index]!.cell !== null; });
   }
 
-  // Per cell: its subscribers and load over time.
+  // The rungs: one stream without adaptive bitrate. A phone on the mesh takes no more than its rung.
+  const ladder = adaptive ? adaptive.ladderKbps : [network.bitrateKbps];
+  const meshKbps = usesMesh ? options.meshKbps ?? ladder[0]! : null;
+  const capOf = (index: number) => (meshKbps !== null && neighbours[index + 1]!.length > 0 ? meshKbps : Infinity);
+  const startKbps = adaptive?.startKbps ?? ladder[0]!;
+  const rung = links.map((_, index) => Math.max(0, ladder.findIndex((kbps) => kbps <= Math.min(startKbps, capOf(index)))));
+  const rungAt = links.map(() => new Float64Array(frames).fill(ladder[0]!));
+  const switches = new Array<number>(links.length).fill(0);
+
+  // Per cell: its subscribers, and its load over time from the rungs they take, window by window (one
+  // window for the whole run without adaptive bitrate).
+  const windowFrames = adaptive ? Math.max(1, Math.round(adaptive.windowS / f)) : frames;
+  const windows = Math.max(1, Math.ceil(frames / windowFrames));
   const cellLoad = new Map<string, CellLoad>();
   const subscribersOf = new Map<string, number>();
+  const cellKbps = new Map(network.cells.map((cell) => [cell.id, new Float64Array(windows)]));
   links.forEach((link, index) => {
     if (link.cell && subscribes[index] && mode !== 'ideal') subscribersOf.set(link.cell.id, (subscribersOf.get(link.cell.id) ?? 0) + 1);
   });
-  const loadAt = (cell: CellSite, t: number): number => {
+  /** The load on `cell` at time `t`, for a frame `n` (its window sets the stream's share). */
+  const loadAt = (cell: CellSite, t: number, n: number): number => {
     let load = cell.backgroundLoad + 0.03 * Math.sin((2 * Math.PI * t) / 37 + hashSeed(cell.id, 1) % 7);
     for (const rush of cell.rushes) if (t >= rush.startS && t < rush.startS + rush.durationS) load += rush.load;
-    load += ((subscribersOf.get(cell.id) ?? 0) * network.bitrateKbps * OVERHEAD) / (cell.capacityMbps * 1000);
+    load += (cellKbps.get(cell.id)![Math.min(windows - 1, Math.floor(n / windowFrames))]! * OVERHEAD) / (cell.capacityMbps * 1000);
     return Math.min(0.995, Math.max(0, load));
   };
+
+  // Internet arrivals, per phone, relative to each frame's capture start, window by window: every
+  // phone's controller decides its next window's rung from this one's arrivals.
+  const internet = links.map(() => new Float64Array(frames).fill(Infinity));
+  const states = links.map((link, index) => (mode === 'ideal' || !link.cell || !subscribes[index] ? null : {
+    random: mulberry32(hashSeed(`internet:${link.device.id}`, scene.seed)),
+    cell: link.cell,
+    dropouts: dropoutsFor(scene, network, link.device.id, frames * f),
+    extra: (1 - link.signal) * 0.08,
+    previous: -Infinity,
+    floor: Infinity,
+    clean: 0,
+    // Phones on one cell must not climb together, or they congest it together: each waits its own
+    // number of clean windows, from `upAfterWindows` to twice it.
+    upAfter: adaptive ? adaptive.upAfterWindows + (hashSeed(`abr:${link.device.id}`, scene.seed) % (adaptive.upAfterWindows + 1)) : 0,
+  }));
+  for (let w = 0; w < windows; w++) {
+    const first = w * windowFrames;
+    const last = Math.min(frames, first + windowFrames);
+    for (const kbps of cellKbps.values()) kbps[w] = 0;
+    states.forEach((state, index) => {
+      if (state) cellKbps.get(state.cell.id)![w]! += ladder[rung[index]!]!;
+    });
+    states.forEach((state, index) => {
+      rungAt[index]!.fill(ladder[rung[index]!]!, first, last);
+      if (!state) return;
+      internetFrames(index, state, first, last);
+      if (adaptive) adapt(index, state, first, last, adaptive);
+    });
+  }
   for (const cell of network.cells) {
     let sum = 0;
     let peak = 0;
     for (let n = 0; n < frames; n += 5) {
-      const load = loadAt(cell, n * f);
+      const load = loadAt(cell, n * f, n);
       sum += load;
       peak = Math.max(peak, load);
     }
@@ -228,18 +361,51 @@ export function simulateDelivery(
     });
   }
 
-  // Internet arrivals, per phone, relative to each frame's capture start.
-  const internet = links.map((link, index) => {
-    const arrivals = new Float64Array(frames).fill(Infinity);
-    if (mode === 'ideal' || !link.cell || !subscribes[index]) return arrivals;
-    const random = mulberry32(hashSeed(`internet:${link.device.id}`, scene.seed));
-    const cell = link.cell;
-    const dropouts = dropoutsFor(scene, network, link.device.id, frames * f);
-    const extra = (1 - link.signal) * 0.08;
-    let previous = -Infinity;
-    for (let n = 0; n < frames; n++) {
+  type InternetState = NonNullable<(typeof states)[number]>;
+  /** A receiver's controller: down a rung on losses or a rising delay, up after clean windows, held through an outage. */
+  function adapt(index: number, state: InternetState, first: number, last: number, abr: AdaptiveBitrate): void {
+    const arrivals = internet[index]!.subarray(first, last);
+    let missing = 0;
+    let run = 0;
+    let longest = 0;
+    const delays: number[] = [];
+    for (const value of arrivals) {
+      if (Number.isFinite(value)) {
+        delays.push(value);
+        state.floor = Math.min(state.floor, value);
+        run = 0;
+      } else {
+        missing++;
+        longest = Math.max(longest, ++run);
+      }
+    }
+    if (longest * f >= abr.outageS || delays.length === 0) return;
+    delays.sort((a, b) => a - b);
+    const rise = delays[Math.floor(delays.length / 2)]! - state.floor;
+    const loss = missing / arrivals.length;
+    const before = rung[index]!;
+    if (loss >= abr.downLoss || rise >= abr.downRiseS) {
+      const steps = loss >= 2 * abr.downLoss || rise >= 2 * abr.downRiseS ? 2 : 1;
+      rung[index] = Math.min(ladder.length - 1, before + steps);
+      state.clean = 0;
+    } else if (loss < abr.downLoss / 4 && rise < abr.downRiseS / 2) {
+      if (++state.clean >= state.upAfter && before > 0 && ladder[before - 1]! <= capOf(index)) {
+        rung[index] = before - 1;
+        state.clean = 0;
+      }
+    } else {
+      state.clean = 0;
+    }
+    if (rung[index] !== before && first >= measureFrames) switches[index]! += 1;
+  }
+
+  function internetFrames(index: number, state: InternetState, firstFrame: number, lastFrame: number): void {
+    const arrivals = internet[index]!;
+    const { random, cell, dropouts, extra } = state;
+    const link = links[index]!;
+    for (let n = firstFrame; n < lastFrame; n++) {
       const sent = n * f + network.encodeS + network.uplinkS;
-      const load = loadAt(cell, sent);
+      const load = loadAt(cell, sent, n);
       const queue = (SERVICE_S * load) / (1 - load);
       const rtt = 2 * (cell.baseLatencyS + extra) + queue;
       let latency = cell.baseLatencyS + extra + queue - Math.log(1 - random()) * (0.004 + 0.02 * load);
@@ -258,13 +424,12 @@ export function simulateDelivery(
       }
       if (transport === 'tcp') {
         // TCP delivers in order: a late frame holds every frame behind it.
-        arrival = Math.max(arrival, previous);
-        previous = arrival;
+        arrival = Math.max(arrival, state.previous);
+        state.previous = arrival;
       }
       arrivals[n] = arrival - n * f;
     }
-    return arrivals;
-  });
+  }
 
   // Earliest copy over any route, per frame: Dijkstra over the mesh from every internet arrival and
   // the laptop's seed. An eager node forwards a frame at once; any other repairs it later.
@@ -276,48 +441,89 @@ export function simulateDelivery(
     return mode === 'offload';
   });
   const availability = new Map<string, Float64Array>();
-  const viaBluetooth = new Array<number>(links.length).fill(0);
-  const best = links.map(() => new Float64Array(frames).fill(Infinity));
+  let viaBluetooth = new Array<number>(links.length).fill(0);
+  let best = links.map(() => new Float64Array(frames).fill(Infinity));
+  let sends = new Float64Array(nodes.length);
+  const offered = new Float64Array(nodes.length);
+  // The rung each phone's first copy of each frame came at.
+  let received = rungAt;
   if (mode === 'ideal') {
     for (const series of best) series.fill(network.encodeS);
   } else if (mode === 'internet') {
     links.forEach((_, index) => best[index]!.set(internet[index]!));
   } else {
-    const random = mulberry32(hashSeed('bluetooth', scene.seed));
-    const time = new Float64Array(nodes.length);
-    const bluetooth = new Uint8Array(nodes.length);
-    const heap = new MinHeap();
+    // Air time: every frame a radio sends occupies it for its packet's bits at the radio's capacity.
+    // A first pass counts what each node would send with idle radios; its offered load then sets a
+    // queueing wait (M/D/1) on every send it makes in the second pass, and above 1 it drops the excess.
     const bt = network.bluetooth;
-    for (let n = 0; n < frames; n++) {
-      time.fill(Infinity);
-      bluetooth.fill(0);
-      time[0] = network.encodeS + HOST_BLUETOOTH_S;
-      heap.push(time[0], 0);
-      links.forEach((_, index) => {
-        const arrival = internet[index]![n]!;
-        if (arrival < time[index + 1]!) {
-          time[index + 1] = arrival;
-          heap.push(arrival, index + 1);
-        }
+    const airS = (packetBytes(meshKbps ?? network.bitrateKbps, f) * 8) / (bt.capacityKbps * 1000);
+    const idle = meshPass(null);
+    idle.sends.forEach((count, node) => { offered[node] = (count * airS) / (frames * f); });
+    const loaded = meshPass(offered);
+    ({ best, viaBluetooth, sends } = loaded);
+    received = loaded.received;
+    function meshPass(load: Float64Array | null) {
+      const random = mulberry32(hashSeed('bluetooth', scene.seed));
+      const dropping = mulberry32(hashSeed('bluetooth-drops', scene.seed));
+      const wait = nodes.map((_, node) => {
+        const rho = Math.min(MAX_QUEUED_LOAD, load?.[node] ?? 0);
+        return (airS * rho) / (2 * (1 - rho));
       });
-      while (heap.size > 0) {
-        const [t, node] = heap.pop();
-        if (t > time[node]!) continue;
-        for (const next of neighbours[node]!) {
-          let hop = bt.hopS + bt.hopJitterS * random();
-          if (random() < bt.lossPerHop) hop += bt.hopS;
-          const arrival = t + (eager[node] ? 0 : bt.repairAfterS) + hop;
-          if (arrival < time[next]!) {
-            time[next] = arrival;
-            bluetooth[next] = 1;
-            heap.push(arrival, next);
+      const drop = nodes.map((_, node) => Math.max(0, 1 - 1 / Math.max(1, load?.[node] ?? 0)));
+      const via = new Array<number>(links.length).fill(0);
+      const first = links.map(() => new Float64Array(frames).fill(Infinity));
+      const copies = links.map(() => new Float64Array(frames));
+      const copyKbps = new Float64Array(nodes.length);
+      const sent = new Float64Array(nodes.length);
+      const time = new Float64Array(nodes.length);
+      const bluetooth = new Uint8Array(nodes.length);
+      const from = new Int32Array(nodes.length);
+      const heap = new MinHeap();
+      for (let n = 0; n < frames; n++) {
+        time.fill(Infinity);
+        bluetooth.fill(0);
+        from.fill(-1);
+        time[0] = network.encodeS + HOST_BLUETOOTH_S;
+        copyKbps[0] = meshKbps ?? network.bitrateKbps;
+        heap.push(time[0], 0);
+        links.forEach((_, index) => {
+          const arrival = internet[index]![n]!;
+          if (arrival < time[index + 1]!) {
+            time[index + 1] = arrival;
+            copyKbps[index + 1] = rungAt[index]![n]!;
+            heap.push(arrival, index + 1);
+          }
+        });
+        while (heap.size > 0) {
+          const [t, node] = heap.pop();
+          if (t > time[node]!) continue;
+          for (const next of neighbours[node]!) {
+            let hop = bt.hopS + bt.hopJitterS * random();
+            if (random() < bt.lossPerHop) hop += bt.hopS;
+            if (drop[node]! > 0 && dropping() < drop[node]!) continue;
+            const arrival = t + (eager[node] ? 0 : bt.repairAfterS) + wait[node]! + hop;
+            if (arrival < time[next]!) {
+              time[next] = arrival;
+              bluetooth[next] = 1;
+              from[next] = node;
+              copyKbps[next] = copyKbps[node]!;
+              heap.push(arrival, next);
+            }
           }
         }
+        for (let node = 0; node < nodes.length; node++) {
+          if (!Number.isFinite(time[node]!)) continue;
+          for (const next of neighbours[node]!) {
+            if (eager[node] ? time[next]! > time[node]! : from[next] === node) sent[node]! += 1;
+          }
+        }
+        links.forEach((_, index) => {
+          first[index]![n] = time[index + 1]!;
+          copies[index]![n] = copyKbps[index + 1]!;
+          if (n >= measureFrames && bluetooth[index + 1] && Number.isFinite(time[index + 1]!)) via[index]! += 1;
+        });
       }
-      links.forEach((_, index) => {
-        best[index]![n] = time[index + 1]!;
-        if (n >= measureFrames && bluetooth[index + 1] && Number.isFinite(time[index + 1]!)) viaBluetooth[index]! += 1;
-      });
+      return { best: first, viaBluetooth: via, sends: sent, received: copies };
     }
   }
 
@@ -343,6 +549,9 @@ export function simulateDelivery(
       lossFraction: round(lossFraction, 4),
       minDelayS: minDelay === null ? null : round(minDelay, 4),
       viaBluetooth: playFrames > 0 ? round(viaBluetooth[index]! / playFrames, 3) : 0,
+      bluetoothLoad: round(offered[index + 1]!, 3),
+      ...receivedKbps(series, received[index]!, measureFrames),
+      rungSwitchesPerMinute: playFrames > 0 ? round(switches[index]! / ((playFrames * f) / 60), 2) : 0,
     };
   });
   const edges: Array<[string, string]> = [];
@@ -351,6 +560,9 @@ export function simulateDelivery(
   });
   return {
     mode, transport, frameS: f, measureFrames, playFrames, devices, availability, cells: [...cellLoad.values()], links: edges,
+    bluetoothSends: new Map(nodes.map((node, index) => [node.id, sends[index]!])),
+    bluetoothLoad: new Map(nodes.map((node, index) => [node.id, round(offered[index]!, 3)])),
+    meshKbps: adaptive ? meshKbps : null,
     computeMs: Math.round(performance.now() - started),
   };
 }
@@ -415,6 +627,28 @@ export function freezeIntervals(run: DeliveryRun, network: NetworkSpec, device: 
     }
   }
   return intervals;
+}
+
+/** A frame's Bluetooth packet at a bitrate: its share of the stream plus headers, bytes. */
+function packetBytes(kbps: number, frameS: number): number {
+  return (kbps * 1000 * frameS) / 8 + BLUETOOTH_HEADER_BYTES;
+}
+
+/** The rung most of a phone's played frames that arrived came at, and their mean, kbit/s. */
+function receivedKbps(series: Float64Array, kbps: Float64Array, from: number): { kbps: number; meanKbps: number } {
+  const counts = new Map<number, number>();
+  let sum = 0;
+  let arrived = 0;
+  for (let n = from; n < series.length; n++) {
+    if (!Number.isFinite(series[n]!)) continue;
+    const rate = kbps[n]!;
+    counts.set(rate, (counts.get(rate) ?? 0) + 1);
+    sum += rate;
+    arrived++;
+  }
+  if (arrived === 0) return { kbps: kbps[from] ?? 0, meanKbps: 0 };
+  const most = [...counts].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]![0];
+  return { kbps: most, meanKbps: round(sum / arrived, 1) };
 }
 
 function phoneLink(scene: Scene, network: NetworkSpec, device: Device): PhoneLink {

@@ -53,6 +53,32 @@ describe('normalizeSnapshot', () => {
     });
     assert.deepEqual(normalizeSnapshot(undefined), { location: 'unavailable', sets: [], joined: null });
   });
+
+  test('keeps the silent sync states', () => {
+    for (const sync of ['covered', 'standby', 'no_signal']) {
+      assert.equal(normalizeSnapshot({ location: 'ready', sets: [], joined: { ...near, sync } }).joined.sync, sync);
+    }
+  });
+
+  test('details: keeps known facts, nulls out-of-range values, and drops unknown fields', () => {
+    const joined = normalizeSnapshot({ location: 'ready', sets: [], joined: { ...near, sync: 'in_sync', details: {
+      playback: { afterStageMs: 1400, timing: 'relay', softerDb: 6, x: 1 },
+      delivery: { route: 'both', codec: '  Opus  ', kbps: 64, latencyMs: -3, bluetoothPercent: 140, lossPercent: 0.4, dropoutsPerMinute: 'often' },
+      room: { noiseDb: 58, speakersHeard: 2.5, audio: [1, 2] },
+      location: { x: 1, y: 2 },
+    } } }).joined;
+    assert.deepEqual(joined.details, {
+      playback: { afterStageMs: 1400, timing: 'relay', softerDb: 6 },
+      delivery: { route: 'both', codec: 'Opus', kbps: 64, latencyMs: null, bluetoothPercent: null, lossPercent: 0.4, dropoutsPerMinute: null },
+      room: { noiseDb: 58, speakersHeard: null },
+    });
+    const partial = normalizeSnapshot({ location: 'ready', sets: [], joined: { ...near, sync: 'in_sync', details: { playback: 'soon', delivery: { route: 'carrier pigeon', codec: 'x'.repeat(40) } } } }).joined.details;
+    assert.equal(partial.playback, null);
+    assert.equal(partial.room, null);
+    assert.equal(partial.delivery.route, null);
+    assert.equal(partial.delivery.codec.length, 16);
+    assert.equal('details' in normalizeSnapshot({ location: 'ready', sets: [], joined: { ...near } }).joined, false);
+  });
 });
 
 describe('createPartySource', () => {
@@ -178,7 +204,9 @@ describe('preview party', () => {
     await preview.join('k7m2qx');
     assert.equal((await preview.nearby()).joined.sync, 'joining');
     time = 10_000;
-    assert.equal((await preview.nearby()).joined.sync, 'in_sync');
+    const playing = await preview.nearby();
+    assert.equal(playing.joined.sync, 'in_sync');
+    assert.ok(normalizeSnapshot(playing).joined.details.delivery.route);
     await preview.leave();
     assert.equal((await preview.nearby()).joined, null);
     await assert.rejects(preview.join('ZZZZZZ'), (error) => error.code === 'session_not_found');

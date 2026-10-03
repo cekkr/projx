@@ -64,9 +64,25 @@ test('the booth aligns through the helper planner: plans verified, acknowledged,
   const state = await response.json() as { phones: Record<string, { sync: string; sessionCode: string | null }> };
   for (const [id, phone] of Object.entries(state.phones)) {
     if (!phone.sessionCode) continue;
-    const expected = accepted.includes(id) ? 'in_sync' : 'calibrating';
+    // Silent phones say why (BRIDGE §4): silenced by the planner, covered by the PA, or still waiting.
+    const plannerState = view.devices[id]?.plannerState;
+    const expected = ['excluded', 'incoherent', 'infeasible'].includes(plannerState ?? '') ? 'standby'
+      : accepted.includes(id) ? 'in_sync' : plannerState === 'late' ? 'covered' : 'calibrating';
     await eventually(() => simulation.state().phones as Record<string, { sync: string }>, (phones) => phones[id]!.sync === expected);
   }
+
+  // A playing phone's sound check: its plan, its delivery, and what its microphone heard (BRIDGE §4).
+  const playing = accepted.find((id) => id !== 'pa')!;
+  const details = simulation.details(playing)!;
+  const plan = view.devices[playing]!;
+  assert.ok(details.playback, JSON.stringify(details));
+  assert.ok(Math.abs(details.playback.afterStageMs - plan.targetDelayMs!) < 0.1, JSON.stringify([details.playback, plan]));
+  assert.ok(details.playback.timing === 'stage' || details.playback.timing === 'wavefront');
+  assert.ok(details.playback.softerDb !== null && details.playback.softerDb >= 0);
+  assert.equal(details.delivery?.codec, 'Opus');
+  assert.ok(details.room && details.room.speakersHeard! >= 1, JSON.stringify(details.room));
+  const nearby = simulation.nearby(playing).joined as { details?: unknown };
+  assert.deepEqual(nearby.details, details);
   const field = await fetch(`${simulator.url}api/field?mode=planned`);
   assert.equal(field.status, 200);
   assert.equal(((await field.json()) as { toneDb: number[] }).toneDb.length, 80 * 60);

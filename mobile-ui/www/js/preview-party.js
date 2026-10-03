@@ -11,6 +11,12 @@ const PREVIEW_SETS = [
 const LOCATING_MS = 1_500;
 const CALIBRATING_AFTER_MS = 1_500;
 const IN_SYNC_AFTER_MS = 4_500;
+/** Canned sound check (docs/BRIDGE.md §4 `details`), shown once the preview phone plays. */
+const PREVIEW_DETAILS = {
+  playback: { afterStageMs: 142, timing: 'wavefront', softerDb: 0 },
+  delivery: { route: 'both', codec: 'Opus', kbps: 64, latencyMs: 118, bluetoothPercent: 35, lossPercent: 0.4, dropoutsPerMinute: 0 },
+  room: { noiseDb: 58, speakersHeard: 4 },
+};
 
 export function createPreviewParty({ now = () => performance.now() } = {}) {
   const startedAt = now();
@@ -28,7 +34,8 @@ export function createPreviewParty({ now = () => performance.now() } = {}) {
       const sets = PREVIEW_SETS.map((set) => (set === joined.set ? { ...set, speakerCount: set.speakerCount + 1 } : set));
       const elapsed = now() - joined.at;
       const sync = elapsed < CALIBRATING_AFTER_MS ? 'joining' : elapsed < IN_SYNC_AFTER_MS ? 'calibrating' : 'in_sync';
-      return { location: 'ready', sets, joined: { ...sets.find((set) => set.sessionCode === joined.set.sessionCode), sync, peerMap: { nearby: [
+      return { location: 'ready', sets, joined: { ...sets.find((set) => set.sessionCode === joined.set.sessionCode), sync,
+        ...(sync === 'in_sync' ? { details: PREVIEW_DETAILS } : {}), peerMap: { nearby: [
         { peerId: 'preview-near-1', name: 'Alex', sync },
         { peerId: 'preview-near-2', name: 'Sam', sync },
       ], fartherCount: Math.max(0, joined.set.speakerCount - 2), unlocatedCount: 0 } } };

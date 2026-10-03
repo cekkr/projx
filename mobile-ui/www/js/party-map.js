@@ -1,7 +1,7 @@
 import { normalizePeerMap } from './party.js';
 
-/** A covered phone is silent on purpose (the PA reaches its listeners first), not busy. */
-const syncTone = (sync) => sync === 'in_sync' ? 'live' : sync === 'covered' ? 'neutral' : 'busy';
+/** Covered and standing-by phones are silent on purpose (someone else reaches their listeners), not busy. */
+const syncTone = (sync) => sync === 'in_sync' ? 'live' : sync === 'covered' || sync === 'standby' ? 'neutral' : 'busy';
 
 /** Schematic topology only: anonymous before joining; nearby detail and aggregates afterwards. */
 export function mobileNetwork(snapshot, selectedCode = null) {

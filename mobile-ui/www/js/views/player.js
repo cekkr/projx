@@ -1,7 +1,7 @@
 import { createNetworkGraph } from '../network-graph.js';
 import { mobileNetwork, selectedParty } from '../party-map.js';
 import { h } from '../dom.js';
-import { describeError, formatDistance } from '../format.js';
+import { describeError, detailRows, formatDistance, softerHint } from '../format.js';
 import { describePlayer, POLL_INTERVAL_MS } from '../party.js';
 
 const SYNC_LABELS = {
@@ -10,6 +10,9 @@ const SYNC_LABELS = {
   in_sync: 'In sync',
   // Late for the stage's wavefront (docs/PROTOCOL.md §10.2): silent on purpose, not waiting.
   covered: 'Near the stage — the PA covers you here',
+  // Silenced by the planner (docs/BRIDGE.md §4): someone else plays for these listeners.
+  standby: 'Standing by — a speaker next to you plays for your group',
+  no_signal: "Weak connection — the music can't reach this phone in time",
 };
 
 /**
@@ -31,6 +34,10 @@ export function renderPlayer(root, { party, player }) {
     }
   });
   const hero = h('section', { class: 'hero party-map' }, heroBody, graph.element, mapNote, selection, connectButton);
+  const detailList = h('dl', { class: 'details' });
+  const detailSection = h('section', { class: 'card sound-check', 'aria-label': 'Sound check' },
+    h('h2', {}, 'Sound check'), detailList,
+    h('p', { class: 'muted' }, 'Measured by your phone and the party. Nothing here needs setting.'));
   const setList = h('ul', { class: 'sets' });
   const nearbySection = h('section', {}, h('h2', {}, 'Nearby parties'), setList,
     h('p', { class: 'muted' }, "Every phone that joins stretches its party's reach."));
@@ -151,6 +158,7 @@ export function renderPlayer(root, { party, player }) {
   // Rebuild only when the content changes, so a tap is never lost to a redraw between polls.
   let heroKey = '';
   let setsKey = '';
+  let detailsKey = '';
 
   function draw() {
     const phase = unsupported ? 'unsupported' : snapshot ? describePlayer(snapshot, player).phase : 'locating';
@@ -181,6 +189,13 @@ export function renderPlayer(root, { party, player }) {
     codeForm.querySelector('button').disabled = !!pendingCode || leaving;
     nearbySection.hidden = !!snapshot?.joined || unsupported || !snapshot || snapshot.sets.length === 0;
     codeSection.hidden = unsupported;
+    const rows = snapshot?.joined && !leaving ? detailRows(snapshot.joined.details) : [];
+    detailSection.hidden = rows.length === 0;
+    const nextDetailsKey = JSON.stringify(rows);
+    if (nextDetailsKey !== detailsKey) {
+      detailsKey = nextDetailsKey;
+      detailList.replaceChildren(...rows.flatMap((row) => [h('dt', {}, row.label), h('dd', {}, row.value)]));
+    }
     const nextSetsKey = snapshot ? JSON.stringify([snapshot.sets, snapshot.joined?.sessionCode, pendingCode, target?.sessionCode]) : '';
     if (nextSetsKey !== setsKey) {
       setsKey = nextSetsKey;
@@ -198,10 +213,12 @@ export function renderPlayer(root, { party, player }) {
           h('p', { class: 'muted' }, "Finding and joining parties nearby isn't in this version of AppX yet.")];
       case 'joined': {
         const joined = snapshot.joined;
+        const hint = joined.sync === 'in_sync' ? softerHint(joined.details) : null;
         return [
           h('p', { class: 'eyebrow' }, "You're a speaker at"),
           h('p', { class: 'hero-title' }, joined.name),
           h('p', { class: 'sync', 'data-sync': joined.sync }, SYNC_LABELS[joined.sync]),
+          ...(hint ? [h('p', { class: 'hint' }, hint)] : []),
           h('p', { class: 'muted' }, speakerCount(joined.speakerCount)),
         ];
       }
@@ -264,6 +281,7 @@ export function renderPlayer(root, { party, player }) {
       h('a', { class: 'icon-link', href: '#/settings', 'aria-label': 'Settings' }, '•••')),
     hero,
     status,
+    detailSection,
     nearbySection,
     codeSection,
   );

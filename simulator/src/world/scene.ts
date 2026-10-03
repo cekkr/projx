@@ -416,14 +416,14 @@ export function hillScene(): Scene {
 /**
  * The §10 delivery defaults: 20 ms Opus frames at 128 kbit/s, a 3 s budget, phones' bounds covering
  * 99.5 % of 30 s of measured frames, then 60 s of play. Bluetooth in a crowd: 20 m (30 m from the DJ
- * laptop), four links each, 25 ms a hop.
+ * laptop), four links each, 25 ms a hop, 700 kbit/s of air time per radio.
  */
 export function defaultNetwork(mode: NetworkSpec['mode'], cells: NetworkSpec['cells']): NetworkSpec {
   return {
     mode, transport: 'tcp', frameS: 0.02, bitrateKbps: 128, encodeS: 0.0265, decodeS: 0.005, uplinkS: 0.025, marginS: 0.02,
     boundQuantile: 0.995, maxDelayS: 3, cells,
     dropouts: { perMinute: 0.4, minS: 0.5, maxS: 2.5 },
-    bluetooth: { rangeM: 20, hostRangeM: 30, degree: 4, hopS: 0.025, hopJitterS: 0.015, lossPerHop: 0.05, repairAfterS: 0.06, seedHops: 3 },
+    bluetooth: { rangeM: 20, hostRangeM: 30, degree: 4, hopS: 0.025, hopJitterS: 0.015, lossPerHop: 0.05, repairAfterS: 0.06, seedHops: 3, capacityKbps: 700 },
     measureS: 30, playS: 60,
   };
 }

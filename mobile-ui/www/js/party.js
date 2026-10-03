@@ -61,7 +61,7 @@ export function createPartySource(bridge, { preview = createPreviewParty } = {})
 }
 
 const LOCATION_STATES = new Set(['searching', 'ready', 'denied', 'unavailable']);
-const SYNC_STATES = new Set(['joining', 'calibrating', 'in_sync', 'covered']);
+const SYNC_STATES = new Set(['joining', 'calibrating', 'in_sync', 'covered', 'standby', 'no_signal']);
 
 /** Keeps only well-formed fields so a partial or newer native reply cannot break the screen. */
 export function normalizeSnapshot(value) {
@@ -71,7 +71,41 @@ export function normalizeSnapshot(value) {
   return {
     location,
     sets,
-    joined: joined && { ...joined, ...(value.joined.peerMap ? { peerMap: normalizePeerMap(value.joined.peerMap, location) } : {}), sync: SYNC_STATES.has(value.joined.sync) ? value.joined.sync : 'joining' },
+    joined: joined && { ...joined, ...(value.joined.peerMap ? { peerMap: normalizePeerMap(value.joined.peerMap, location) } : {}),
+      ...(value.joined.details ? { details: normalizeDetails(value.joined.details) } : {}),
+      sync: SYNC_STATES.has(value.joined.sync) ? value.joined.sync : 'joining' },
+  };
+}
+
+const TIMINGS = new Set(['stage', 'wavefront', 'relay']);
+const ROUTES = new Set(['internet', 'bluetooth', 'both', 'offline']);
+
+/**
+ * Keeps only well-formed fields of a joined phone's `details` (docs/BRIDGE.md §4): facts native measured
+ * or planned, for display. Out-of-range values become null, so the screen never shows a made-up value.
+ */
+export function normalizeDetails(value) {
+  const number = (n, min = 0, max = Infinity) => Number.isFinite(n) && n >= min && n <= max ? n : null;
+  const playback = value?.playback, delivery = value?.delivery, room = value?.room;
+  return {
+    playback: playback && typeof playback === 'object' ? {
+      afterStageMs: number(playback.afterStageMs, 0, 60_000),
+      timing: TIMINGS.has(playback.timing) ? playback.timing : null,
+      softerDb: number(playback.softerDb, 0, 200),
+    } : null,
+    delivery: delivery && typeof delivery === 'object' ? {
+      route: ROUTES.has(delivery.route) ? delivery.route : null,
+      codec: typeof delivery.codec === 'string' && delivery.codec.trim() ? delivery.codec.trim().slice(0, 16) : null,
+      kbps: number(delivery.kbps, 0, 100_000),
+      latencyMs: number(delivery.latencyMs, 0, 60_000),
+      bluetoothPercent: number(delivery.bluetoothPercent, 0, 100),
+      lossPercent: number(delivery.lossPercent, 0, 100),
+      dropoutsPerMinute: number(delivery.dropoutsPerMinute, 0, 10_000),
+    } : null,
+    room: room && typeof room === 'object' ? {
+      noiseDb: number(room.noiseDb, 0, 200),
+      speakersHeard: Number.isSafeInteger(room.speakersHeard) && room.speakersHeard >= 0 ? room.speakersHeard : null,
+    } : null,
   };
 }
 

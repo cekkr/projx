@@ -541,6 +541,7 @@ function renderDelivery() {
   const s = delivery.summary;
   const stats = [
     [`${delivery.mode} · ${delivery.transport}`, 'Delivery · internet transport'],
+    [delivery.bitrate === 'adaptive' ? `adaptive${delivery.meshKbps === null ? '' : ` · mesh ${delivery.meshKbps}`}` : 'fixed', 'Bitrate (mesh rung, kbit/s)'],
     [`${s.playing} / ${s.phones}`, 'Phones playing'],
     [String(s.late), 'Late (the PA covers them)'],
     [String(s.undelivered), 'Undelivered (too lossy, no Bluetooth)'],
@@ -624,6 +625,7 @@ function renderDevicePanel() {
     items.push(
       ['Delivery (§10)', `${delivered.route}${delivered.cellId ? ` via ${delivered.cellId} (signal ${delivered.signal})` : ''}, ${delivered.bluetoothNeighbours} Bluetooth links${delivered.hopsFromHost === null ? '' : `, ${delivered.hopsFromHost} hops from the DJ laptop`}`],
       ['Earliest delay', delivered.minDelayS === null ? `none (loses ${Math.round(delivered.lossFraction * 100)} %)` : `${(delivered.minDelayS * 1000).toFixed(0)} ms (bound ${(delivered.boundS * 1000).toFixed(0)} ms)`],
+      ['Stream', `${delivered.kbps} kbit/s most of the time (mean ${delivered.meanKbps}), ${delivered.rungSwitchesPerMinute} rung changes a minute`],
       ['PA wavefront here', delivered.wavefrontMs === null ? '—' : `${delivered.wavefrontMs.toFixed(1)} ms, ${delivered.distanceM} m from the PA`],
       ['Plays at', delivered.plannedMs === null ? `silent (${delivered.state ?? 'no plan'})` : `${delivered.plannedMs.toFixed(1)} ms (${delivered.state}), ${delivered.freezes} freezes, ${(delivered.frozenFraction * 60).toFixed(2)} s/min frozen`],
     );
@@ -710,6 +712,7 @@ function buildSettings() {
     h('label', { class: 'check' }, check('outputCheck', state.settings.outputCheck), 'Output check per band when a device joins'),
     h('label', {}, 'Program delivery (§10)', select('delivery', { ideal: 'Ideal (instant)', internet: 'Internet only', hybrid: 'Internet + Bluetooth repair', offload: 'Bluetooth offload (feeders)' }, state.settings.delivery)),
     h('label', {}, 'Internet transport', select('transport', { tcp: 'TCP (WebSocket fan-out)', datagram: 'Datagrams (QUIC/WebRTC-style)' }, state.settings.transport)),
+    h('label', {}, 'Bitrate', select('bitrate', { fixed: 'One stream (the network\'s bitrate)', adaptive: 'Adaptive ladder 128–32 kbit/s (§10.6)' }, state.settings.bitrate)),
     h('label', {}, 'Calibration signal', select('calibrationMode', { announce: 'Coded announces (shared slots)', probe: 'One probe per slot', oracle: 'Oracle (large venues)' }, scene.calibrationMode)),
     h('label', { class: 'check' }, check('dopplerSearch', scene.dopplerSearch), 'Doppler search for moving devices'),
     h('label', {}, 'Announce slots', number('announceSlots', scene.announceSlots, 1, 6)),

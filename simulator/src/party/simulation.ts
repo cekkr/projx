@@ -11,13 +11,14 @@ import type { Dsp } from 'appx-dsp';
 import { describePlayer, normalizeSnapshot } from 'appx-mobile-ui/party';
 import { isSessionCode } from 'appx-node-helper/protocol';
 import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'appx-node-helper/spatial';
+import { measureAmbience, type Ambience } from '../calibration/ambience.ts';
 import { bandNoiseDb } from '../calibration/render.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationOptions, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
 import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
 import {
-  DELIVERY_MODES, freezeIntervals, playbackStats, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
+  DEFAULT_ADAPTIVE, DELIVERY_MODES, freezeIntervals, playbackStats, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
 } from '../transport/delivery.ts';
 import { listenerTaps, renderResponses } from '../world/auralize.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
@@ -30,8 +31,30 @@ import { nearbySets, type PartyFootprint } from './reach.ts';
 import { privatePeerMap, type LocatedPeer } from './peer-map.ts';
 import { classifySpeakers, followFlow, type Following, type SpeakerWeight } from './weights.ts';
 
-/** `covered`: the planner found the phone late for the PA's wavefront (§10.2), so it stays silent. */
-export type SyncState = 'joining' | 'calibrating' | 'in_sync' | 'covered';
+/**
+ * docs/BRIDGE.md §4. `covered`: the planner found the phone late for the PA's wavefront (§10.2), so it
+ * stays silent; `standby`: the planner silenced it (another speaker plays for its listeners);
+ * `no_signal`: its delivery promises no delay at all.
+ */
+export type SyncState = 'joining' | 'calibrating' | 'in_sync' | 'covered' | 'standby' | 'no_signal';
+/** Planner states that silence a speaker because another plays for its listeners. */
+const SILENCED = new Set(['excluded', 'incoherent', 'infeasible']);
+/** Planner states a playing phone's screen names (BRIDGE §4 `details.playback.timing`). */
+const TIMINGS: Record<string, 'stage' | 'wavefront' | 'relay'> = { aligned: 'stage', wavefront: 'wavefront', relay: 'relay' };
+/** The program's codec as the phone's screen names it (PROTOCOL §10: Opus; the delivery model's frames). */
+const PROGRAM_CODEC = 'Opus';
+
+/** A joined phone's sound check (docs/BRIDGE.md §4 `details`). */
+export interface PhoneDetails {
+  playback: { afterStageMs: number; timing: 'stage' | 'wavefront' | 'relay' | null; softerDb: number | null } | null;
+  delivery: {
+    route: 'internet' | 'bluetooth' | 'both' | 'offline'; codec: string; kbps: number; latencyMs: number | null;
+    bluetoothPercent: number; lossPercent: number;
+    /** At the delay it plays; null when it does not play. */
+    dropoutsPerMinute: number | null;
+  } | null;
+  room: { noiseDb: number | null; speakersHeard: number | null } | null;
+}
 /** `planned`: the §9 delays the devices accepted from the planner. */
 export type PlaybackMode = 'planned' | 'estimated' | 'ideal' | 'none';
 export const PLAYBACK_MODES: readonly PlaybackMode[] = ['planned', 'estimated', 'ideal', 'none'];
@@ -72,6 +95,9 @@ export interface ListenView {
  * followers follow the leaders' flow in time and level (P2P model §51).
  */
 export type Weighting = 'every' | 'follow';
+/** `fixed`: one stream at the network's bitrate; `adaptive`: the ladder of PROTOCOL §10.6 (DEFAULT_ADAPTIVE). */
+export type Bitrate = 'fixed' | 'adaptive';
+export const BITRATES: readonly Bitrate[] = ['fixed', 'adaptive'];
 export const WEIGHTINGS: readonly Weighting[] = ['every', 'follow'];
 
 interface PhoneState {
@@ -144,12 +170,17 @@ export interface Settings {
   /** How the program reaches the phones, and over which internet transport (docs/PROTOCOL.md §10). */
   delivery: DeliveryMode;
   transport: Transport;
+  /** One stream for everyone, or adaptive bitrate (PROTOCOL §10.6). */
+  bitrate: Bitrate;
 }
 
 /** The booth party's program delivery as the simulator sees it (docs/PROTOCOL.md §10). */
 export interface DeliveryView {
   mode: DeliveryMode;
   transport: Transport;
+  bitrate: Bitrate;
+  /** The rung the Bluetooth mesh carried, kbit/s; null with one stream or no mesh. */
+  meshKbps: number | null;
   computeMs: number;
   summary: DeliverySummary;
   cells: DeliveryRun['cells'];
@@ -220,6 +251,8 @@ export class Simulation {
   #deliveryView: { version: number; status: AcousticStatus | null; view: DeliveryView } | null = null;
   #comparison: { version: number; outcomes: DeliveryOutcome[] } | null = null;
   #wavefront = new Map<string, number>();
+  /** Each phone's last ambience measurement, and the state version it was taken at. */
+  readonly #ambience = new Map<string, { version: number; ambience: Ambience }>();
   #terrainGrid: { nx: number; ny: number; heights: number[] } | null = null;
   #tick: ReturnType<typeof setInterval> | undefined;
   #stopped = false;
@@ -233,6 +266,7 @@ export class Simulation {
     this.settings = {
       autoPlayers: true, playback: 'planned', weighting: 'every', outputCheck: true,
       delivery: this.scene.network.mode, transport: this.scene.network.transport,
+      bitrate: this.scene.network.adaptive ? 'adaptive' : 'fixed',
     };
     if (options.outputCheck !== undefined) this.settings.outputCheck = options.outputCheck;
     for (const device of this.scene.devices) {
@@ -356,8 +390,13 @@ export class Simulation {
         // or, when following, once it follows the leaders' flow.
         const follows = this.#following() && this.#followers.has(id);
         const peerId = phone.peer?.peerId;
-        const late = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === peerId)?.state === 'late';
-        phone.sync = follows || phone.alignment?.status().state === 'accepted' ? 'in_sync' : late ? 'covered' : 'calibrating';
+        const state = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === peerId)?.state;
+        const delivery = this.#delivery?.devices.find((entry) => entry.deviceId === id);
+        const undelivered = this.settings.delivery !== 'ideal' && delivery !== undefined && delivery.boundS === null;
+        phone.sync = undelivered ? 'no_signal'
+          : state && SILENCED.has(state) ? 'standby'
+            : follows || phone.alignment?.status().state === 'accepted' ? 'in_sync'
+              : state === 'late' ? 'covered' : 'calibrating';
       }
     }
     await this.#reconcileListener(booth?.sessionCode ?? null);
@@ -687,7 +726,7 @@ export class Simulation {
       };
     }
     const view: DeliveryView = {
-      mode: run.mode, transport: run.transport, computeMs: run.computeMs,
+      mode: run.mode, transport: run.transport, bitrate: this.settings.bitrate, meshKbps: run.meshKbps, computeMs: run.computeMs,
       summary: summarizeDelivery(this.scene, run, delays, states),
       cells: run.cells, links: run.links, devices,
     };
@@ -821,12 +860,61 @@ export class Simulation {
       if (member && state?.peer) peers.push({ peerId: state.peer.peerId, name: member.name,
         sync: state.sync, x: member.x, y: member.y });
     }
+    const details = joinedParty?.booth ? this.details(deviceId) : null;
     return {
       location: device.locationOff ? 'denied' : 'ready',
       sets,
-      joined: joinedSet ? { ...joinedSet, sync: phone.sync,
+      joined: joinedSet ? { ...joinedSet, sync: phone.sync, ...(details ? { details } : {}),
         peerMap: privatePeerMap(device, peers, Math.max(0, joinedSet.speakerCount - 1)) } : null,
     };
+  }
+
+  /**
+   * A booth phone's sound check (docs/BRIDGE.md §4 `details`): its accepted plan, its program delivery
+   * at the delay it plays, and what its microphone measured (other speakers identified in the last
+   * round, and the room's noise while it was silent). Null outside the booth party.
+   */
+  details(deviceId: string): PhoneDetails | null {
+    const device = this.scene.devices.find((entry) => entry.id === deviceId);
+    const phone = this.#phones.get(deviceId);
+    if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode) return null;
+    const client = phone.alignment;
+    const delayS = client.status().state === 'accepted' ? client.targetDelayS() : null;
+    const state = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId)?.state;
+    const gains = client.targetBandGainsDb()?.filter((gain): gain is number => gain !== null) ?? [];
+    const playback = delayS === null || phone.sync !== 'in_sync' ? null : {
+      afterStageMs: Math.round(Math.max(0, delayS) * 1e4) / 10,
+      timing: (state && TIMINGS[state]) ?? (state ? null : 'stage'),
+      softerDb: gains.length ? Math.round(-Math.max(...gains) * 10) / 10 : null,
+    };
+    const view = this.delivery()?.devices[deviceId];
+    const delivery = !view ? null : {
+      route: view.route === 'offline' ? 'offline' as const : view.viaBluetooth >= 0.9 ? 'bluetooth' as const : view.viaBluetooth <= 0.1 ? 'internet' as const : 'both' as const,
+      codec: PROGRAM_CODEC,
+      kbps: view.kbps,
+      latencyMs: view.boundS === null ? null : Math.round(view.boundS * 1000),
+      bluetoothPercent: Math.round(view.viaBluetooth * 1000) / 10,
+      lossPercent: Math.round(view.lossFraction * 1000) / 10,
+      dropoutsPerMinute: playback === null ? null
+        : this.settings.delivery === 'ideal' ? 0 : Math.round((view.freezes / (this.scene.network.playS / 60)) * 10) / 10,
+    };
+    const observations = this.#report?.observations[deviceId];
+    const room = !this.#report ? null : {
+      noiseDb: this.#ambienceOf(device).noiseDb,
+      speakersHeard: observations ? new Set(observations.map((entry) => entry.emitterId).filter((id) => id !== deviceId)).size : 0,
+    };
+    return { playback, delivery, room };
+  }
+
+  /** The room's noise at a phone's microphone, measured with its own loudspeaker silent (calibration/ambience.ts). */
+  #ambienceOf(device: Device): Ambience {
+    const cached = this.#ambience.get(device.id);
+    if (cached?.version === this.#version) return cached.ambience;
+    const playback = this.#plannedPlayback();
+    playback.delete(device.id);
+    const ambience = measureAmbience(this.scene, this.#options.dsp, device, playback);
+    this.#ambience.set(device.id, { version: this.#version, ambience });
+    return ambience;
   }
 
   async join(deviceId: string, sessionCode: string): Promise<void> {
@@ -960,6 +1048,7 @@ export class Simulation {
     const outputCheck = flag('outputCheck');
     const delivery = choice('delivery', DELIVERY_MODES);
     const transport = choice('transport', TRANSPORTS);
+    const bitrate = choice('bitrate', BITRATES);
     const dopplerSearch = flag('dopplerSearch');
     const mode = choice('calibrationMode', ['probe', 'announce', 'oracle'] as const);
     const slots = number('announceSlots', 1, 6);
@@ -1001,10 +1090,15 @@ export class Simulation {
     if (dopplerSearch !== undefined) { this.scene.estimator.dopplerSearch = dopplerSearch; acoustic = true; }
     if (autoPlayers !== undefined) this.settings.autoPlayers = autoPlayers;
     if (playback !== undefined) this.settings.playback = playback;
-    if ((delivery !== undefined && delivery !== this.settings.delivery) || (transport !== undefined && transport !== this.settings.transport)) {
+    if ((delivery !== undefined && delivery !== this.settings.delivery) || (transport !== undefined && transport !== this.settings.transport)
+      || (bitrate !== undefined && bitrate !== this.settings.bitrate)) {
       // Delivery sets the phones' windows: measure it again, report again, and the plans follow.
       if (delivery !== undefined) this.settings.delivery = delivery;
       if (transport !== undefined) this.settings.transport = transport;
+      if (bitrate !== undefined) {
+        this.settings.bitrate = bitrate;
+        this.scene.network.adaptive = bitrate === 'adaptive' ? { ...DEFAULT_ADAPTIVE } : null;
+      }
       if (this.#report) this.#runDelivery();
       this.#field.clear();
       this.#version++;

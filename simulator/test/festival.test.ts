@@ -88,16 +88,47 @@ test('more than a hundred phones join the stage party and the helper plans every
   assert.ok(delivery.summary.frozenSecondsPerMinute < 1.5, JSON.stringify(delivery.summary));
   assert.ok(delivery.summary.internetPhones < 0.7 * phones.length, JSON.stringify(delivery.summary));
 
-  // A playing phone's own screen says it is in sync; a late one's says the PA covers it.
-  const late = devices.find((entry) => entry.state === 'late')!;
+  // A playing phone's own screen says it is in sync; a late one's says the PA covers it, and one whose
+  // program cannot arrive in time says so instead (BRIDGE §4).
+  const late = devices.find((entry) => entry.state === 'late' && entry.minDelayS !== null)!;
+  const undelivered = devices.find((entry) => entry.minDelayS === null);
   const inSync = playing[0]!;
-  for (const [id, sync] of [[inSync.deviceId, 'in_sync'], [late.deviceId, 'covered']] as const) {
+  const screens: Array<[string, string]> = [[inSync.deviceId, 'in_sync'], [late.deviceId, 'covered']];
+  if (undelivered) screens.push([undelivered.deviceId, 'no_signal']);
+  for (const [id, sync] of screens) {
     // The simulation updates sync states once a second.
     await eventually(() => simulation.nearby(id), (nearby) => (nearby.joined as { sync: string } | null)?.sync === sync);
     const reply = await simulation.bridge(id, 'party.nearby', {});
     assert.ok(reply.ok);
     assert.equal((reply.result.joined as { sync: string } | null)?.sync, sync, id);
   }
+
+  // A relaying phone's sound check is its plan and its delivery, as the dashboard sees them.
+  const relaying = playing.find((device) => device.state === 'relay')!;
+  await eventually(() => simulation.nearby(relaying.deviceId), (nearby) => (nearby.joined as { sync: string } | null)?.sync === 'in_sync');
+  const details = simulation.details(relaying.deviceId)!;
+  assert.equal(details.playback?.timing, 'relay');
+  assert.ok(Math.abs(details.playback!.afterStageMs - relaying.plannedMs!) < 0.1, JSON.stringify([details, relaying]));
+  assert.equal(details.delivery!.latencyMs, Math.round(relaying.boundS! * 1000));
+  assert.equal(details.delivery!.route, relaying.viaBluetooth >= 0.9 ? 'bluetooth' : relaying.viaBluetooth <= 0.1 ? 'internet' : 'both');
+  assert.ok(details.room!.speakersHeard! >= 1);
+  // Silent phones show no playback, but still what they receive and hear.
+  assert.equal(simulation.details(late.deviceId)!.playback, null);
+  assert.equal(simulation.details(late.deviceId)!.delivery!.dropoutsPerMinute, null);
+});
+
+test('adaptive bitrate: the dashboard setting re-measures delivery, and screens show the rung each phone receives', async () => {
+  const simulation = simulator.simulation;
+  simulation.updateSettings({ bitrate: 'adaptive' });
+  const view = await eventually(() => simulation.delivery()!, (delivery) => delivery.bitrate === 'adaptive' && delivery.summary.playing > 0);
+  assert.ok(view.meshKbps !== null);
+  const playing = Object.values(view.devices).find((device) => device.plannedMs !== null)!;
+  await eventually(() => simulation.nearby(playing.deviceId), (nearby) => (nearby.joined as { sync: string } | null)?.sync === 'in_sync');
+  assert.equal(simulation.details(playing.deviceId)!.delivery!.kbps, view.devices[playing.deviceId]!.kbps);
+  assert.ok([128, 96, 64, 48, 32].includes(simulation.details(playing.deviceId)!.delivery!.kbps));
+  assert.throws(() => simulation.updateSettings({ bitrate: 'turbo' }), RangeError);
+  simulation.updateSettings({ bitrate: 'fixed' });
+  await eventually(() => simulation.delivery()!, (delivery) => delivery.bitrate === 'fixed' && delivery.meshKbps === null);
 });
 
 test('switching to TCP to every phone freezes more; the comparison covers every mode', async () => {

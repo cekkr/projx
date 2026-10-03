@@ -11,6 +11,7 @@
     "experiment:pcm": "npm run build -w appx-dsp && node src/experiments/main.ts",
     "experiment:codec": "npm run build -w appx-dsp && node src/experiments/codec.ts",
     "experiment:countryside": "npm run build -w appx-dsp && node src/experiments/countryside.ts",
+    "experiment:phones": "npm run build -w appx-dsp && node src/experiments/phones.ts",
     "start": "npm run build -w appx-dsp && node src/main.ts",
     "start:festival": "npm run build -w appx-dsp && node src/main.ts --scene festival",
     "start:garden": "npm run build -w appx-dsp && node src/main.ts --scene garden",

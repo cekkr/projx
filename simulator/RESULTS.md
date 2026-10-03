@@ -105,10 +105,10 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 | ideal | — | 129 / 130 | 0 | 20 m | — | 0.00 s/min | 0 | 0 % | 0 | 94 % |
 | internet | tcp | 75 / 130 | 52 | 32 m | 436 m | 14.56 s/min | 55 | 0 % | 130 | 100 % |
 | hybrid | tcp | 82 / 130 | 44 | 34 m | 255 m | 10.67 s/min | 44 | 20 % | 130 | 100 % |
-| offload | tcp | 84 / 130 | 42 | 34 m | 255 m | 4.83 s/min | 62 | 43 % | 78 | 99 % |
+| offload | tcp | 84 / 130 | 42 | 34 m | 255 m | 4.86 s/min | 62 | 43 % | 78 | 99 % |
 | internet | datagram | 81 / 130 | 45 | 34 m | 155 m | 5.41 s/min | 64 | 0 % | 130 | 100 % |
 | hybrid | datagram | 83 / 130 | 43 | 34 m | 155 m | 4.33 s/min | 39 | 12 % | 130 | 100 % |
-| offload | datagram | 84 / 130 | 42 | 34 m | 155 m | 0.62 s/min | 30 | 39 % | 78 | 99 % |
+| offload | datagram | 84 / 130 | 42 | 34 m | 155 m | 0.63 s/min | 31 | 39 % | 78 | 99 % |
 
 ### Cells in the recommended mode
 
@@ -281,8 +281,8 @@ The loudest gain at which strong echoes stay on at most 1 % of the listeners, at
 | 100–300 m | 35 | 6 + 2 | excluded 4, incoherent 20, late 3 | 0.44 s / 0.72 s / 0.85 s | 0 + 28 | excluded 2, late 5 | 0.44 s / 0.66 s / 0.85 s | 0.41 s – 0.84 s |
 | 300–600 m | 46 | 15 + 4 | excluded 12, incoherent 15 | 0.95 s / 1.36 s / 1.72 s | 0 + 43 | excluded 2, late 1 | 0.60 s / 1.31 s / 1.50 s | 1.00 s – 1.69 s |
 | 600–900 m | 93 | 21 + 10 | excluded 26, incoherent 32, late 4 | 1.79 s / 2.23 s / 2.62 s | 0 + 82 | excluded 7, late 4 | 0.49 s / 1.50 s / 1.50 s | 1.82 s – 2.52 s |
-| 900–1200 m | 122 | 11 + 7 | excluded 30, incoherent 34, infeasible 36, late 1, unmeasured 3 | 2.66 s / 2.91 s / 3.00 s | 7 + 102 | excluded 12, late 1 | 0.39 s / 1.08 s / 1.50 s | 1.06 s – 3.28 s |
-| over 1200 m | 62 | 4 + 2 | excluded 3, infeasible 43, late 10 | 2.99 s / 3.00 s / 3.00 s | 7 + 44 | excluded 1, late 10 | 0.46 s / 1.04 s / 1.50 s | 1.08 s – 3.96 s |
+| 900–1200 m | 122 | 11 + 7 | excluded 30, incoherent 34, infeasible 36, late 1, unmeasured 3 | 2.66 s / 2.91 s / 3.00 s | 7 + 100 | excluded 12, late 3 | 0.39 s / 1.08 s / 1.50 s | 1.06 s – 3.28 s |
+| over 1200 m | 62 | 4 + 2 | excluded 3, infeasible 43, late 10 | 2.99 s / 3.00 s / 3.00 s | 7 + 44 | excluded 1, late 10 | 0.46 s / 1.08 s / 1.50 s | 1.08 s – 3.96 s |
 
 ### Over the party ground
 
@@ -291,7 +291,7 @@ Listeners on a 25 m grid within 150 m of a phone, at 1 kHz. "Strong echoes": a c
 | Planner | Phones at full level | Lowered | Silent | Guests' loudspeakers playing | Longest delay | Local now beyond 0.9 km | On the PA's cone | Strong echoes | Echoes within 20 dB | Median level | Party level | Its group: strong echoes | Its group: 60 dB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | PA wavefront (before) | 57 | 25 | 316 (excluded 75, incoherent 101, infeasible 79, late 55, unmeasured 6) | 17 + 19 of 200 (excluded 46, incoherent 59, infeasible 45, late 13, unmeasured 1) | 3.00 s | 3.51 s (2.92 s – 4.21 s) | 49 % | 24 % | 52 % | 58 dB | 24 % | 19 % | 65 % |
-| Relay field | 14 | 299 | 85 (excluded 24, late 58, unmeasured 3) | 1 + 170 of 200 (late 16, excluded 13) | 1.50 s | 2.48 s (1.07 s – 3.67 s) | 38 % | 56 % | 65 % | 58 dB | 22 % | 29 % | 80 % |
+| Relay field | 14 | 297 | 87 (excluded 24, late 60, unmeasured 3) | 1 + 169 of 200 (late 17, excluded 13) | 1.50 s | 2.48 s (1.07 s – 3.67 s) | 38 % | 56 % | 65 % | 58 dB | 22 % | 29 % | 80 % |
 
 ### The plateau and the faint threshold
 
@@ -299,8 +299,8 @@ The relay field with other settings (a 50 m grid of the party ground). The plate
 
 | Relay field | Full level | Lowered | Silent | Longest delay | Local now beyond 0.9 km | Strong echoes | Party level |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| plateau 0.6 s (default) | 14 | 299 | 85 | 1.50 s | 2.48 s (1.07 s – 3.67 s) | 56 % | 23 % |
-| plateau 1 s | 14 | 299 | 85 | 1.50 s | 2.60 s (1.35 s – 3.69 s) | 55 % | 23 % |
+| plateau 0.6 s (default) | 14 | 297 | 87 | 1.50 s | 2.48 s (1.07 s – 3.67 s) | 56 % | 23 % |
+| plateau 1 s | 14 | 297 | 87 | 1.50 s | 2.60 s (1.36 s – 3.69 s) | 55 % | 23 % |
 | plateau 1.5 s, at most 3 s | 20 | 295 | 83 | 3.00 s | 2.88 s (1.91 s – 3.74 s) | 61 % | 24 % |
 | faint under −30 dB | 25 | 298 | 75 | 1.50 s | 2.19 s (1.10 s – 3.45 s) | 73 % | 24 % |
 | exclude instead of lowering | 44 | 99 | 255 | 1.50 s | 2.48 s (0.93 s – 3.74 s) | 48 % | 27 % |
