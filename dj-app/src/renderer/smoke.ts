@@ -239,10 +239,20 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     };
     const scalarMs = time(() => dsp.faftScan(0, step, count, density, false));
     const simdMs = time(() => dsp.faftScan(0, step, count, density, true));
+    const fastMs = time(() => dsp.faftScan(0, step, count, density, 'fast'));
     const reference = Float64Array.from(dsp.faftScan(0, step, count, density, true));
+    // The equalizer's batch: one joint fit's values (48 tones, three rectangular values each) on a
+    // 2048-sample window, where a GPU round trip, not its throughput, decides.
+    const window = samples.subarray(0, 2049);
+    dsp.prepareFaft(window);
+    const batch = Array.from({ length: 144 }, (_, k) => 0.002 + k * 0.0053);
+    let batchWasmMs = 0;
+    for (let k = 0; k < 20; k++) batchWasmMs += time(() => dsp.faftValues(batch, { fast: true })) / 20;
+    const windowAtoms = Float64Array.from(dsp.faftAtoms);
+    dsp.prepareFaft(samples);
     const gpu = await FaftGpu.create();
     if (!gpu) {
-      check(true, `FAFT scan ${count} × ${duration}: WebAssembly ${scalarMs.toFixed(0)} ms, SIMD ${simdMs.toFixed(0)} ms; WebGPU unavailable (no adapter)`);
+      check(true, `FAFT scan ${count} × ${duration}: WebAssembly ${scalarMs.toFixed(0)} ms, SIMD ${simdMs.toFixed(0)} ms, f32 lanes ${fastMs.toFixed(0)} ms; WebGPU unavailable (no adapter)`);
     } else {
       await gpu.scan(dsp.faftAtoms, dsp.faftAtomStride, 0, step, count, density);
       const started = performance.now();
@@ -250,7 +260,15 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       const gpuMs = performance.now() - started;
       const strongest = Math.max(...reference);
       const deviation = Math.max(...reference.map((value, k) => Math.abs(value - scan[k]!))) / strongest;
-      check(deviation < 2e-4, `FAFT scan ${count} × ${duration}: WebAssembly ${scalarMs.toFixed(0)} ms, SIMD ${simdMs.toFixed(0)} ms, WebGPU ${gpuMs.toFixed(1)} ms; GPU off the f64 reference by ${deviation.toExponential(1)} of the strongest`);
+      check(deviation < 2e-4, `FAFT scan ${count} × ${duration}: WebAssembly ${scalarMs.toFixed(0)} ms, SIMD ${simdMs.toFixed(0)} ms, f32 lanes ${fastMs.toFixed(0)} ms, WebGPU ${gpuMs.toFixed(1)} ms; GPU off the f64 reference by ${deviation.toExponential(1)} of the strongest`);
+      await gpu.rect(windowAtoms, dsp.faftAtomStride, batch);
+      let batchGpuMs = 0;
+      for (let k = 0; k < 20; k++) {
+        const t0 = performance.now();
+        await gpu.rect(windowAtoms, dsp.faftAtomStride, batch);
+        batchGpuMs += (performance.now() - t0) / 20;
+      }
+      check(true, `FAFT equalizer batch (144 values × 2048 intervals): WebAssembly f32 lanes ${batchWasmMs.toFixed(2)} ms, WebGPU round trip ${batchGpuMs.toFixed(2)} ms`);
       gpu.destroy();
     }
   } catch (error) {

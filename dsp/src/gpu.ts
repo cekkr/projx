@@ -6,9 +6,10 @@
 // smoke test checks its parity with the WebAssembly reference and times both.
 
 /**
- * The kernel. Per frequency ω: the DC and line terms once, then over every interval its two arcs'
- * E₀(±rate − ω) (series under |δ| < 0.25, the ratio form above), times the interval's support phase
- * e^{−iωn}. The phase is not chained in f32 (its error would grow with n): ω/2π is split on the CPU into
+ * The kernel. Per frequency ω: the DC and line terms once, then over every interval its two arcs in
+ * endpoint form (assembly/faft.ts: [f'(1)q − f'(0) + iω f(1) q + r²a E₀(−ω)] / ((ω − r)(ω + r)), from the
+ * prepared endpoint data), or within |ω ∓ rate| < 0.25 the moment form E₀(±rate − ω) (series under
+ * |δ| < 0.25, the ratio form above), times the interval's support phase e^{−iωn}. The phase is not chained in f32 (its error would grow with n): ω/2π is split on the CPU into
  * a part with at most 11 significant bits, whose product with n < 2¹³ is exact in f32, and a small rest,
  * so the fraction of a turn is exact to about 1e-7.
  */
@@ -60,13 +61,25 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let base = n * params.stride;
     var p = atoms[base] * dc + atoms[base + 1u] * line;
     for (var s = 0u; s < 2u; s = s + 1u) {
-      let b = base + 2u + s * 5u;
+      let b = base + 2u + s * 9u;
       let a = atoms[b];
       let bb = atoms[b + 1u];
       if (a == 0.0 && bb == 0.0) {
         continue;
       }
       let rate = atoms[b + 2u];
+      let du = rate - omega;
+      let dd = -rate - omega;
+      if (min(abs(du), abs(dd)) >= 0.25) {
+        let endSlope = atoms[b + 6u];
+        let change = omega * atoms[b + 7u];
+        let curvature = atoms[b + 8u];
+        let numerator = vec2<f32>(
+          q.x * endSlope - atoms[b + 5u] - q.y * change + curvature * dc.x,
+          q.y * endSlope + q.x * change + curvature * dc.y);
+        p = p + numerator / (du * dd);
+        continue;
+      }
       let cr = atoms[b + 3u];
       let sr = atoms[b + 4u];
       let up = e0(rate - omega, vec2<f32>(cr * q.x - sr * q.y, cr * q.y + sr * q.x));

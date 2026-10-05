@@ -2,6 +2,25 @@
 
 export { linearToDb } from './db';
 export {
+  eqBands,
+  eqBandsPtr,
+  eqEdgesPtr,
+  eqGainsPtr,
+  eqInit,
+  eqInputPtr,
+  eqLastTones,
+  eqLatency,
+  eqMaxBands,
+  eqMaxBlock,
+  eqMaxChannels,
+  eqOutputPtr,
+  eqProcess,
+  eqSetGains,
+  eqTones,
+  eqTruncationDb,
+  eqWindows,
+} from './eq';
+export {
   fftInit,
   fftConvolutionPtr,
   fftSetKernel,
@@ -29,7 +48,24 @@ export {
   faftPrepare,
   faftScan,
   faftValues,
+  faftValuesFast,
 } from './faft';
+export {
+  faftDerivatives,
+  faftDerivativesPtr,
+  faftEnergy,
+  faftFit,
+  faftFitCount,
+  faftFitDegenerate,
+  faftFitExplained,
+  faftFitPtr,
+  faftFitRefined,
+  faftFitResidual,
+  faftFitStride,
+  faftFitTruncated,
+  faftKernel,
+  faftMaxTones,
+} from './tones';
 export { meterAnalyze, meterBlockPtr, meterMaxFrames, meterPeak, meterSumSquares } from './meter';
 export {
   resampleHalfTaps,
@@ -55,6 +91,28 @@ export {
   swcMaxPacket,
   swcPacketPtr,
 } from './swc';
+export {
+  swl2BytesInPtr,
+  swl2BytesOutPtr,
+  swl2Copy,
+  swl2DecodeBegin,
+  swl2DecodeConsumed,
+  swl2DecodeEnd,
+  swl2DecodeRefill,
+  swl2DecodeRun,
+  swl2EncodeBegin,
+  swl2EncodeBlock,
+  swl2EncodeBytes,
+  swl2EncodeDrained,
+  swl2EncodeEnd,
+  swl2InBytes,
+  swl2MaxBlock,
+  swl2MaxSlots,
+  swl2OutBytes,
+  swl2Reset,
+  swl2SamplesInPtr,
+  swl2SamplesOutPtr,
+} from './swl2';
 export {
   xcorrBankAdd,
   xcorrBankCompute,

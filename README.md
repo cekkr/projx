@@ -172,7 +172,7 @@ Every map, with the exact figures it shows, is indexed in [`docs/graph/README.md
 ## Repository
 
 - [`dj-app/`](dj-app): DJ desktop app (Electron). Party control, multi-input capture, and analysis.
-- [`dsp/`](dsp): signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps. They cover FFT, metering, probe correlation, resampling, and FAFT (with SIMD and WebGPU), plus the experimental SinWhisky interpolator and the SWC codec.
+- [`dsp/`](dsp): signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps. They cover FFT, metering, probe correlation, resampling, and FAFT (with SIMD and WebGPU) and its jointly fitted tones, plus the experimental SinWhisky interpolator, the SWC codec, a component equalizer, and the SWL2 lossless codec ([measured](simulator/EQ_CODEC_EXPERIMENTS.md)).
 - [`node/`](node): helper server for sessions, peer signaling, audio relay, and the alignment planner (embedded on the LAN or in the cloud).
 - [`mobile-ui/`](mobile-ui): the shared HTML/CSS/JS interface shown by both phone apps.
 - [`ios/`](ios): the iOS speaker app (Swift, WKWebView) and the `AppXCore` Swift package.

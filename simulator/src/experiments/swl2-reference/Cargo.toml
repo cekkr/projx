@@ -1,0 +1,20 @@
+# The sinwhisky.rs reference for the SWL2 port (dsp/assembly/swl2.ts): encodes and decodes SWL2 streams
+# with the crate itself, for dsp/test/fixtures/swl2 and the equalizer and codec experiment's native
+# timings (simulator/EQ_CODEC_EXPERIMENTS.md). Not part of any npm workspace. Build outside the tree:
+#   SINWHISKY=/path/to/sinwhisky.rs  (edit the path below if it differs)
+#   CARGO_TARGET_DIR="$TMPDIR/swl2-reference" cargo build --release --offline --manifest-path simulator/src/experiments/swl2-reference/Cargo.toml
+[package]
+name = "swl2-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "swl2-reference"
+path = "src/main.rs"
+
+[dependencies]
+sinwhisky = { path = "../../../../../sinwhisky.rs" }
+
+[profile.release]
+debug = false

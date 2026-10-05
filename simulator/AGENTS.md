@@ -16,6 +16,7 @@ The **simulator** is a development tool, never shipped. It stands in for the par
 - **Every microphone's capture ([`capture.ts`](src/calibration/capture.ts), the countryside):** each phone's microphone (those playing through a guest's loudspeaker included, hearing it from where they stand) records the program as the party plays it: every loudspeaker's distortion, the six §9 bands, every path with its planned delay and band gain, noise, the phone's own clock, clipping. It times the PA per band by correlating seconds of the known program (a prototype of PROTOCOL §7's continuous refinement), and, once the plans play, measures its first arrival, local now and echoes to compare with the model. [`COUNTRYSIDE_EXPERIMENTS.md`](COUNTRYSIDE_EXPERIMENTS.md) runs it at 399 microphones with a local track.
 - **PCM experiment:** [`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md) documents a local track rendered into every simulated microphone, with 20.1–22.5 kHz pairing signals, audible output checks disabled, false-positive controls, the real helper planner, accepted-speaker program playback, and audible-band leakage measurements. This optional experiment does not change the default calibration or the dashboard's listening model.
 - **Codec experiment:** [`CODEC_EXPERIMENTS.md`](CODEC_EXPERIMENTS.md) measures SinWhisky (the `dsp` kernel) as the upsampler of a decimated stream, as a predictor, and as a timing refiner for a program correlated at a low rate. It also measures the experimental SWC codec against Opus (WebCodecs in the DJ app's Electron, optional). The subjects are a synthetic dance loop and an optional local excerpt, with WAV files to listen to. Tool only; no contract changes.
+- **Equalizer and codec experiment:** [`EQ_CODEC_EXPERIMENTS.md`](EQ_CODEC_EXPERIMENTS.md) measures sinwhisky.rs's FAFT endpoint kernel and tone fit, its component equalizer and its SWL2 codec as ported to `dsp`: the equalizer against Linkwitz–Riley, spectral masking and RBJ peaking sections (selectivity at band edges, gain accuracy, transients, cost), SWL2 against FLAC, Opus and SWC on the excerpts sinwhisky.rs's benchmark used, and both against sinwhisky.rs natively (`swl2-reference`). Tool only; no contract changes.
 - **Spatial alignment end to end ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)):** after each round every booth device reports to the party's planner (the embedded helper by default), verifies and acknowledges its plan, and ramps to the accepted delay and plays its band gains (the appointment field of P2P §56: intruders are equalized per band). The `planned` playback (maps, listening) and the "Where §9 aligned" table show the result against the truth, judging which speakers are audible together under those gains.
 - **Speaker weights (P2P model §51):** with `weighting: 'follow'` only leaders are planned. Followers play in step with the leaders' flow at their own microphones, in time and in level, with no plan and no clock sync. Islands (too far from any flow) and groups (crowds) are planned.
 - **Phones running the real mobile UI:** `mobile-ui/www` is served unchanged, with a simulated native bridge that answers the planned `party.*` methods ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)) for a chosen scene phone.
@@ -182,7 +183,7 @@ Reference maps (the hill; figures in [`docs/graph/README.md`](../docs/graph/READ
 
 Workspace `appx-simulator`: private, `"type": "module"`, Node ≥ 24.
 
-- **Scripts:** `start` (builds `appx-dsp`, then `node src/main.ts`), `start:festival`, `start:garden`, `start:booth`, `start:countryside`, `start:plain`, `results` (RESULTS.md), `maps` (docs/graph), `experiment:pcm` ([`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md)), `experiment:countryside` ([`COUNTRYSIDE_EXPERIMENTS.md`](COUNTRYSIDE_EXPERIMENTS.md)), `test` (builds `appx-dsp`, then `node --test`), `typecheck`, `check`.
+- **Scripts:** `start` (builds `appx-dsp`, then `node src/main.ts`), `start:festival`, `start:garden`, `start:booth`, `start:countryside`, `start:plain`, `results` (RESULTS.md), `maps` (docs/graph), `experiment:pcm` ([`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md)), `experiment:countryside` ([`COUNTRYSIDE_EXPERIMENTS.md`](COUNTRYSIDE_EXPERIMENTS.md)), `experiment:codec`, `experiment:phones`, `experiment:eq-codec` ([`EQ_CODEC_EXPERIMENTS.md`](EQ_CODEC_EXPERIMENTS.md)), `test` (builds `appx-dsp`, then `node --test`), `typecheck`, `check`.
 - **Dependencies:** `appx-dsp`, `appx-mobile-ui`, `appx-node-helper` (workspaces). **Dev dependencies:** `typescript`, `@types/node`.
 
 ### [`tsconfig.json`](tsconfig.json)
@@ -403,6 +404,14 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - [`src/experiments/opus/`](src/experiments/opus): `main.cjs` and `page.html` round-trip PCM through WebCodecs' Opus in a hidden Electron window, the DJ app's own Electron found through `require('electron')`. Local files only; used only with `--opus`.
 - [`test/codec.test.ts`](test/codec.test.ts): the loop is deterministic; SWC at a 16 kHz core runs at 30–70 kbit/s with 11.1 ms of delay; choosing per block never predicts worse; a program correlated at 8 kHz is timed within 100 µs (sinc under 10 µs RMS).
 
+### Equalizer and codec experiment files
+
+- [`EQ_CODEC_EXPERIMENTS.md`](EQ_CODEC_EXPERIMENTS.md): the curated results of `npm run experiment:eq-codec` (2026-10-05), with how to reproduce them; regenerate and re-curate after changing the kernels it measures. No test compares it (the track is not in the repository).
+- [`src/experiments/eq-codec-bench.ts`](src/experiments/eq-codec-bench.ts): pure apart from timings. Conventional references: `linkwitzRiley` (LR4 at every edge, lower bands through the higher edges' allpasses), `spectralMask` (Hann STFT, brick-wall bin masks, exactly complete), `peaking`/`peakingEqualizer` (RBJ sections, one per band), `biquad`; `componentBands` (the `dsp` equalizer); metrics `toneAmplitude` (least squares at a known frequency), `snr`, `relativeError`, `rms`, `logSpectralDistance` (third octaves at any rate); the synthetic tests `edgeLeakage`, `gainAccuracy`, `transient`; a radix-2 `fft` and a seeded `noise`.
+- [`src/experiments/eq-codec.ts`](src/experiments/eq-codec.ts): the entry point. `--out`, `--track` (FFmpeg decodes the excerpts), `--rust` (the reference binary), `--ffmpeg`, `--sections`. Section 1 times FAFT's tiers and the fit on music windows; 2 the synthetic equalizer tests; 3 the equalizer on 10 s of music (every variant, stereo in 128-sample blocks, the controls, sinwhisky.rs's `bands.rs` natively, listening WAVs); 4 SWL2 (full and fast, streaming segments, sinwhisky.rs natively with a byte comparison) against FLAC and Opus (FFmpeg, libopus) and SWC (48 kHz). Writes `report.md` and `results.json`; owns file and process I/O (FFmpeg and the reference tool, temporary files under the system's temporary directory).
+- [`src/experiments/swl2-reference/`](src/experiments/swl2-reference): a Cargo project on the sibling checkout `../sinwhisky.rs` (not an npm workspace, not built by any script): `encode` (`encode_auto` without layers), `fixed`, `decode`, and `divide` (`bands.rs` with timings). It generated `dsp/test/fixtures/swl2`. Build it with `CARGO_TARGET_DIR` outside the tree.
+- [`test/eq-codec.test.ts`](test/eq-codec.test.ts): the bench's FFT; Linkwitz–Riley summing to an allpass (flat level, not the input); the spectral mask complete and leaking across an edge; RBJ peaking's gains; SNR and LSD of known errors; the component equalizer keeping a tone near an edge where the crossovers split it.
+
 ### [`web/`](web)
 
 - [`index.html`](web/index.html) and [`dashboard.css`](web/dashboard.css): the dashboard page (dark, CSP `'self'`).
@@ -449,7 +458,7 @@ Program delivery (PROTOCOL §10), pure and seeded.
 Run from the repository root.
 
 ```sh
-npm run check -w appx-simulator   # typecheck + tests (verified 2026-10-03: 119 tests)
+npm run check -w appx-simulator   # typecheck + tests (verified 2026-10-05: 125 tests)
 npm start -w appx-simulator       # dashboard on http://127.0.0.1:8790, helper on ws://127.0.0.1:8788/ws
 npm run start:festival -w appx-simulator   # the 130-phone festival (or SIM_SCENE=festival)
 npm run start:garden -w appx-simulator     # guests' loudspeakers (or SIM_SCENE=garden)
@@ -465,6 +474,7 @@ npm run maps -w appx-simulator -- --music ~/Music/track.mp3 --offset 1200 --seco
 npm run experiment:countryside -w appx-simulator -- --music ~/Music/track.mp3 --offset 1200 --seconds 15   # COUNTRYSIDE_EXPERIMENTS.md (about 5 min)
 npm run experiment:codec -w appx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate 44100] [--opus]   # CODEC_EXPERIMENTS.md
 npm run experiment:phones -w appx-simulator   # PHONE_EXPERIMENTS.md: speakers heard, room noise, the program as data (about 25 s)
+npm run experiment:eq-codec -w appx-simulator -- --out <dir> --track ~/Music/track.mp3 [--rust <swl2-reference>]   # EQ_CODEC_EXPERIMENTS.md (about 6 min)
 ```
 
 Testing the DJ app against the simulator:

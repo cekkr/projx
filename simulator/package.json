@@ -10,6 +10,7 @@
   "scripts": {
     "experiment:pcm": "npm run build -w appx-dsp && node src/experiments/main.ts",
     "experiment:codec": "npm run build -w appx-dsp && node src/experiments/codec.ts",
+    "experiment:eq-codec": "npm run build -w appx-dsp && node src/experiments/eq-codec.ts",
     "experiment:countryside": "npm run build -w appx-dsp && node src/experiments/countryside.ts",
     "experiment:phones": "npm run build -w appx-dsp && node src/experiments/phones.ts",
     "start": "npm run build -w appx-dsp && node src/main.ts",

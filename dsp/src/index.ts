@@ -5,6 +5,23 @@
 export interface DspExports {
   memory: WebAssembly.Memory;
   linearToDb(amplitude: number): number;
+  eqBands(): number;
+  eqBandsPtr(): number;
+  eqEdgesPtr(): number;
+  eqGainsPtr(): number;
+  eqInit(channels: number, window: number, upper: number, relativeFloor: number, maxTones: number, reachBins: number, refine: number, edgeCount: number, halfWidth: number, order: number, lookahead: number): number;
+  eqInputPtr(): number;
+  eqLastTones(channel: number): number;
+  eqLatency(): number;
+  eqMaxBands(): number;
+  eqMaxBlock(): number;
+  eqMaxChannels(): number;
+  eqOutputPtr(): number;
+  eqProcess(channel: number, count: number, writeBands: number): number;
+  eqSetGains(): number;
+  eqTones(channel: number): number;
+  eqTruncationDb(): number;
+  eqWindows(channel: number): number;
   fftInit(log2: number): number;
   fftConvolutionPtr(): number;
   fftSetKernel(length: number): number;
@@ -16,6 +33,20 @@ export interface DspExports {
   fftSpectrumDb(): void;
   fftSpectrumPtr(): number;
   faftAtomStride(): number;
+  faftDerivatives(count: number, hann: number, simd: number): number;
+  faftDerivativesPtr(): number;
+  faftEnergy(hann: number): number;
+  faftFit(count: number, reach: number, hann: number, mode: number): number;
+  faftFitCount(): number;
+  faftFitDegenerate(): number;
+  faftFitExplained(): number;
+  faftFitPtr(): number;
+  faftFitRefined(count: number, reach: number, iterations: number, tolerance: number, hann: number, mode: number): number;
+  faftFitResidual(energy: number): number;
+  faftFitStride(): number;
+  faftFitTruncated(): number;
+  faftKernel(nu: number, hann: number, order: number): number;
+  faftMaxTones(): number;
   faftAtomsPtr(): number;
   faftEvaluate(position: number): number;
   faftInputPtr(): number;
@@ -28,8 +59,9 @@ export interface DspExports {
   faftPeaks(lower: number, upper: number, density: number, relativeFloor: number, maxPeaks: number, hann: number, tolerance: number): number;
   faftPeaksPtr(): number;
   faftPrepare(length: number): number;
-  faftScan(lower: number, step: number, count: number, density: number, simd: number): number;
+  faftScan(lower: number, step: number, count: number, density: number, mode: number): number;
   faftValues(count: number, hann: number, simd: number): number;
+  faftValuesFast(count: number, hann: number): number;
   meterAnalyze(frames: number): void;
   meterBlockPtr(): number;
   meterMaxFrames(): number;
@@ -42,6 +74,26 @@ export interface DspExports {
   resampleOutputPtr(): number;
   resampleRun(length: number, count: number, start: number, step: number): number;
   swCircleNext(y0: number, y1: number, y2: number): number;
+  swl2BytesInPtr(): number;
+  swl2BytesOutPtr(): number;
+  swl2Copy(from: number, to: number): number;
+  swl2DecodeBegin(slot: number, tolerance: number, available: number, final: number): number;
+  swl2DecodeConsumed(): number;
+  swl2DecodeEnd(): number;
+  swl2DecodeRefill(available: number, final: number): number;
+  swl2DecodeRun(count: number): number;
+  swl2EncodeBegin(slot: number, tolerance: number, exponent: number, cascade: number, effort: number): number;
+  swl2EncodeBlock(count: number): number;
+  swl2EncodeBytes(): number;
+  swl2EncodeDrained(taken: number): number;
+  swl2EncodeEnd(): number;
+  swl2InBytes(): number;
+  swl2MaxBlock(): number;
+  swl2MaxSlots(): number;
+  swl2OutBytes(): number;
+  swl2Reset(slot: number): number;
+  swl2SamplesInPtr(): number;
+  swl2SamplesOutPtr(): number;
   swInputPtr(): number;
   swMaxInput(): number;
   swMaxOutput(): number;
@@ -123,6 +175,128 @@ export interface FaftPeakOptions {
   hann?: boolean;
   /** Newton's convergence tolerance, radians per sample (default 1e-12). */
   tolerance?: number;
+}
+
+/**
+ * One jointly fitted tone of a FAFT window (sinwhisky.rs `Component`): `amplitude·cos(ω·u + phase)` with
+ * u = t − T/2 in samples from the window centre. `re`/`im` are its own normalized height (phase origin at
+ * the window start; a unit tone reads 0.5), with its neighbours' leakage removed; `observedRe`/`observedIm`
+ * the transform there. `significance` is the amplitude-equivalent of the energy this tone alone explains.
+ */
+export interface FaftComponent {
+  omega: number;
+  re: number;
+  im: number;
+  observedRe: number;
+  observedIm: number;
+  significance: number;
+  amplitude: number;
+  phase: number;
+}
+
+/** A joint tone fit (sinwhisky.rs `SpectralFit`): components ascending in frequency. */
+export interface FaftFit {
+  components: FaftComponent[];
+  /** Atoms dropped as numerically dependent (a sine atom at DC, duplicates). */
+  degenerate: number;
+  /** Whether the band (`reach`, or 64 neighbours) truncated the Gram matrix. */
+  truncated: boolean;
+  /** With `energy`: the window's weighted curve energy, the residual energy, and the bound sqrt(residual/W) on the residual spectrum at every real frequency. */
+  energy?: number;
+  residualEnergy?: number;
+  bound?: number;
+}
+
+/** What `Dsp.faftFit` does (sinwhisky.rs `fit_banded` and `fit_refined`). */
+export interface FaftFitOptions {
+  /** Gram entries kept for tones at most this many resolutions 2π/T apart (default 16; Infinity: dense). */
+  reachBins?: number;
+  /** Newton refinement rounds of the frequencies (default 0: fit at the given frequencies). */
+  refine?: number;
+  /** Refinement stops when no frequency moves more than this, rad/sample (default 1e-4 resolution). */
+  tolerance?: number;
+  hann?: boolean;
+  /** Two f64 lanes per instruction (default true). */
+  simd?: boolean;
+  /**
+   * Four f32 lanes per instruction (about 1e-6 of the largest value), refinement from differences of
+   * values instead of the exact derivatives: the equalizer's path (default false).
+   */
+  fast?: boolean;
+  /** Also compute the curve energy, the residual and its bound (one quadrature of the window). */
+  energy?: boolean;
+}
+
+/**
+ * The component equalizer (assembly/eq.ts; sinwhisky.rs `bands`): band edges and how tones and the
+ * residual are divided. Frequencies are radians per sample.
+ */
+export interface EqualizerOptions {
+  /** Channels with their own state, 1 or 2 (default 1). */
+  channels?: number;
+  /** Band edges, strictly increasing in (0, π], at most 5 (6 bands). */
+  edges: number[];
+  /** Hann window T, a power of two 256–2048 (default 2048; the hop is T/2). */
+  window?: number;
+  /** Highest fitted tone (default 2π·6000/44100, sinwhisky.rs's experiments' 6 kHz at 44.1 kHz). */
+  upper?: number;
+  /** Seeds and tones under this share of the strongest are dropped (default 0.01). */
+  relativeFloor?: number;
+  /** Most tones per window, 0–256 (default 64; 0: no tones, the residual crossover alone). */
+  maxTones?: number;
+  /** Reach of the banded fit in resolutions 2π/T (default 16). */
+  reachBins?: number;
+  /** Newton rounds refining the frequencies, 0–8 (default 1). */
+  refine?: number;
+  /** 0: each tone whole to its band (brick wall, default); else a raised cosine of this half width. */
+  crossoverHalfWidth?: number;
+  /** Residual Butterworth order 1–8 (default 4; zero-phase gives 1/(1 + (ω/edge)^(2·order))). */
+  order?: number;
+  /** 0: causal residual filters; 1–3: zero-phase, the backward pass this many hops ahead (default 2). */
+  lookahead?: number;
+}
+
+/** The fixed views of a configured equalizer (valid for the instance's lifetime). */
+export interface EqualizerViews {
+  /** Samples of delay from input to output. */
+  latency: number;
+  bands: number;
+  /** Write up to `input.length` samples here, then call `eqProcess`. */
+  input: Float32Array;
+  output: Float32Array;
+  /** Band b's track at bands[b] (the delayed input is their sum). */
+  bandTracks: Float32Array[];
+  /** 20·log10 of the zero-phase pass's truncation at the slowest pole (0 when causal). */
+  truncationDb: number;
+}
+
+/** SWL2 stereo modes (docs/SWL2.md §1 in sinwhisky.rs): how a lossless stereo segment's two channels are coded. */
+export const SWL2_STEREO = ['independent', 'left/side', 'side/right', 'mid/side'] as const;
+
+/** What `Dsp.encodeSwl2` does (sinwhisky.rs `encode_auto` without gradient or anchor layers). */
+export interface Swl2Options {
+  /** Largest error at every decoded sample, 0 (lossless) to 2²⁰ (default 0). */
+  tolerance?: number;
+  /** Segments of 2^S frames, S in 12..24, or 0 for one segment (default 0). */
+  segmentExponent?: number;
+  /** Every `keyInterval`-th segment is a key (decoding can start there); 0: only the first (default 0). */
+  keyInterval?: number;
+  /** The LMS cascade after the LPC (default true). */
+  cascade?: boolean;
+  /** 'full': sinwhisky.rs's per-block search; 'fast': two LPC orders sized, one cascade run per block. */
+  effort?: 'full' | 'fast';
+  /** Walk the block exponent from 13 (12 without the cascade) while it pays (default true); else `blockExponent`. */
+  blockSearch?: boolean;
+  blockExponent?: number;
+  /** Lossless stereo: choose the cheapest of the four modes per segment (default true). */
+  stereoSearch?: boolean;
+}
+
+/** A coded SWL2 stream and what its decoder will return. */
+export interface Swl2Encoded {
+  bytes: Uint8Array;
+  decoded: Int32Array[];
+  segments: Array<{ key: boolean; stereo: (typeof SWL2_STEREO)[number]; blockExponents: number[]; bytes: number }>;
 }
 
 /** SWC encoder settings (see dsp/AGENTS.md). */
@@ -588,23 +762,28 @@ export class Dsp {
   /**
    * The normalized transform at each of `omegas` (radians per sample, any real values, at most
    * maxFaftQueries): a view of (re, im) pairs, valid until the next FAFT call. Rectangular or Hann
-   * (applied analytically); `simd` evaluates two frequencies per instruction. Does not allocate beyond
-   * the returned subarray.
+   * (applied analytically); `simd` evaluates two frequencies per instruction, and `fast` four, in f32
+   * lanes (about 1e-6 of the largest value; at most 682 Hann or 2048 rectangular frequencies: the equalizer's path). Does not
+   * allocate beyond the returned subarray.
    */
-  faftValues(omegas: ArrayLike<number>, options: { hann?: boolean; simd?: boolean } = {}): Float64Array {
+  faftValues(omegas: ArrayLike<number>, options: { hann?: boolean; simd?: boolean; fast?: boolean } = {}): Float64Array {
     if (omegas.length > this.#faftOmegas.length) throw new RangeError(`at most ${this.#faftOmegas.length} frequencies`);
     this.#faftOmegas.set(omegas);
-    if (!this.#exports.faftValues(omegas.length, options.hann ? 1 : 0, options.simd ? 1 : 0)) throw new RangeError('FAFT not prepared, or a frequency is not finite');
+    const ok = options.fast
+      ? this.#exports.faftValuesFast(omegas.length, options.hann ? 1 : 0)
+      : this.#exports.faftValues(omegas.length, options.hann ? 1 : 0, options.simd ? 1 : 0);
+    if (!ok) throw new RangeError('FAFT not prepared, too many frequencies, or a frequency is not finite');
     return this.#faftOutput.subarray(0, 2 * omegas.length);
   }
 
   /**
    * Magnitudes on the grid lower + k·step, k < count: a view valid until the next FAFT call. With
    * `density` > 0 the Hann window applies and `step` must be (2π/T)/density (its neighbours are density
-   * steps away); 0 is rectangular.
+   * steps away); 0 is rectangular. `simd`: two f64 lanes (true), scalar (false), or four f32 lanes
+   * ('fast', about 1e-6 of the largest value).
    */
-  faftScan(lower: number, step: number, count: number, density = 0, simd = true): Float64Array {
-    if (!this.#exports.faftScan(lower, step, count, density, simd ? 1 : 0)) throw new RangeError('FAFT not prepared, or the scan exceeds the buffer');
+  faftScan(lower: number, step: number, count: number, density = 0, simd: boolean | 'fast' = true): Float64Array {
+    if (!this.#exports.faftScan(lower, step, count, density, simd === 'fast' ? 2 : simd ? 1 : 0)) throw new RangeError('FAFT not prepared, or the scan exceeds the buffer');
     return this.#faftOutput.subarray(0, count);
   }
 
@@ -654,6 +833,387 @@ export class Dsp {
     const x = (Math.min(Math.PI, Math.abs(omega)) / Math.PI) * 256;
     const k = Math.min(255, Math.floor(x));
     return this.#faftGain[k]! + (this.#faftGain[k + 1]! - this.#faftGain[k]!) * (x - k);
+  }
+
+  /**
+   * Centred normalized F, F′, F″ at each of `omegas` (at most maxFaftTones; sinwhisky.rs
+   * `Faft::derivatives`): a view of 6 f64 per frequency (re, im of each), valid until the next FAFT call.
+   */
+  faftDerivatives(omegas: ArrayLike<number>, options: { hann?: boolean; simd?: boolean } = {}): Float64Array {
+    if (omegas.length > this.#exports.faftMaxTones()) throw new RangeError(`at most ${this.#exports.faftMaxTones()} frequencies`);
+    this.#faftOmegas.set(omegas);
+    if (!this.#exports.faftDerivatives(omegas.length, options.hann === false ? 0 : 1, options.simd === false ? 0 : 1)) throw new RangeError('FAFT not prepared, or a frequency is not finite');
+    return new Float64Array(this.#exports.memory.buffer, this.#exports.faftDerivativesPtr(), 6 * omegas.length);
+  }
+
+  /**
+   * The normalized window kernel K(ν)/W of the prepared window (1 at ν = 0) or its first or second
+   * ν-derivative: the shape every tone takes on the continuous axis.
+   */
+  faftKernel(nu: number, options: { hann?: boolean; order?: number } = {}): number {
+    const value = this.#exports.faftKernel(nu, options.hann === false ? 0 : 1, options.order ?? 0);
+    if (Number.isNaN(value)) throw new RangeError('FAFT not prepared, or an invalid kernel query');
+    return value;
+  }
+
+  /**
+   * Joint least-squares fit of real tones at `omegas` (finite, nonnegative, distinct; at most
+   * maxFaftTones) on the prepared window: the two-way banded solve (assembly/tones.ts), optionally
+   * refined by Newton steps on each tone's partial residual. Allocates its result; not for the audio thread.
+   */
+  faftFit(omegas: ArrayLike<number>, options: FaftFitOptions = {}): FaftFit {
+    if (omegas.length > this.#exports.faftMaxTones()) throw new RangeError(`at most ${this.#exports.faftMaxTones()} tones`);
+    const duration = this.#exports.faftIntervals();
+    const hann = options.hann === false ? 0 : 1;
+    const simd = options.fast ? 2 : options.simd === false ? 0 : 1;
+    const reach = (options.reachBins ?? 16) * ((2 * Math.PI) / duration);
+    this.#faftOmegas.set(omegas);
+    const refine = options.refine ?? 0;
+    const count = refine > 0
+      ? this.#exports.faftFitRefined(omegas.length, reach, refine, options.tolerance ?? 1e-4 * ((2 * Math.PI) / duration), hann, simd)
+      : this.#exports.faftFit(omegas.length, reach, hann, simd);
+    if (count < 0) throw new RangeError('FAFT not prepared, or invalid fit frequencies or options');
+    const stride = this.#exports.faftFitStride();
+    const raw = new Float64Array(this.#exports.memory.buffer, this.#exports.faftFitPtr(), count * stride);
+    const components: FaftComponent[] = [];
+    for (let k = 0; k < count; k++) {
+      const [omega, re, im, observedRe, observedIm, significance] = raw.subarray(k * stride, k * stride + 6) as unknown as number[] as [number, number, number, number, number, number];
+      // Centred: c·e^{iωT/2}; the tone is 2|c|·cos(ωu + arg c).
+      const turn = omega! * 0.5 * duration;
+      const cre = re * Math.cos(turn) - im * Math.sin(turn);
+      const cim = re * Math.sin(turn) + im * Math.cos(turn);
+      components.push({ omega, re, im, observedRe, observedIm, significance, amplitude: 2 * Math.hypot(cre, cim), phase: Math.atan2(cim, cre) });
+    }
+    const fit: FaftFit = { components, degenerate: this.#exports.faftFitDegenerate(), truncated: this.#exports.faftFitTruncated() !== 0 };
+    if (options.energy) {
+      fit.energy = this.#exports.faftEnergy(hann);
+      fit.residualEnergy = this.#exports.faftFitResidual(fit.energy);
+      fit.bound = Math.sqrt(fit.residualEnergy / (hann ? duration / 2 : duration));
+    }
+    return fit;
+  }
+
+  get maxFaftTones(): number {
+    return this.#exports.faftMaxTones();
+  }
+
+  // ---- the component equalizer (assembly/eq.ts) ----------------------------------------------------
+
+  /** Configures the equalizer, clears its channels and returns its fixed views. Gains start at 1. */
+  configureEqualizer(options: EqualizerOptions): EqualizerViews {
+    const e = this.#exports;
+    const edges = new Float64Array(e.memory.buffer, e.eqEdgesPtr(), e.eqMaxBands() - 1);
+    if (options.edges.length > edges.length) throw new RangeError(`at most ${edges.length} edges`);
+    edges.set(options.edges);
+    const latency = e.eqInit(
+      options.channels ?? 1, options.window ?? 2048, options.upper ?? (2 * Math.PI * 6000) / 44_100,
+      options.relativeFloor ?? 0.01, options.maxTones ?? 64, options.reachBins ?? 16, options.refine ?? 1,
+      options.edges.length, options.crossoverHalfWidth ?? 0, options.order ?? 4, options.lookahead ?? 2,
+    );
+    if (latency < 0) throw new RangeError('invalid equalizer options');
+    const block = e.eqMaxBlock();
+    const bands = e.eqBands();
+    return {
+      latency,
+      bands,
+      input: new Float32Array(e.memory.buffer, e.eqInputPtr(), block),
+      output: new Float32Array(e.memory.buffer, e.eqOutputPtr(), block),
+      bandTracks: Array.from({ length: bands }, (_, b) => new Float32Array(e.memory.buffer, e.eqBandsPtr() + 4 * b * block, block)),
+      truncationDb: e.eqTruncationDb(),
+    };
+  }
+
+  /** Band gains (linear), ramped over the next output block. Does not allocate. */
+  setEqualizerGains(gains: ArrayLike<number>): void {
+    const view = new Float64Array(this.#exports.memory.buffer, this.#exports.eqGainsPtr(), this.#exports.eqMaxBands());
+    if (gains.length !== this.#exports.eqBands()) throw new RangeError(`${this.#exports.eqBands()} gains`);
+    view.set(gains);
+    if (!this.#exports.eqSetGains()) throw new RangeError('equalizer not configured, or a gain is not finite');
+  }
+
+  /**
+   * Processes `count` samples of `channel` already written to the input view: the output view (and,
+   * with `bands`, the band views) receive as many, `latency` late. Real time; does not allocate.
+   */
+  processEqualizer(channel: number, count: number, bands = false): void {
+    if (this.#exports.eqProcess(channel, count, bands ? 1 : 0) < 0) throw new RangeError('equalizer not configured, or an invalid channel or count');
+  }
+
+  /** Statistics of a channel: windows fitted, tones in total and in the last window. */
+  equalizerStats(channel: number): { windows: number; tones: number; lastTones: number } {
+    return { windows: this.#exports.eqWindows(channel), tones: this.#exports.eqTones(channel), lastTones: this.#exports.eqLastTones(channel) };
+  }
+
+  /**
+   * A whole mono signal through a freshly configured equalizer (offline, allocates): the equalized signal
+   * and its bands, latency removed (the input is followed by `latency` zeros so its end comes out).
+   */
+  equalize(signal: ArrayLike<number>, options: EqualizerOptions, gains?: ArrayLike<number>): { output: Float32Array; bands: Float32Array[]; latency: number } {
+    const views = this.configureEqualizer({ ...options, channels: 1 });
+    if (gains) this.setEqualizerGains(gains);
+    const total = signal.length + views.latency;
+    const output = new Float32Array(total);
+    const bands = Array.from({ length: views.bands }, () => new Float32Array(total));
+    const block = views.input.length;
+    for (let at = 0; at < total; at += block) {
+      const count = Math.min(block, total - at);
+      for (let i = 0; i < count; i++) views.input[i] = at + i < signal.length ? signal[at + i]! : 0;
+      this.processEqualizer(0, count, true);
+      output.set(views.output.subarray(0, count), at);
+      bands.forEach((band, b) => band.set(views.bandTracks[b]!.subarray(0, count), at));
+    }
+    return { output: output.subarray(views.latency), bands: bands.map((b) => b.subarray(views.latency)), latency: views.latency };
+  }
+
+  // ---- SWL2 (assembly/swl2.ts; sinwhisky.rs src/layered, docs/SWL2.md) ---------------------------
+
+  /** One correction chunk of `x` from `slot`'s state (left in the slot): its payload and reconstruction. */
+  #swl2Chunk(slot: number, x: Int32Array, tolerance: number, exponent: number, cascade: boolean, effort: number): { payload: Uint8Array; decoded: Int32Array } {
+    const e = this.#exports;
+    if (!e.swl2EncodeBegin(slot, tolerance, exponent, cascade ? 1 : 0, effort)) throw new RangeError('invalid SWL2 chunk settings');
+    const memory = () => e.memory.buffer;
+    const block = 1 << exponent;
+    const parts: Uint8Array[] = [];
+    let length = 0;
+    const decoded = new Int32Array(x.length);
+    const input = new Int32Array(memory(), e.swl2SamplesInPtr(), e.swl2MaxBlock());
+    const output = new Int32Array(memory(), e.swl2SamplesOutPtr(), e.swl2MaxBlock());
+    const drain = () => {
+      const bytes = e.swl2EncodeBytes();
+      const keep = 8; // the coder's tail may still be changed by a carry; leave a few bytes
+      if (bytes > 65536) {
+        const take = bytes - keep;
+        parts.push(new Uint8Array(memory(), e.swl2BytesOutPtr(), take).slice());
+        length += take;
+        e.swl2EncodeDrained(take);
+      }
+    };
+    for (let at = 0; at < x.length; at += block) {
+      const count = Math.min(block, x.length - at);
+      input.set(x.subarray(at, at + count));
+      if (e.swl2EncodeBlock(count) < 0) throw new RangeError('SWL2 block failed');
+      decoded.set(output.subarray(0, count), at);
+      drain();
+    }
+    const tail = e.swl2EncodeEnd();
+    parts.push(new Uint8Array(memory(), e.swl2BytesOutPtr(), tail).slice());
+    length += tail;
+    const payload = new Uint8Array(length);
+    let offset = 0;
+    for (const part of parts) {
+      payload.set(part, offset);
+      offset += part.length;
+    }
+    return { payload, decoded };
+  }
+
+  /**
+   * Encodes integer channels (1–6, equal lengths, |sample| < 2²³) as an SWL2 version 4 stream that
+   * sinwhisky.rs decodes: correction chunks only, chosen segment by segment as its `encode_auto` does
+   * (stereo mode, then the block size) from the state the previous segment left. Allocates; not for the
+   * audio thread.
+   */
+  encodeSwl2(channels: ArrayLike<number>[], options: Swl2Options = {}): Swl2Encoded {
+    const e = this.#exports;
+    const C = channels.length;
+    const N = channels[0]?.length ?? 0;
+    const tolerance = options.tolerance ?? 0;
+    const exponent = options.segmentExponent ?? 0;
+    const cascade = options.cascade ?? true;
+    const effort = options.effort === 'fast' ? 0 : 1;
+    if (C < 1 || C > e.swl2MaxSlots() - 2 || N < 1 || N > 1 << 28 || channels.some((c) => c.length !== N)) throw new RangeError('SWL2: 1 to 6 channels of equal, nonzero length');
+    if (!(tolerance >= 0 && tolerance <= 1 << 20 && Number.isInteger(tolerance))) throw new RangeError('SWL2 tolerance');
+    if (exponent !== 0 && !(exponent >= 12 && exponent <= 24)) throw new RangeError('SWL2 segment exponent');
+    const source = channels.map((c) => {
+      const v = Int32Array.from(c);
+      if (v.some((s) => Math.abs(s) >= 1 << 23)) throw new RangeError('SWL2 samples must be under 2^23');
+      return v;
+    });
+    const centre = options.blockSearch === false ? (options.blockExponent ?? (cascade ? 13 : 12)) : cascade ? 13 : 12;
+    const size = exponent === 0 ? N : 1 << exponent;
+    const header = new Uint8Array(16);
+    header.set([0x53, 0x57, 0x4c, 0x32, 4, C, exponent, 0]);
+    new DataView(header.buffer).setUint32(8, N, true);
+    new DataView(header.buffer).setUint32(12, tolerance, true);
+    const records: Uint8Array[] = [header];
+    const decoded = source.map(() => new Int32Array(N));
+    const segments: Swl2Encoded['segments'] = [];
+    const chunkBytes = (payload: Uint8Array) => 1 + 5 + payload.length;
+    for (let index = 0, start = 0; start < N; index++, start += size) {
+      const end = Math.min(N, start + size);
+      const key = index === 0 || ((options.keyInterval ?? 0) > 0 && index % options.keyInterval! === 0);
+      if (key) for (let c = 0; c < C; c++) e.swl2Reset(c);
+      const part = source.map((c) => c.subarray(start, end));
+      // Slots: 0..C−1 hold the inherited states; trials go to the others (correction states are copied).
+      const code = (slot: number, from: number, x: Int32Array, exp: number) => {
+        e.swl2Copy(from, slot);
+        return this.#swl2Chunk(slot, x, tolerance, exp, cascade, effort);
+      };
+      const walk = (c: number, x: Int32Array, bestSlot: number, trialSlot: number, first: { payload: Uint8Array; decoded: Int32Array }) => {
+        let best = { ...first, exponent: centre };
+        if (options.blockSearch === false) return best;
+        // Block size: one step either way, then onwards while it pays (encode_auto).
+        for (const direction of [-1, 1]) {
+          for (let exp = centre + direction; exp >= 8 && exp <= 15; exp += direction) {
+            const before = best.exponent;
+            const trial = code(trialSlot, c, x, exp);
+            if (chunkBytes(trial.payload) < chunkBytes(best.payload)) {
+              best = { ...trial, exponent: exp };
+              e.swl2Copy(trialSlot, bestSlot);
+            }
+            if (best.exponent === before) break;
+          }
+        }
+        return best;
+      };
+      let stereo = 0;
+      const chosen: Array<{ payload: Uint8Array; decoded: Int32Array; exponent: number }> = [];
+      if (C === 2 && tolerance === 0 && options.stereoSearch !== false) {
+        // The cheapest pair among the four signals coded plainly, each from its channel's state.
+        const [l, r] = part as [Int32Array, Int32Array];
+        const side = l.map((v, i) => v - r[i]!);
+        const mid = l.map((v, i) => (v + r[i]!) >> 1);
+        const trials = [code(2, 0, l, centre), code(3, 1, r, centre), code(4, 0, side, centre), code(5, 1, side, centre), code(6, 0, mid, centre)];
+        const pairs = [[0, 1], [0, 3], [2, 1], [4, 3]] as const;
+        const costs = pairs.map(([a, b]) => chunkBytes(trials[a]!.payload) + chunkBytes(trials[b]!.payload));
+        stereo = costs.indexOf(Math.min(...costs));
+        const signals = [[l, r], [l, side], [side, r], [mid, side]][stereo]!;
+        const [a, b] = pairs[stereo]!;
+        chosen.push(walk(0, signals[0]!, 2 + a, 7, trials[a]!), walk(1, signals[1]!, 2 + b, 7, trials[b]!));
+        e.swl2Copy(2 + a, 0);
+        e.swl2Copy(2 + b, 1);
+      } else {
+        for (let c = 0; c < C; c++) {
+          const plain = code(C, c, part[c]!, centre);
+          chosen.push(walk(c, part[c]!, C, C + 1, plain));
+          e.swl2Copy(C, c);
+        }
+      }
+      const bodyLength = 1 + chosen.reduce((sum, ch) => sum + chunkBytes(ch.payload), 0);
+      const record = new Uint8Array(4 + bodyLength);
+      const view = new DataView(record.buffer);
+      view.setUint32(0, bodyLength, true);
+      record[4] = (key ? 1 : 0) | (stereo << 1);
+      let at = 5;
+      for (const ch of chosen) {
+        record[at] = 1;
+        record[at + 1] = 3;
+        view.setUint32(at + 2, ch.payload.length, true);
+        record.set(ch.payload, at + 6);
+        at += 6 + ch.payload.length;
+      }
+      records.push(record);
+      const restored = this.#swl2Inverse(chosen.map((ch) => ch.decoded), stereo);
+      restored.forEach((ch, c) => decoded[c]!.set(ch, start));
+      segments.push({ key, stereo: SWL2_STEREO[stereo]!, blockExponents: chosen.map((ch) => ch.exponent), bytes: record.length });
+    }
+    const bytes = new Uint8Array(records.reduce((sum, r) => sum + r.length, 0));
+    let offset = 0;
+    for (const r of records) {
+      bytes.set(r, offset);
+      offset += r.length;
+    }
+    return { bytes, decoded, segments };
+  }
+
+  /** Coded channels to left and right (docs/SWL2.md §1), clamped to ±2²³. */
+  #swl2Inverse(coded: Int32Array[], stereo: number): Int32Array[] {
+    const clamp = (v: number) => Math.max(-(1 << 23), Math.min(1 << 23, v));
+    if (stereo === 0 || coded.length !== 2) return coded.map((c) => c.map(clamp));
+    const [a, b] = coded as [Int32Array, Int32Array];
+    const l = new Int32Array(a.length);
+    const r = new Int32Array(a.length);
+    for (let i = 0; i < a.length; i++) {
+      if (stereo === 1) {
+        l[i] = a[i]!;
+        r[i] = a[i]! - b[i]!;
+      } else if (stereo === 2) {
+        l[i] = a[i]! + b[i]!;
+        r[i] = b[i]!;
+      } else {
+        const mid = (a[i]! * 2) | (b[i]! & 1);
+        l[i] = (mid + b[i]!) >> 1;
+        r[i] = (mid - b[i]!) >> 1;
+      }
+      l[i] = clamp(l[i]!);
+      r[i] = clamp(r[i]!);
+    }
+    return [l, r];
+  }
+
+  /**
+   * Decodes an SWL2 version 4 stream of correction chunks (from encodeSwl2 or sinwhisky.rs; streams with
+   * gradient or anchor chunks are rejected) from segment `first` on, which must be a key. Allocates.
+   */
+  decodeSwl2(bytes: Uint8Array, first = 0): Int32Array[] {
+    const e = this.#exports;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const corrupt = () => new RangeError('SWL2 stream is corrupt or unsupported');
+    if (bytes.length < 16 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'SWL2' || bytes[4] !== 4) throw corrupt();
+    const C = bytes[5]!;
+    const exponent = bytes[6]!;
+    const N = view.getUint32(8, true);
+    const tolerance = view.getUint32(12, true);
+    if (C < 1 || C > Math.min(8, e.swl2MaxSlots()) || N < 1 || N > 1 << 28 || tolerance > 1 << 20 || (exponent !== 0 && (exponent < 12 || exponent > 24))) throw corrupt();
+    const size = exponent === 0 ? N : 2 ** exponent;
+    const segmentCount = Math.ceil(N / size);
+    if (first < 0 || first >= segmentCount) throw new RangeError('SWL2 segment');
+    let at = 16;
+    for (let s = 0; s < first; s++) {
+      if (at + 4 > bytes.length) throw corrupt();
+      at += 4 + view.getUint32(at, true);
+    }
+    const out = Array.from({ length: C }, () => new Int32Array(N - first * size));
+    const window = new Uint8Array(e.memory.buffer, e.swl2BytesInPtr(), e.swl2InBytes());
+    const samples = () => new Int32Array(e.memory.buffer, e.swl2SamplesOutPtr(), e.swl2MaxBlock());
+    for (let index = first; index < segmentCount; index++) {
+      if (at + 5 > bytes.length) throw corrupt();
+      const length = view.getUint32(at, true);
+      const end = at + 4 + length;
+      if (end > bytes.length) throw corrupt();
+      const flags = bytes[at + 4]!;
+      const key = (flags & 1) === 1;
+      const stereo = (flags >> 1) & 3;
+      if (flags >> 3 !== 0 || (index === 0 && !key) || (index === first && !key) || (stereo !== 0 && (C !== 2 || tolerance !== 0))) throw corrupt();
+      if (key) for (let c = 0; c < C; c++) e.swl2Reset(c);
+      const frames = Math.min(size, N - index * size);
+      let p = at + 5;
+      const coded: Int32Array[] = [];
+      for (let c = 0; c < C; c++) {
+        if (p + 6 > end || bytes[p] !== 1 || bytes[p + 1] !== 3) throw corrupt();
+        const payloadLength = view.getUint32(p + 2, true);
+        const payload = bytes.subarray(p + 6, p + 6 + payloadLength);
+        if (p + 6 + payloadLength > end) throw corrupt();
+        p += 6 + payloadLength;
+        // The payload through the kernel's window, refilled as the decoder consumes it.
+        let windowStart = 0;
+        let windowLength = Math.min(payload.length, window.length);
+        window.set(payload.subarray(0, windowLength));
+        if (!e.swl2DecodeBegin(c, tolerance, windowLength, windowLength === payload.length ? 1 : 0)) throw corrupt();
+        const channel = new Int32Array(frames);
+        let done = 0;
+        while (done < frames) {
+          const got = e.swl2DecodeRun(Math.min(e.swl2MaxBlock(), frames - done));
+          if (got < 0) throw corrupt();
+          channel.set(samples().subarray(0, got), done);
+          done += got;
+          if (done < frames && got < Math.min(e.swl2MaxBlock(), frames - done + got)) {
+            if (windowStart + windowLength === payload.length) throw corrupt();
+            windowStart += e.swl2DecodeConsumed();
+            windowLength = Math.min(window.length, payload.length - windowStart);
+            window.set(payload.subarray(windowStart, windowStart + windowLength));
+            e.swl2DecodeRefill(windowLength, windowStart + windowLength === payload.length ? 1 : 0);
+          }
+        }
+        e.swl2DecodeEnd();
+        coded.push(channel);
+      }
+      if (p !== end) throw corrupt();
+      this.#swl2Inverse(coded, stereo).forEach((ch, c) => out[c]!.set(ch, (index - first) * size));
+      at = end;
+    }
+    if (at !== bytes.length) throw corrupt();
+    return out;
   }
 
   /** Linear amplitude to dBFS with the kernel's −120 dB floor. */
