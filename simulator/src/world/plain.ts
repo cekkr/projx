@@ -1,5 +1,6 @@
-// A party scattered over a plain (`--scene plain`): a centre stage with a PA sounding all around, and
-// 500 speakers scattered at random within 1 km of it: a small dance floor at the stage, and everyone else
+// A party scattered over a plain (`--scene plain`): the DJ set at the centre, modest monitors sounding all
+// around (the reference point of propagation, not the loudest speaker), and 500 speakers scattered at
+// random within 1 km of it: a small dance floor at the stage, and everyone else
 // alone, in pairs or in threes over open farmland with low swells, a farmstead and a barn. 220 of the
 // phones play through guests' loudspeakers of every kind (world/speakers.ts), each at its owner's volume,
 // and the phones themselves are turned up or down by their owners too, so the plain has every power and
@@ -42,14 +43,16 @@ export function plainScene(): Scene {
   const normal = gaussian(random);
   const devices: Device[] = [
     {
-      // A modest stage rig (four tops back to back, 112 dB): one source sounding all around, 60° high, that
-      // carries the dance floor while the guests' speakers carry the plain.
-      id: 'pa', name: 'Centre stage PA', kind: 'pa', x: 0, y: 0, above: 5, facingDeg: 0, tiltDeg: 0,
-      probeLevelDb: 96, programLevelDb: 112, selfDistanceM: 3, outputLatencyS: 0.012,
+      // The DJ set: no powerful rig, just the DJ's booth monitors back to back (100 dB, quieter than a
+      // boombox at full and far under a guest's PA top), sounding all around, 60° high. It is the party's
+      // reference point of propagation (the zero-latency source every delay is planned from), not its
+      // loudest speaker: the guests' speakers carry the dance floor's edge and the plain.
+      id: 'pa', name: 'DJ set', kind: 'pa', x: 0, y: 0, above: 2.5, facingDeg: 0, tiltDeg: 0,
+      probeLevelDb: 84, programLevelDb: 100, selfDistanceM: 2, outputLatencyS: 0.012,
       clockOffsetS: 0, clockDriftPpm: 0, syncErrorS: 0, clockUncertaintyS: 0,
-      mic: { dx: 0, dy: 3, above: 1.2 },
-      speaker: { lowCutHz: 30, highCutHz: 22_000, drive: 0.3 },
-      directivity: coverageDirectivity(360, 60, 0.3, -25),
+      mic: { dx: 0, dy: 2, above: 1.2 },
+      speaker: { lowCutHz: 45, highCutHz: 20_000, drive: 0.4 },
+      directivity: coverageDirectivity(360, 60, 0.12, -20),
       micHighCutHz: 19_000,
     },
     { ...phone('ref', 'Floor reference', 0, 20, 0), kind: 'reference', outputLatencyS: 0.04, syncErrorS: 0.0003, clockUncertaintyS: 0.0004 },
@@ -179,7 +182,7 @@ export function plainScene(): Scene {
     // Guests' loudspeakers carry hundreds of metres; phones farther than this from a point are left out.
     phoneAudibleRangeM: 250,
     estimator: {
-      temperatureC: 18, phoneSelfDistanceM: 0.1, paSelfDistanceM: 3, detector: 'matched', gpsSigmaM: 4, altitudeSigmaM: 1.5,
+      temperatureC: 18, phoneSelfDistanceM: 0.1, paSelfDistanceM: 2, detector: 'matched', gpsSigmaM: 4, altitudeSigmaM: 1.5,
       dopplerSearch: true, velocitySigmaMps: 0.1, maxSpeedMps: 1.5,
     },
     seed,

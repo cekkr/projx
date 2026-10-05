@@ -10,6 +10,7 @@ import type { HelperConfig } from './config.ts';
 import { PROTOCOL_VERSION } from './protocol.ts';
 import { SessionRegistry, type SessionSnapshot } from './sessions.ts';
 import { attachSignaling } from './signaling.ts';
+import type { AcousticStatus } from './spatial/index.ts';
 
 export const WEBSOCKET_PATH = '/ws';
 
@@ -24,6 +25,11 @@ export interface HelperServer {
    * Deliberately not served over HTTP: the helper never lists sessions to peers.
    */
   sessions(): SessionSnapshot[];
+  /**
+   * In-process: the last `acoustic.status` the helper planner sent a session's host (null for a
+   * host-planner session or before the first plan). Never served, like `sessions()`.
+   */
+  plannerStatus(code: string): AcousticStatus | null;
 }
 
 export function createHelperServer(config: HelperConfig, now: () => number = helperNowNanos): HelperServer {
@@ -68,6 +74,7 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
   return {
     httpServer,
     sessions: () => registry.list(),
+    plannerStatus: (code) => stats.plannerStatus(code),
     listen() {
       return new Promise((resolve, reject) => {
         httpServer.once('error', reject);

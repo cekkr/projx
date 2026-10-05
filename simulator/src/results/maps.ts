@@ -1386,6 +1386,9 @@ function plainMaps(): MapImage[] {
   const [before, after] = [volumes(none), volumes(regulated)];
   const cuts = new Map([...after].map(([id, volume]) => [id, volume - (before.get(id) ?? volume)]));
   const cutBy = (from: number, to: number) => [...cuts.values()].filter((cut) => cut <= from && cut > to).length;
+  // Playing speakers whose mids (bands 2–3) the relay guard or masking muted.
+  const playingGains = [...regulated.plan.gains].filter(([id]) => regulated.playback.has(id) && scene.devices.find((device) => device.id === id)?.kind === 'phone');
+  const midsMuted = playingGains.filter(([, gains]) => gains[2] === null && gains[3] === null).length;
   const volumePanel = (w: View) => {
     const raster = terrain(w);
     structures(w, raster);
@@ -1407,7 +1410,7 @@ function plainMaps(): MapImage[] {
   return [
     {
       file: 'plain-level.png', title: 'Plain: level, without and with level regulation',
-      caption: `The ${scene.devices.length}-device plain (${PLAIN_PHONES} speakers within ${PLAIN_RANGE_M / 1000} km of a 112 dB centre stage, ${scene.devices.filter((device) => device.external).length} of them on guests' loudspeakers at their owners' volumes; oracle calibration with band levels; the relay field): the mid-band level (300 Hz–2 kHz) a listener hears, where it is above 40 dB. Without level regulation ${over(grids[0]!.mid, 80)} of the heard plain is over 80 dB and the median is ${medianOf(grids[0]!.mid)} dB (90th percentile ${p90Of(grids[0]!.mid)}); with it (the party level ${party === null ? '—' : `${party.toFixed(1)} dB`} at each speaker's zone edge, PROTOCOL §9.4 step 10) ${over(grids[1]!.mid, 80)}, median ${medianOf(grids[1]!.mid)} dB (90th percentile ${p90Of(grids[1]!.mid)}). The loud islands around PA tops, boomboxes and columns shrink; quiet phones keep their level, so the plain does not get louder anywhere.`,
+      caption: `The ${scene.devices.length}-device plain (${PLAIN_PHONES} speakers within ${PLAIN_RANGE_M / 1000} km of the DJ set's ${scene.devices.find((device) => device.kind === 'pa')!.programLevelDb} dB monitors, ${scene.devices.filter((device) => device.external).length} of them on guests' loudspeakers at their owners' volumes; oracle calibration with band levels; the relay field): the mid-band level (300 Hz–2 kHz) a listener hears, where it is above 40 dB. Without level regulation ${over(grids[0]!.mid, 80)} of the heard plain is over 80 dB and the median is ${medianOf(grids[0]!.mid)} dB (90th percentile ${p90Of(grids[0]!.mid)}); with it (the party level ${party === null ? '—' : `${party.toFixed(1)} dB`} at each speaker's zone edge, PROTOCOL §9.4 step 10) ${over(grids[1]!.mid, 80)}, median ${medianOf(grids[1]!.mid)} dB (90th percentile ${p90Of(grids[1]!.mid)}). The loud islands around PA tops, boomboxes and columns shrink; quiet phones keep their level, so the plain does not get louder anywhere.`,
       bytes: encodePng(figure('PLAIN: MID-BAND LEVEL', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: levelPanel(p, grids[m]!.mid) })), colorBar(LEVEL, 50, 115, [50, 80, 100, 115], 'DB SPL', '300 HZ - 2 KHZ'), 'CYAN: PLAYING SPEAKERS. RINGS EVERY 500 M.')),
     },
     {
@@ -1422,7 +1425,7 @@ function plainMaps(): MapImage[] {
     },
     {
       file: 'plain-fronts.gif', title: 'Plain: sound fronts, without and with level regulation',
-      caption: `From the DJ's beat until the last front that shows has passed (${fronts.durationS.toFixed(1)} s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach: where its level, all its bands together at its owner's volume and under its plan's band gains, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. On this plain the relay guard has already muted the mids of most far speakers (the PA still carries them within 40 dB), so most fronts are their treble.`,
+      caption: `From the DJ's beat until the last front that shows has passed (${fronts.durationS.toFixed(1)} s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach: where its level, all its bands together at its owner's volume and under its plan's band gains, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. The relay guard and masking muted the mids (bands 2–3) of ${midsMuted} of ${playingGains.length} playing speakers, where the DJ set or a louder neighbour already carries them; those fronts are their other bands.`,
       bytes: fronts.bytes,
     },
   ];

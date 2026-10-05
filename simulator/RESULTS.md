@@ -307,7 +307,7 @@ The relay field with other settings (a 50 m grid of the party ground). The plate
 
 ## Plain
 
-`--scene plain`: 500 speakers scattered at random within 1 km of a centre stage (a 112 dB PA sounding all around) over open farmland with low swells and a farmstead: a small dance floor, then everyone alone, in pairs or in threes. 220 of them play through guests' loudspeakers of every kind at their owner's volume (0 to 12 dB under full), and the phones are turned 0 to 9 dB down by their owners, so the plain has every power and every volume at once (502 devices with the PA and the floor reference). Oracle calibration per band, with each microphone's band levels (`bandLevelDb`, PROTOCOL §9.3); delivery `offload` over `datagram` through two masts. Planned with the helper's defaults (the relay field) twice: without level regulation, and with it (PROTOCOL §9.4 step 10, P2P §19–§23: per band, every speaker brought down towards the party level at its zone's edge, never above the hearing ceiling of 96 dB per band at a microphone, never unmasking an arrival timing left masked). Regulation moves no delay and no state.
+`--scene plain`: 500 speakers scattered at random within 1 km of the DJ set (100 dB booth monitors sounding all around: the reference point of propagation, not the loudest speaker) over open farmland with low swells and a farmstead: a small dance floor, then everyone alone, in pairs or in threes. 220 of them play through guests' loudspeakers of every kind at their owner's volume (0 to 12 dB under full), and the phones are turned 0 to 9 dB down by their owners, so the plain has every power and every volume at once (502 devices with the PA and the floor reference). Oracle calibration per band, with each microphone's band levels (`bandLevelDb`, PROTOCOL §9.3); delivery `offload` over `datagram` through two masts. Planned with the helper's defaults (the relay field) twice: without level regulation, and with it (PROTOCOL §9.4 step 10, P2P §19–§23: per band, every speaker brought down towards the party level at its zone's edge, never above the hearing ceiling of 96 dB per band at a microphone, never unmasking an arrival timing left masked). Regulation moves no delay and no state.
 
 ### Who plays, by distance from the stage
 
@@ -315,10 +315,10 @@ The relay field with other settings (a 50 m grid of the party ground). The plate
 
 | Distance | Speakers | Playing | Silent | Delays | Regulated |
 | --- | --- | --- | --- | --- | --- |
-| 0–100 m | 33 | 0 | late 33 | — | 0 |
-| 100–300 m | 29 | 13 | late 15, unmeasured 1 | 0.59 s / 0.68 s / 1.16 s | 5 |
-| 300–600 m | 153 | 128 | excluded 14, late 11 | 0.55 s / 1.35 s / 1.50 s | 50 |
-| over 600 m | 285 | 261 | excluded 14, late 10 | 0.60 s / 1.49 s / 1.50 s | 140 |
+| 0–100 m | 33 | 2 | late 31 | 0.49 s / 0.49 s / 0.49 s | 2 |
+| 100–300 m | 29 | 12 | excluded 1, late 16 | 0.59 s / 0.68 s / 1.44 s | 5 |
+| 300–600 m | 153 | 136 | excluded 5, late 12 | 0.48 s / 1.08 s / 1.50 s | 81 |
+| over 600 m | 285 | 245 | excluded 9, late 31 | 0.56 s / 1.13 s / 1.50 s | 147 |
 
 ### Level regulation, where people are
 
@@ -326,8 +326,8 @@ The relay field with other settings (a 50 m grid of the party ground). The plate
 
 | Planner | Party level | Zone edge: median / 90th | Edge band spread: median / 90th | 5 m: level median / 90th | 5 m: over 85 dB | 5 m: band spread | 5 m: strong echoes | 30 m: strong echoes | Ground: strong echoes | Ground: median level |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No level regulation | — | 51.6 dB / 61.9 dB | 5.0 dB / 17.8 dB | 61.9 dB / 78.5 dB | 3 % | 20.9 dB | 47 % | 70 % | 76 % | 54.0 dB |
-| Level regulation | 60.5 dB | 50.0 dB / 60.8 dB | 4.9 dB / 15.3 dB | 60.8 dB / 77.5 dB | 2 % | 18.6 dB | 49 % | 70 % | 74 % | 53.3 dB |
+| No level regulation | — | 52.9 dB / 65.1 dB | 7.2 dB / 20.4 dB | 68.5 dB / 80.0 dB | 4 % | 20.9 dB | 38 % | 73 % | 79 % | 54.6 dB |
+| Level regulation | 60.3 dB | 51.5 dB / 60.4 dB | 6.8 dB / 17.7 dB | 65.5 dB / 76.2 dB | 1 % | 20.1 dB | 36 % | 76 % | 83 % | 51.8 dB |
 
 ### Volume and EQ by kind
 
@@ -335,13 +335,13 @@ Playing speakers of each kind, without → with level regulation: the median vol
 
 | Kind | Speakers | Playing | Volume | Volume, 10th percentile | EQ range | Muted bands | Zone edge | Loudest zone edge |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Phones (own loudspeaker) | 280 | 219 | -0.6 dB → -4.1 dB | -20.1 dB | 0.0 dB → 0.0 dB | 306 → 306 | 49.7 dB → 48.7 dB | 68.5 dB → 66.6 dB |
-| Mini | 60 | 47 | -3.2 dB → -4.8 dB | -16.3 dB | 0.2 dB → 2.8 dB | 141 → 141 | 47.9 dB → 47.9 dB | 73.6 dB → 66.4 dB |
-| 360° | 50 | 45 | -7.7 dB → -11.0 dB | -20.6 dB | 0.3 dB → 0.1 dB | 165 → 165 | 52.5 dB → 51.2 dB | 60.8 dB → 60.3 dB |
-| Boombox | 55 | 45 | -10.2 dB → -13.6 dB | -24.0 dB | 0.0 dB → 0.4 dB | 177 → 177 | 62.5 dB → 54.5 dB | 73.2 dB → 71.1 dB |
-| PA top | 18 | 15 | 0.0 dB → -11.6 dB | -24.0 dB | 0.0 dB → 0.0 dB | 74 → 74 | 77.9 dB → 66.8 dB | 77.9 dB → 66.8 dB |
-| Column | 17 | 13 | -14.0 dB → -17.5 dB | -22.9 dB | 0.0 dB → 0.0 dB | 59 → 59 | — → — | — → — |
-| Subwoofer | 20 | 18 | 0.0 dB → 0.0 dB | -7.3 dB | 0.0 dB → 0.0 dB | 32 → 32 | 60.8 dB → 60.8 dB | 71.5 dB → 71.5 dB |
+| Phones (own loudspeaker) | 280 | 224 | 0.0 dB → -4.3 dB | -20.2 dB | 0.0 dB → 0.7 dB | 152 → 152 | 50.7 dB → 49.2 dB | 73.0 dB → 62.1 dB |
+| Mini | 60 | 49 | -6.5 dB → -7.5 dB | -15.8 dB | 14.0 dB → 13.7 dB | 93 → 93 | 50.2 dB → 49.4 dB | 65.2 dB → 65.2 dB |
+| 360° | 50 | 39 | -5.2 dB → -8.4 dB | -20.6 dB | 4.0 dB → 7.1 dB | 99 → 99 | 56.1 dB → 53.9 dB | 71.3 dB → 66.9 dB |
+| Boombox | 55 | 40 | -5.8 dB → -9.6 dB | -24.0 dB | 1.9 dB → 2.4 dB | 134 → 134 | 64.3 dB → 62.4 dB | 72.1 dB → 68.4 dB |
+| PA top | 18 | 13 | -8.2 dB → -14.3 dB | -24.0 dB | 3.8 dB → 3.1 dB | 47 → 47 | 79.4 dB → 65.8 dB | 89.8 dB → 77.2 dB |
+| Column | 17 | 12 | -9.1 dB → -13.8 dB | -22.4 dB | 10.1 dB → 10.2 dB | 34 → 34 | 69.6 dB → 60.4 dB | 70.1 dB → 64.6 dB |
+| Subwoofer | 20 | 18 | 0.0 dB → 0.0 dB | -7.1 dB | 0.0 dB → 15.7 dB | 25 → 25 | 60.8 dB → 60.0 dB | 71.5 dB → 69.2 dB |
 
 ### Settings
 
@@ -349,8 +349,8 @@ Level regulation with other settings: `levelTargetQuantile` (which speaker sets 
 
 | Level regulation | Party level | Zone edge: median / 90th | Edge band spread: median / 90th | 5 m: level median / 90th | 5 m: over 85 dB | 5 m: band spread | 5 m: strong echoes | 30 m: strong echoes | Ground: strong echoes | Ground: median level |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| default (median, coverage 1) | 60.5 dB | 50.0 dB / 60.8 dB | 4.9 dB / 15.3 dB | 60.8 dB / 77.5 dB | 2 % | 18.6 dB | 49 % | 70 % | 74 % | 53.3 dB |
-| party level from the 75th percentile | 65.5 dB | 51.0 dB / 60.8 dB | 4.9 dB / 15.3 dB | 61.2 dB / 77.8 dB | 3 % | 19.4 dB | 48 % | 69 % | 75 % | 53.8 dB |
-| coverage weight 0.3 | 60.5 dB | 50.0 dB / 60.7 dB | 4.7 dB / 15.4 dB | 60.8 dB / 77.5 dB | 2 % | 18.4 dB | 49 % | 70 % | 73 % | 53.2 dB |
-| with the echo guard | 60.5 dB | 43.8 dB / 60.1 dB | 0.9 dB / 16.8 dB | 57.0 dB / 75.8 dB | 2 % | 17.9 dB | 49 % | 61 % | 64 % | 52.2 dB |
+| default (median, coverage 1) | 60.3 dB | 51.5 dB / 60.4 dB | 6.8 dB / 17.7 dB | 65.5 dB / 76.2 dB | 1 % | 20.1 dB | 36 % | 76 % | 83 % | 51.8 dB |
+| party level from the 75th percentile | 65.1 dB | 51.7 dB / 62.5 dB | 7.1 dB / 17.6 dB | 67.0 dB / 77.8 dB | 1 % | 20.3 dB | 37 % | 75 % | 83 % | 52.8 dB |
+| coverage weight 0.3 | 60.3 dB | 51.5 dB / 60.4 dB | 6.6 dB / 17.7 dB | 65.3 dB / 76.1 dB | 1 % | 20.1 dB | 36 % | 76 % | 83 % | 51.7 dB |
+| with the echo guard | 60.3 dB | 50.2 dB / 58.0 dB | 6.1 dB / 18.8 dB | 60.6 dB / 74.1 dB | 1 % | 20.9 dB | 48 % | 72 % | 81 % | 49.4 dB |
 

@@ -145,6 +145,8 @@ export interface PartyView {
 
 export interface SessionSource {
   sessions(): Array<{ code: string; hostPeerId: string; members: Array<{ peerId: string; role: string; name: string }> }>;
+  /** The helper planner's last `acoustic.status` for a session (in-process; the DJ app gets its own). */
+  plannerStatus?(code: string): AcousticStatus | null;
 }
 
 export interface SimulationOptions {
@@ -331,6 +333,15 @@ export class Simulation {
     return this.scene.devices.find((device) => device.kind === 'pa');
   }
 
+  /**
+   * The booth planner's status: the simulated DJ's, or, when the DJ app holds the booth and the helper
+   * plans its party, the status the helper last sent the DJ app (so phones there name their states too).
+   */
+  #boothStatus(booth = this.#booth()): AcousticStatus | null {
+    if (this.#plannerStatus) return this.#plannerStatus;
+    return booth ? this.#options.helper.plannerStatus?.(booth.sessionCode) ?? null : null;
+  }
+
   /** Sessions on the helper that the simulator did not create: the DJ app's parties. */
   #externalSessions() {
     const own = new Set([...this.#hosts.values()].map((host) => host.peer.peerId));
@@ -384,13 +395,14 @@ export class Simulation {
         if (autoJoinCode) await this.join(id, autoJoinCode).catch(() => phone.declined.add(autoJoinCode));
       }
     }
+    const status = this.#boothStatus(booth);
     for (const [id, phone] of this.#phones) {
       if (phone.sessionCode && phone.sessionCode === booth?.sessionCode) {
         // In the booth party a phone plays only once it has accepted a plan (docs/PROTOCOL.md §8–§9),
         // or, when following, once it follows the leaders' flow.
         const follows = this.#following() && this.#followers.has(id);
         const peerId = phone.peer?.peerId;
-        const state = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === peerId)?.state;
+        const state = status?.speakers.find((speaker) => speaker.peerId === peerId)?.state;
         const delivery = this.#delivery?.devices.find((entry) => entry.deviceId === id);
         const undelivered = this.settings.delivery !== 'ideal' && delivery !== undefined && delivery.boundS === null;
         phone.sync = undelivered ? 'no_signal'
@@ -633,8 +645,9 @@ export class Simulation {
 
   alignment(): AlignmentView {
     const devices: AlignmentView['devices'] = {};
+    const status = this.#boothStatus();
     for (const [id, client] of this.#alignmentClients()) {
-      const planned = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
+      const planned = status?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
       devices[id] = { ...client.status(), plannerState: planned?.state ?? null };
     }
     const playback = this.#plannedPlayback();
@@ -658,7 +671,7 @@ export class Simulation {
       };
     }
     return {
-      planner: this.#plannerStatus, devices, listeningPointSpreadMs: spread, measuredPoints: this.#measuredPoints(playback),
+      planner: status, devices, listeningPointSpreadMs: spread, measuredPoints: this.#measuredPoints(playback),
       weighting: this.settings.weighting, roles, graph: this.#graph,
     };
   }
@@ -695,7 +708,8 @@ export class Simulation {
   delivery(): DeliveryView | null {
     const run = this.#delivery;
     if (!run) return null;
-    if (this.#deliveryView?.version === this.#version && this.#deliveryView.status === this.#plannerStatus) return this.#deliveryView.view;
+    const status = this.#boothStatus();
+    if (this.#deliveryView?.version === this.#version && this.#deliveryView.status === status) return this.#deliveryView.view;
     const clients = new Map(this.#alignmentClients());
     const pa = this.#pa;
     const delays = new Map<string, number>();
@@ -704,7 +718,7 @@ export class Simulation {
       const client = clients.get(entry.deviceId);
       const delay = client?.targetDelayS();
       if (delay !== null && delay !== undefined) delays.set(entry.deviceId, delay);
-      const planned = client && this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
+      const planned = client && status?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
       const state = planned ? planned.state : client?.status().state === 'accepted' ? 'aligned' : null;
       if (state) states.set(entry.deviceId, state);
     }
@@ -730,7 +744,7 @@ export class Simulation {
       summary: summarizeDelivery(this.scene, run, delays, states),
       cells: run.cells, links: run.links, devices,
     };
-    this.#deliveryView = { version: this.#version, status: this.#plannerStatus, view };
+    this.#deliveryView = { version: this.#version, status, view };
     return view;
   }
 
@@ -880,7 +894,7 @@ export class Simulation {
     if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode) return null;
     const client = phone.alignment;
     const delayS = client.status().state === 'accepted' ? client.targetDelayS() : null;
-    const state = this.#plannerStatus?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId)?.state;
+    const state = this.#boothStatus()?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId)?.state;
     const gains = client.targetBandGainsDb()?.filter((gain): gain is number => gain !== null) ?? [];
     const playback = delayS === null || phone.sync !== 'in_sync' ? null : {
       afterStageMs: Math.round(Math.max(0, delayS) * 1e4) / 10,

@@ -59,9 +59,13 @@ test('level regulation brings the loudest speakers towards the party level at th
   const [before, after] = [zoneEdges(scene, none!.playback), zoneEdges(scene, regulated!.playback)];
   const edgeOf = (edges: Map<string, number[]>, model: string) =>
     median(phones.filter((phone) => phone.external?.model === model && edges.has(phone.id)).map((phone) => mid(edges.get(phone.id)!)));
-  // PA tops and boomboxes come down several dB at their zone's edge; phones on their own barely.
+  // PA tops and columns come down several dB at their zone's edge; boomboxes come down into the dead zone
+  // over the party level (+3 dB); phones on their own barely move.
+  const party = regulated!.plan.partyLevelDb!;
   assert.ok(edgeOf(after, 'pa-top') < edgeOf(before, 'pa-top') - 6, `PA tops ${edgeOf(before, 'pa-top')} → ${edgeOf(after, 'pa-top')}`);
-  assert.ok(edgeOf(after, 'bt-party') < edgeOf(before, 'bt-party') - 4, `boomboxes ${edgeOf(before, 'bt-party')} → ${edgeOf(after, 'bt-party')}`);
+  assert.ok(edgeOf(after, 'column') < edgeOf(before, 'column') - 6, `columns ${edgeOf(before, 'column')} → ${edgeOf(after, 'column')}`);
+  assert.ok(edgeOf(after, 'bt-party') < edgeOf(before, 'bt-party') - 1 && edgeOf(after, 'bt-party') <= party + 3,
+    `boomboxes ${edgeOf(before, 'bt-party')} → ${edgeOf(after, 'bt-party')} (party level ${party})`);
   const own = (edges: Map<string, number[]>) => median(phones.filter((phone) => !phone.external && edges.has(phone.id)).map((phone) => mid(edges.get(phone.id)!)));
   assert.ok(Math.abs(own(after) - own(before)) < 2, `phones ${own(before)} → ${own(after)}`);
   // The six bands come closer together where they were furthest apart (the EQ).

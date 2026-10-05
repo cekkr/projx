@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { RawData, WebSocket, WebSocketServer } from 'ws';
 import { encode, parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
-import { AcousticPlanner, type PlannerOptions } from './spatial/index.ts';
+import { AcousticPlanner, type AcousticStatus, type PlannerOptions } from './spatial/index.ts';
 
 export interface SignalingOptions {
   registry: SessionRegistry;
@@ -23,6 +23,8 @@ export interface SignalingStats {
   readonly peerCount: number;
   /** Audio frames not delivered to a speaker because its send buffer was full. */
   readonly droppedFrames: number;
+  /** The last `acoustic.status` the helper planner sent a session's host, or null (in-process only). */
+  plannerStatus(code: string): AcousticStatus | null;
 }
 
 interface PeerSocket {
@@ -36,6 +38,7 @@ interface Planning {
   timer: ReturnType<typeof setTimeout> | undefined;
   /** Last `acoustic.status` sent to the host, to skip unchanged ones. */
   sentStatus: string;
+  status: AcousticStatus | null;
 }
 
 export function attachSignaling(wss: WebSocketServer, options: SignalingOptions): SignalingStats {
@@ -111,6 +114,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     const text = JSON.stringify(status);
     if (text !== plan.sentStatus) {
       plan.sentStatus = text;
+      plan.status = status;
       send(session.hostPeerId, { type: 'acoustic.status', ...status });
     }
   }
@@ -127,7 +131,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
         if (planner === 'helper') {
           const acousticPlanner = new AcousticPlanner(options.plannerOptions);
           acousticPlanner.addMember(peerId, 'host');
-          planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '' });
+          planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '', status: null });
         }
         send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner });
         broadcastPeers(result.session);
@@ -332,6 +336,9 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     },
     get droppedFrames() {
       return droppedFrames;
+    },
+    plannerStatus(code) {
+      return planning.get(code)?.status ?? null;
     },
   };
 }

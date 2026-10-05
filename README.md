@@ -137,7 +137,7 @@ From there, regulation:
 
 It never moves a delay, and never unmasks an arrival that timing left masked.
 
-The plain is the test scene: 500 speakers within 1 km of a 112 dB stage, 220 of them guests' loudspeakers, each at its owner's volume. With regulation, PA tops come down about 11 dB, boomboxes about 8 dB, and phones about 1 dB.
+The plain is the test scene: 500 speakers within 1 km of the DJ set, 220 of them guests' loudspeakers, each at its owner's volume. The DJ set has no powerful speakers (100 dB monitors, quieter than a boombox at full), but every delay is planned from it. With regulation, PA tops come down about 14 dB at the edge of their zone, columns about 9 dB, boomboxes about 2 dB (to just over the party level), and phones about 1.5 dB.
 
 | Mid-band level, without and with regulation | Band spread, without and with regulation |
 | --- | --- |

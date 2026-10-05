@@ -95,9 +95,10 @@ Process entry.
 
 ### [`src/app.ts`](src/app.ts)
 
-`createHelperServer(config, now = helperNowNanos)` returns `{ httpServer, listen(), close(), sessions() }`.
+`createHelperServer(config, now = helperNowNanos)` returns `{ httpServer, listen(), close(), sessions(), plannerStatus(code) }`.
 
 - `sessions()` is an **in-process** snapshot (`SessionSnapshot[]`) for an embedding program; the simulator uses it to place the DJ app's party. It is deliberately never served over HTTP or the WebSocket.
+- `plannerStatus(code)` is likewise **in-process** only: the last `acoustic.status` the helper planner sent that session's host (null for a host-planner session, before the first plan, or an unknown code), from `SignalingStats.plannerStatus`. The simulator uses it so phones in the DJ app's party show their planner states.
 
 - **Key subparts:**
   - `SessionRegistry` instance.
@@ -198,7 +199,7 @@ Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-p
 
 End-to-end suite. It starts a helper on port 0 with a deterministic clock and drives it with Node's built-in `WebSocket` client.
 
-- **Covers:** `/health`, 404, create/join/peers (and the `sessions()` snapshot), unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
+- **Covers:** `/health`, 404, create/join/peers (and the `sessions()` snapshot), the in-process `plannerStatus` matching the last `acoustic.status`, unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
 
 ### [`test/spatial.test.ts`](test/spatial.test.ts)
 

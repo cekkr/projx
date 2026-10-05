@@ -269,6 +269,11 @@ describe('spatial alignment planning', () => {
       status = (await host.next('acoustic.status')) as Message;
       if (status.speakers[1].ackedVersion === 1) break;
     }
+    // An embedding program (the simulator) reads the same status in process; a host-planner or unknown
+    // session has none.
+    const { v: _sv, type: _st, ...sent } = status;
+    assert.deepEqual(planning.plannerStatus(created.sessionCode), sent);
+    assert.equal(planning.plannerStatus('NOSUCH'), null);
 
     const { v: _v, type: _type, ...entry } = speakerPlan;
     for (const peer of [speaker, host]) {
