@@ -101,8 +101,11 @@ function festivalSection(): string[] {
   const phones = phoneIds(scene);
   const { mode, transport } = scene.network;
   const planned = planInProcess(scene, report, phones, mode, transport);
-  const wavefront = wavefrontDelays(scene, phones);
+  // The PA's front at each phone, after the DJ set's look-ahead (PROTOCOL §10.7).
+  const paDelay = planned.delays.get(scene.devices.find((device) => device.kind === 'pa')!.id) ?? 0;
+  const wavefront = new Map([...wavefrontDelays(scene, phones)].map(([id, front]) => [id, front + paDelay]));
   const states = new Map(planned.status.speakers.map((speaker) => [speaker.peerId, speaker.state]));
+  const limited = new Set(planned.status.speakers.filter((speaker) => speaker.bandLimited).map((speaker) => speaker.peerId));
   const bound = new Map(planned.run.devices.map((device) => [device.deviceId, device.minDelayS]));
   const count = (ids: readonly string[], test: (id: string) => boolean) => String(ids.filter(test).length);
   const playing = (id: string) => planned.delays.has(id);
@@ -118,7 +121,7 @@ function festivalSection(): string[] {
     const offsets = ids.filter((id) => states.get(id) === 'wavefront' && wavefront.has(id))
       .map((id) => Math.abs(planned.delays.get(id)! - wavefront.get(id)!));
     return [
-      to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), count(ids, playing), count(ids, lowered),
+      to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), count(ids, playing), count(ids, (id) => playing(id) && limited.has(id)), count(ids, lowered),
       count(ids, (id) => states.get(id) === 'relay'),
       count(ids, (id) => states.get(id) === 'late' && bound.get(id) !== null), count(ids, (id) => states.get(id) === 'excluded'),
       count(ids, (id) => bound.get(id) === null), count(ids, (id) => states.get(id) === 'infeasible'),
@@ -138,13 +141,13 @@ function festivalSection(): string[] {
   return [
     '## Festival',
     '',
-    `\`--scene festival\`: a stage PA and ${phones.length} phones in groups of friends, from the dance floor to a parking lot beyond the 3 s budget; oracle calibration; two masts with a crowd rush (the drop) during the 60 s of play. Delivery \`${mode}\` over \`${transport}\` (the design §10 recommends).`,
+    `\`--scene festival\`: a stage PA and ${phones.length} phones in groups of friends, from the dance floor to a parking lot beyond the 3 s budget; oracle calibration; two masts with a crowd rush (the drop) during the 60 s of play. Delivery \`${mode}\` over \`${transport}\` (the design §10 recommends)${scene.network.booth ? `, with the DJ laptop's Wi-Fi serving the ${scene.network.booth.maxPhones} phones nearest it within ${scene.network.booth.rangeM} m first (the booth link, PROTOCOL §10.7)` : ''}. The DJ set may wait up to ${scene.paLookaheadS} s for its nearest phones' delivery, and waits ${ms(paDelay)}; delays below are after the DJ's beat.`,
     '',
     '### Who plays, by distance from the PA',
     '',
-    '"Lowered": playing with a band cut, or muted, by equalization, thinning by level (phones a metre apart cannot be coherent at both microphones, so one of a group of friends is lowered until masked where they conflict), or the relay guard (P2P §57). "Relaying": playing off the PA\'s wavefront, at most 1.5 s (P2P §57), since beyond about 500 m the wavefront would take longer. "Late": the PA\'s sound gets there before the program can, so the phone stays silent and the PA covers it (its screen says so). "Excluded": lowered to the −24 dB floor and still in conflict. "Undelivered": too lossy, and no Bluetooth neighbour to fill in (late). "Over budget": its wavefront is later than 3 s. "Wavefront error": the largest gap between a wavefront phone\'s planned delay and the PA\'s true arrival.',
+    '"Band-limited": playing the lighter program (fewer bands at a lower bitrate) because the full one would arrive too late (PROTOCOL §10.7). "Lowered": playing with a band cut, or muted, by equalization, thinning by level (phones a metre apart cannot be coherent at both microphones, so one of a group of friends is lowered until masked where they conflict), or the relay guard (P2P §57). "Relaying": playing off the PA\'s wavefront, at most 1.5 s (P2P §57), since beyond about 500 m the wavefront would take longer. "Late": the PA\'s sound gets there before the program can, so the phone stays silent and the PA covers it (its screen says so). "Excluded": lowered to the −24 dB floor and still in conflict. "Undelivered": too lossy, and no Bluetooth neighbour to fill in (late). "Over budget": its wavefront is later than 3 s. "Wavefront error": the largest gap between a wavefront phone\'s planned delay and the PA\'s true arrival.',
     '',
-    table(['Distance', 'Phones', 'Playing', 'Lowered', 'Relaying', 'Late', 'Excluded', 'Undelivered', 'Over budget', 'Planned delays', 'Wavefront error'], bands),
+    table(['Distance', 'Phones', 'Playing', 'Band-limited', 'Lowered', 'Relaying', 'Late', 'Excluded', 'Undelivered', 'Over budget', 'Planned delays', 'Wavefront error'], bands),
     '',
     '### Planner states by area',
     '',

@@ -47,7 +47,8 @@ export function boothScene(): Scene {
     ],
     parties: [],
     listeningPoint: { x: 0, y: 20 },
-    // The DJ app as it is: the mixer drives the PA, which plays at once (docs/PROTOCOL.md §10.1).
+    // The DJ app with the mixer driving the PA, which plays at once (docs/PROTOCOL.md §10.1), and no booth
+    // link or band-limited program: the Bluetooth chain alone.
     paLookaheadS: 0,
     // Bluetooth repair and the laptop's seed on top of the internet stream, which the helper's fan-out
     // sends as datagrams (§10.4); one busy mast with a rush, so repair has something to repair.
@@ -56,7 +57,7 @@ export function boothScene(): Scene {
         id: 'booth-cell', name: 'Village mast', x: -250, y: 150, capacityMbps: 150, baseLatencyS: 0.035, rangeM: 1_500,
         backgroundLoad: 0.7, rushes: [{ startS: 40, durationS: 15, load: 0.28 }],
       },
-    ]), transport: 'datagram' },
+    ]), transport: 'datagram', booth: null, bandLimited: null },
     seed: 20260928,
   };
 }

@@ -2,7 +2,7 @@
 // reflecting surfaces (echo sources), noise sources, air, and the calibration probe. Plain data, so
 // the server can send it to the dashboard and tests can build small variants.
 
-import type { NetworkSpec } from '../transport/delivery.ts';
+import { DEFAULT_BAND_LIMITED, DEFAULT_BOOTH_LINK, type NetworkSpec } from '../transport/delivery.ts';
 import type { Structure } from './structures.ts';
 import type { TerrainSpec } from './terrain.ts';
 
@@ -221,9 +221,9 @@ export interface Scene {
   /** Reach radius around each member of a party, metres (docs/PROTOCOL.md §8). */
   reachMeters: number;
   /**
-   * How far ahead AppX could feed the booth PA, seconds. 0 is today's DJ app: the mixer drives the
-   * PA, so its delay window is {0, 0} and speakers farther from a listener than the PA cannot align.
-   * A look-ahead lets the planner delay the PA as well (P2P model §3).
+   * How long the DJ set may wait, seconds: its window's maximum (PROTOCOL §10.7). 0 is a DJ set the mixer
+   * drives directly, which plays at once (window {0, 0}). With a look-ahead the planner makes it wait as
+   * long as its nearest speakers' delivery needs, so the DJ zone plays instead of standing silent.
    */
   paLookaheadS: number;
   /** Announces: coded near-ultrasonic signals that identify each device, emitted in this many shared
@@ -394,7 +394,8 @@ export function hillScene(): Scene {
     micSensitivityDbfs: -26,
     micSelfNoiseDb: 30,
     reachMeters: 100,
-    paLookaheadS: 1,
+    // The DJ set waits for its nearest speakers' delivery, up to 0.3 s (PROTOCOL §10.7).
+    paLookaheadS: 0.3,
     announce: { slots: 3 },
     calibrationMode: 'announce',
     // The hill's party runs on the venue Wi-Fi through the DJ app's LAN helper; §10 delivery is off by
@@ -425,6 +426,7 @@ export function defaultNetwork(mode: NetworkSpec['mode'], cells: NetworkSpec['ce
     dropouts: { perMinute: 0.4, minS: 0.5, maxS: 2.5 },
     bluetooth: { rangeM: 20, hostRangeM: 30, degree: 4, hopS: 0.025, hopJitterS: 0.015, lossPerHop: 0.05, repairAfterS: 0.06, seedHops: 3, capacityKbps: 700 },
     measureS: 30, playS: 60,
+    booth: DEFAULT_BOOTH_LINK, bandLimited: DEFAULT_BAND_LIMITED,
   };
 }
 

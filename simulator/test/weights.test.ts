@@ -140,11 +140,12 @@ test('following the flow needs no clock sync: with ±1.4 ms residuals phones pla
     points++;
     // Every playing phone that hears the PA is in step with it at its own microphone.
     assert.ok(followed < 0.25, `${id}: ${followed} ms following`);
-    // Planning every speaker needs a one-way time the planner can verify: at ±1.4 ms most phones stay silent.
+    // Planning every speaker needs a one-way time the planner can verify, or one within 1 ms to play on
+    // the PA's front (PROTOCOL §10.7): at ±1.4 ms most phones stay silent.
     if (planned === null) assert.ok(!every.playback.has(id) || ids.some((other) => !every.playback.has(other)));
   }
   assert.ok(points >= 4, `${points} measured points`);
-  assert.ok(following.size > every.playback.size - 1, `${following.size} following, ${every.playback.size - 1} planned phones`);
+  assert.ok(following.size >= every.playback.size - 1, `${following.size} following, ${every.playback.size - 1} planned phones`);
 });
 
 test('followers follow in level too: capped near the flow they hear, and islands stay out, the map stays as clean as the PA\'s', async () => {

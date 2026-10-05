@@ -61,7 +61,8 @@ export function detailRows(details, locale = undefined) {
   const rows = [];
   const { playback, delivery, room } = details ?? {};
   if (playback?.afterStageMs !== null && playback?.afterStageMs !== undefined) {
-    rows.push({ label: 'Plays', value: [`${formatDelay(playback.afterStageMs, locale)} after the stage`, TIMING_TEXT[playback.timing]].filter(Boolean).join(' · ') });
+    // A band-limited plan (docs/PROTOCOL.md §10.7): the lighter program, fewer bands, so it can keep up.
+    rows.push({ label: 'Plays', value: [`${formatDelay(playback.afterStageMs, locale)} after the stage`, TIMING_TEXT[playback.timing], playback.bandLimited ? 'lighter stream' : null].filter(Boolean).join(' · ') });
   }
   if (delivery?.route) {
     const share = delivery.route === 'both' && delivery.bluetoothPercent !== null

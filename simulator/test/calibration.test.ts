@@ -172,11 +172,14 @@ test('the planner aligns only what it can verify: poor clock sync leaves phones 
     return { plans: planner.solve(0), status: planner.status(), scene };
   };
   // ±1.4 ms of sync residual: a one-way PA time can be checked to 1 ms (κσ ≤ ε_t) only for a phone
-  // whose own sync happens to be good, so the phones with poor sync are all left out.
+  // whose own sync happens to be good; one within 1 ms may still play on the PA's front, fused with it
+  // (PROTOCOL §10.7); the phones with poor sync are all left out.
   const poor = planFor(1);
-  const verifiable = (id: string) => 2 * poor.scene.devices.find((device) => device.id === id)!.clockUncertaintyS <= 0.001;
-  assert.ok([...poor.plans.keys()].every((id) => id === 'pa' || verifiable(id)), [...poor.plans.keys()].join());
-  assert.ok(poor.plans.size <= 2, [...poor.plans.keys()].join());
+  const uncertainty = (id: string) => poor.scene.devices.find((device) => device.id === id)!.clockUncertaintyS;
+  const stateOf = (id: string) => poor.status.speakers.find((speaker) => speaker.peerId === id)?.state;
+  const playable = (id: string) => 2 * uncertainty(id) <= 0.001 || (stateOf(id) === 'wavefront' && uncertainty(id) <= 0.001);
+  assert.ok([...poor.plans.keys()].every((id) => id === 'pa' || playable(id)), [...poor.plans.keys()].join());
+  assert.ok(poor.plans.size <= 3, [...poor.plans.keys()].join());
   const good = planFor(0.3);
   assert.equal(good.status.coherent, true);
   assert.ok(good.plans.has('pa') && good.plans.size >= 4, [...good.plans.keys()].join());

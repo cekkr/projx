@@ -89,6 +89,10 @@ export function renderParty(api: DjApi): PartyView {
   const urlInput = h('input', { type: 'url', placeholder: 'wss://helper.example/ws', 'aria-label': 'Helper URL' });
   const helperPlanRadio = h('input', { type: 'radio', name: 'planner', value: 'helper', checked: true });
   const hostPlanRadio = h('input', { type: 'radio', name: 'planner', value: 'host' });
+  // The DJ set through this computer (docs/PROTOCOL.md §10.7): it may wait for its nearest speakers.
+  const lookaheadSelect = h('select', { 'aria-label': 'DJ set look-ahead' },
+    ...[[0, 'Off: the mixer drives the DJ set, which plays at once'], [100, 'Up to 0.1 s'], [200, 'Up to 0.2 s'], [300, 'Up to 0.3 s'], [500, 'Up to 0.5 s']]
+      .map(([value, label]) => h('option', { value: String(value) }, String(label))));
   const joinUrls = h('div');
   const networkSummary = h('span', { class: 'summary-detail' });
   const network = h('div', {},
@@ -99,9 +103,12 @@ export function renderParty(api: DjApi): PartyView {
       h('span', { class: 'muted' }, 'Speaker timing is planned'),
       h('label', {}, helperPlanRadio, ' by the helper'),
       h('label', {}, hostPlanRadio, ' on this computer')),
+    h('div', { class: 'mode mode-group' },
+      h('label', {}, 'DJ set through this computer ', lookaheadSelect),
+      h('span', { class: 'muted' }, 'Connect the mixer\'s master to an input and this computer\'s output to the DJ set; your headphones and booth out stay live. The DJ set then waits only as long as the speakers around it need.')),
     h('p', { class: 'muted' }, 'Change the network before starting the party.'),
     joinUrls);
-  const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio];
+  const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio, lookaheadSelect];
 
   let status: PartyStatus | undefined;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,15 +127,17 @@ export function renderParty(api: DjApi): PartyView {
 
   function selectedMode(): PartyMode {
     const planner: PlannerChoice = hostPlanRadio.checked ? 'host' : 'helper';
+    const djSetLookaheadMs = Number(lookaheadSelect.value);
     return remoteRadio.checked
-      ? { kind: 'remote', url: urlInput.value, planner }
-      : { kind: 'lan', port: Number(portInput.value), planner };
+      ? { kind: 'remote', url: urlInput.value, planner, djSetLookaheadMs }
+      : { kind: 'lan', port: Number(portInput.value), planner, djSetLookaheadMs };
   }
 
   /** `planner` is the effective one once live: an older helper leaves the planning to this computer. */
   function describeMode(mode: PartyMode, planner: PlannerChoice = mode.planner ?? 'helper'): string {
     const where = mode.kind === 'lan' ? `This computer · port ${mode.port}` : `Remote · ${mode.url || 'no URL set'}`;
-    return planner === 'host' ? `${where} · aligned here` : where;
+    const djSet = mode.djSetLookaheadMs ? ` · DJ set ≤ ${(mode.djSetLookaheadMs / 1000).toFixed(1)} s` : '';
+    return planner === 'host' ? `${where} · aligned here${djSet}` : `${where}${djSet}`;
   }
 
   function resetConfirm(): void {
@@ -167,8 +176,9 @@ export function renderParty(api: DjApi): PartyView {
     overview.replaceChildren(...SPEAKER_GROUPS.filter((group) => summary.counts[group.key] > 0).map((group) =>
       h('div', { class: 'speaker-total', 'data-tone': group.tone },
         h('strong', {}, summary.counts[group.key]), h('span', {}, group.label))));
+    const djSet = next.djSet?.delayMs != null ? ` · DJ set waits ${(next.djSet.delayMs / 1000).toFixed(2)} s for its zone` : '';
     delaySummary.textContent = summary.longestDelayNanos === null ? 'Waiting for planned delays.'
-      : `Longest planned delay: ${(summary.longestDelayNanos / 1e9).toFixed(2)} s / 3 s budget`;
+      : `Longest planned delay: ${(summary.longestDelayNanos / 1e9).toFixed(2)} s / 3 s budget${djSet}`;
     listSummary.textContent = `Inspect ${members.length} ${members.length === 1 ? 'speaker' : 'speakers'}`;
     if (!live) speakerDetails.open = false;
     drawSpeakerList();

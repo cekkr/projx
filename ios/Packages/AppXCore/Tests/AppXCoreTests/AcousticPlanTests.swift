@@ -65,6 +65,25 @@ struct AcousticPlanTests {
         }
     }
 
+    @Test func anEarlierPlanFitsTheBandLimitedProgramWhenItMutesTheRest() throws {
+        // The same case as `node/test/spatial.test.ts` (§10.7).
+        let mids = [false, true, true, true, false, false]
+        let limited = SpeakerCapabilities(
+            minDelayNanos: 400 * ms,
+            maxDelayNanos: 3_000 * ms,
+            supportedBands: [false, true, true, true, true, true],
+            bandLimited: BandLimitedWindow(bands: mids, minDelayNanos: 40 * ms)
+        )
+        let early = try #require(SpeakerPlan.parse(message(["delayNanos": 50_000_000, "bandGainDb": [NSNull(), 0, -3, 0, NSNull(), NSNull()]])))
+        #expect(PlanAcceptance.evaluate(early, currentVersion: 1, capabilities: limited) == nil)
+        let unmuted = try #require(SpeakerPlan.parse(message(["delayNanos": 50_000_000, "bandGainDb": [NSNull(), 0, -3, 0, 0, NSNull()]])))
+        #expect(PlanAcceptance.evaluate(unmuted, currentVersion: 1, capabilities: limited) == .outOfWindow)
+        let tooEarly = try #require(SpeakerPlan.parse(message(["delayNanos": 39_000_000, "bandGainDb": [NSNull(), 0, -3, 0, NSNull(), NSNull()]])))
+        #expect(PlanAcceptance.evaluate(tooEarly, currentVersion: 1, capabilities: limited) == .outOfWindow)
+        let full = SpeakerCapabilities(minDelayNanos: 400 * ms, maxDelayNanos: 3_000 * ms, supportedBands: [false, true, true, true, true, true])
+        #expect(PlanAcceptance.evaluate(early, currentVersion: 1, capabilities: full) == .outOfWindow)
+    }
+
     @Test func decideAcknowledgesEveryReadableVersion() {
         let accepted = PlanAcceptance.decide(message(), currentVersion: 1, capabilities: capabilities)
         #expect(accepted.accepted?.version == 2)
@@ -129,5 +148,20 @@ struct AcousticPlanTests {
         let json = try JSONSerialization.data(withJSONObject: ["bandLevelDb": report.message["bandLevelDb"]!], options: [.sortedKeys])
         #expect(String(decoding: json, as: UTF8.self) == #"{"bandLevelDb":[null,71.5,80,82.25,79,0]}"#)
         #expect(AcousticReport(capabilities: capabilities, observations: []).message["bandLevelDb"] == nil)
+    }
+
+    @Test func reportCarriesTheBandLimitedProgramOnlyWhenOffered() throws {
+        let capabilities = SpeakerCapabilities(
+            minDelayNanos: 400 * ms,
+            maxDelayNanos: 2_000 * ms,
+            supportedBands: [true, true, true, true, true, true],
+            bandLimited: BandLimitedWindow(bands: [false, true, true, true, false, false], minDelayNanos: 40 * ms)
+        )
+        let report = AcousticReport(capabilities: capabilities, observations: [])
+        // The same option as `node/test/spatial.test.ts`, which the helper accepts.
+        let json = try JSONSerialization.data(withJSONObject: ["bandLimited": report.message["bandLimited"]!], options: [.sortedKeys])
+        #expect(String(decoding: json, as: UTF8.self) == #"{"bandLimited":{"bands":[false,true,true,true,false,false],"minNanos":40000000}}"#)
+        let plain = SpeakerCapabilities(minDelayNanos: 0, maxDelayNanos: 1_000_000_000, supportedBands: [true, true, true, true, true, true])
+        #expect(AcousticReport(capabilities: plain, observations: []).message["bandLimited"] == nil)
     }
 }

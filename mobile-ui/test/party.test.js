@@ -78,6 +78,10 @@ describe('normalizeSnapshot', () => {
     assert.equal(partial.delivery.route, null);
     assert.equal(partial.delivery.codec.length, 16);
     assert.equal('details' in normalizeSnapshot({ location: 'ready', sets: [], joined: { ...near } }).joined, false);
+    // bandLimited is kept only when true (PROTOCOL §10.7).
+    const limited = (bandLimited) => normalizeSnapshot({ location: 'ready', sets: [], joined: { ...near, sync: 'in_sync', details: { playback: { afterStageMs: 40, timing: 'stage', softerDb: 0, bandLimited } } } }).joined.details.playback;
+    assert.deepEqual(limited(true), { afterStageMs: 40, timing: 'stage', softerDb: 0, bandLimited: true });
+    assert.deepEqual(limited('yes'), { afterStageMs: 40, timing: 'stage', softerDb: 0 });
   });
 });
 

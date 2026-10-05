@@ -1,9 +1,14 @@
 // FAFT on the GPU (dsp/AGENTS.md, compute tier 3): the rectangular transform of SinWhisky's circle curve at
 // many frequencies at once, one WebGPU invocation per frequency, from the rotations the WebAssembly kernel
-// prepared (Dsp.prepareFaft, Dsp.faftAtoms). For dense scans only (peak seeds, zoomed spectra): f32 on the
-// GPU, about 1e-5 of the strongest value, against the kernel's f64; Newton refinement stays in
-// WebAssembly. Runs where WebGPU exists (Electron's renderer, browsers); Node has no WebGPU. The DJ app's
-// smoke test checks its parity with the WebAssembly reference and times both.
+// prepared (Dsp.prepareFaft, Dsp.faftAtoms). Each frequency reads its own window's rotations, so one
+// dispatch serves many windows: dense scans (peak seeds, zoomed spectra), and the component equalizer's
+// tone fits batched over a buffer (`batchEvaluator` for Dsp.equalizeBatch: 94 % of the equalizer's time
+// is its fits' values). f32 on the GPU with compensated sums, about 1e-6 of the strongest value, against
+// the kernel's f64; the least-squares solves and Newton steps stay in WebAssembly. Runs where WebGPU
+// exists (Electron's renderer, browsers); Node has no WebGPU. The DJ app's smoke test checks its parity
+// with the WebAssembly reference and times both.
+
+import type { EqualizerBatchWindows, FaftBatchEvaluator, FaftBatchRequest } from './index.ts';
 
 /**
  * The kernel. Per frequency ω: the DC and line terms once, then over every interval its two arcs in
@@ -25,6 +30,8 @@ struct Params {
 @group(0) @binding(1) var<storage, read> omegas: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> values: array<vec2<f32>>;
 @group(0) @binding(3) var<uniform> params: Params;
+// Where each frequency's window starts in atoms (f32 index): many windows in one dispatch.
+@group(0) @binding(4) var<storage, read> bases: array<u32>;
 
 fn e0(delta: f32, e: vec2<f32>) -> vec2<f32> {
   if (abs(delta) < 0.25) {
@@ -56,9 +63,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = q - dc;
     line = vec2<f32>(d.y / -omega, -d.x / -omega);
   }
+  // Kahan-compensated sum: f32 over thousands of intervals keeps about 1e-7 of the total.
   var sum = vec2<f32>(0.0, 0.0);
+  var carry = vec2<f32>(0.0, 0.0);
+  let origin = bases[k];
   for (var n = 0u; n < params.intervals; n = n + 1u) {
-    let base = n * params.stride;
+    let base = origin + n * params.stride;
     var p = atoms[base] * dc + atoms[base + 1u] * line;
     for (var s = 0u; s < 2u; s = s + 1u) {
       let b = base + 2u + s * 9u;
@@ -91,7 +101,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let turns = fract(fract(w.y * f32(n)) + w.z * f32(n));
     let angle = -6.283185307179586 * turns;
     let support = vec2<f32>(cos(angle), sin(angle));
-    sum = sum + vec2<f32>(support.x * p.x - support.y * p.y, support.x * p.y + support.y * p.x);
+    let term = vec2<f32>(support.x * p.x - support.y * p.y, support.x * p.y + support.y * p.x) - carry;
+    let next = sum + term;
+    carry = (next - sum) - term;
+    sum = next;
   }
   values[k] = sum;
 }
@@ -146,19 +159,67 @@ export class FaftGpu {
   async rect(atoms: Float64Array, stride: number, omegas: ArrayLike<number>): Promise<Float32Array> {
     const intervals = atoms.length / stride;
     if (!Number.isInteger(intervals) || intervals < 1 || intervals > 4096) throw new RangeError('FAFT GPU: 1 to 4096 intervals');
+    const atomBuffer = this.#upload(Float32Array.from(atoms));
+    try {
+      return await this.#dispatch(atomBuffer, intervals, stride, frequencyTable(omegas), new Uint32Array(omegas.length));
+    } finally {
+      atomBuffer.destroy();
+    }
+  }
+
+  /**
+   * An evaluator for Dsp.equalizeBatch: each round's values for every window at once, in one dispatch.
+   * The windows' rotations go to the GPU once per batch (f32, as the WebAssembly fast path rounds them).
+   */
+  batchEvaluator(): FaftBatchEvaluator & { destroy(): void } {
+    let uploaded: { windows: EqualizerBatchWindows; buffer: GPUBuffer } | undefined;
+    const evaluate = async (requests: readonly FaftBatchRequest[], windows: EqualizerBatchWindows): Promise<Float64Array[]> => {
+      if (uploaded?.windows !== windows) {
+        uploaded?.buffer.destroy();
+        uploaded = { windows, buffer: this.#upload(windows.atoms.length > 0 ? windows.atoms : new Float32Array(4)) };
+      }
+      const counts = requests.map((request) => request.omegas.length);
+      const total = counts.reduce((a, b) => a + b, 0);
+      const omegas = new Float64Array(total);
+      const bases = new Uint32Array(total);
+      let at = 0;
+      for (const request of requests) {
+        const offset = windows.offsets[request.window]!;
+        if (offset < 0) throw new Error(`window ${request.window} has no prepared rotations`);
+        omegas.set(request.omegas, at);
+        bases.fill(offset, at, at + request.omegas.length);
+        at += request.omegas.length;
+      }
+      const values = await this.#dispatch(uploaded.buffer, windows.intervals, windows.stride, frequencyTable(omegas), bases);
+      at = 0;
+      return counts.map((count) => {
+        const out = Float64Array.from(values.subarray(2 * at, 2 * (at + count)));
+        at += count;
+        return out;
+      });
+    };
+    return Object.assign(evaluate, { needsAtoms: true, destroy: () => { uploaded?.buffer.destroy(); uploaded = undefined; } });
+  }
+
+  #upload(data: Float32Array): GPUBuffer {
+    const buffer = this.#device.createBuffer({ size: Math.max(16, data.byteLength), usage: STORAGE | COPY_DST });
+    this.#device.queue.writeBuffer(buffer, 0, data);
+    return buffer;
+  }
+
+  async #dispatch(atomBuffer: GPUBuffer, intervals: number, stride: number, table: Float32Array, bases: Uint32Array): Promise<Float32Array> {
     const device = this.#device;
-    const count = omegas.length;
-    const atomBuffer = device.createBuffer({ size: Math.max(16, atoms.length * 4), usage: STORAGE | COPY_DST });
-    device.queue.writeBuffer(atomBuffer, 0, Float32Array.from(atoms));
-    const omegaBuffer = device.createBuffer({ size: Math.max(16, count * 16), usage: STORAGE | COPY_DST });
-    device.queue.writeBuffer(omegaBuffer, 0, frequencyTable(omegas));
+    const count = bases.length;
+    const omegaBuffer = this.#upload(table);
+    const baseBuffer = device.createBuffer({ size: Math.max(16, count * 4), usage: STORAGE | COPY_DST });
+    device.queue.writeBuffer(baseBuffer, 0, bases);
     const valueBuffer = device.createBuffer({ size: Math.max(16, count * 8), usage: STORAGE | COPY_SRC });
     const readBuffer = device.createBuffer({ size: Math.max(16, count * 8), usage: MAP_READ | COPY_DST });
     const paramBuffer = device.createBuffer({ size: 16, usage: UNIFORM | COPY_DST });
     device.queue.writeBuffer(paramBuffer, 0, Uint32Array.of(intervals, count, stride, 0));
     const group = device.createBindGroup({
       layout: this.#pipeline.getBindGroupLayout(0),
-      entries: [atomBuffer, omegaBuffer, valueBuffer, paramBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      entries: [atomBuffer, omegaBuffer, valueBuffer, paramBuffer, baseBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })),
     });
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
@@ -171,7 +232,7 @@ export class FaftGpu {
     await readBuffer.mapAsync(MAP_MODE_READ);
     const values = new Float32Array(readBuffer.getMappedRange().slice(0, count * 8));
     readBuffer.unmap();
-    for (const buffer of [atomBuffer, omegaBuffer, valueBuffer, readBuffer, paramBuffer]) buffer.destroy();
+    for (const buffer of [omegaBuffer, baseBuffer, valueBuffer, readBuffer, paramBuffer]) buffer.destroy();
     return values;
   }
 

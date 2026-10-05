@@ -5,7 +5,7 @@
 
 import { AcousticPlanner, type AcousticStatus, type AlignmentState, type PlannerOptions } from 'appx-node-helper/spatial';
 import type { CalibrationReport } from '../calibration/run.ts';
-import { arrivalObservations, capabilitiesOf } from '../party/alignment.ts';
+import { arrivalObservations, capabilitiesOf, deliveryWindow } from '../party/alignment.ts';
 import { firstArrival } from '../calibration/run.ts';
 import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
 import { micPosition, propagate, sourceOf } from '../world/propagation.ts';
@@ -143,7 +143,7 @@ export function planInProcess(
     planner.addMember(device.id, device.kind === 'pa' ? 'host' : 'speaker');
     const entry = run.devices.find((candidate) => candidate.deviceId === device.id);
     const window = device.kind === 'phone' && mode !== 'ideal'
-      ? { minDelayS: entry?.minDelayS ?? null, maxDelayS: scene.network.maxDelayS }
+      ? deliveryWindow(entry, scene.network.maxDelayS, scene.network.bandLimited?.bands)
       : { minDelayS: 0, maxDelayS: scene.network.maxDelayS };
     planner.report(device.id, {
       ...capabilitiesOf(device, scene.paLookaheadS, undefined, window),

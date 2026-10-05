@@ -479,12 +479,22 @@ export class ProgramCapture {
     const c = speedOfSound(scene.estimator.temperatureC);
     const own = playback.get(receiver.id)?.delayS;
     const paArrival = Math.hypot(gps.x - pa.x, gps.y - pa.y) / c;
-    // From the DJ's beat to after the latest copy that can arrive: the PA's, its own, or a neighbour's at
-    // the 1.5 s ceiling from as far as a phone is heard (the microphone does not know its neighbours' delays).
-    const fromS = 0;
-    const toS = Math.max(own ?? 0, paArrival, 1.5 + (scene.phoneAudibleRangeM ?? 300) / c) + 0.3;
+    // From when the DJ set plays (its look-ahead, PROTOCOL §10.7: nothing plays before it, and the session
+    // can tell its phones) to after the latest copy that can arrive: the PA's, its own, or a neighbour's
+    // at the 1.5 s ceiling from as far as a phone is heard (the microphone does not know its neighbours'
+    // delays).
+    const paDelay = playback.get(pa.id)?.delayS ?? 0;
+    const fromS = Math.max(0, paDelay - 0.005);
+    const toS = Math.max(own ?? 0, paDelay + paArrival, 1.5 + (scene.phoneAudibleRangeM ?? 300) / c) + 0.3;
     const windows = Math.ceil(((toS - fromS) * fs) / STEP);
-    const copies = this.copiesAt(receiver, playback);
+    // A phone listening while it plays subtracts the program it sends (scene.programCancellationDb): its
+    // own loudspeaker's copies are its residual, in the recording and in the model alike. Uncancelled, a
+    // playing phone's own copy is the loudest at its microphone and its loudspeaker-shaped sidelobes read
+    // as arrivals the program's self-similarity cannot explain.
+    const residual = 10 ** (-scene.programCancellationDb / 20);
+    const copies = this.copiesAt(receiver, playback).map((copy) => copy.deviceId === receiver.id
+      ? { ...copy, levelDb: copy.levelDb - scene.programCancellationDb, amplitude: copy.amplitude * residual }
+      : copy);
     const length = LISTEN_CHUNKS * CHUNK + windows * STEP + XCORR_SIZE;
     const recording = this.render(receiver, copies, PROGRAM_EPOCH_S + fromS - GUARD / fs, length, 'listen');
     // Matched, not whitened: echo levels must weigh copies by their energy (a whitened correlation lifts a

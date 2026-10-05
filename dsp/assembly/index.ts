@@ -19,6 +19,13 @@ export {
   eqTones,
   eqTruncationDb,
   eqWindows,
+  eqReach,
+  eqRefine,
+  eqRelativeFloor,
+  eqSeedsPtr,
+  eqToneSlotPtr,
+  eqUseToneSlot,
+  eqWindowSeeds,
 } from './eq';
 export {
   fftInit,
@@ -49,6 +56,11 @@ export {
   faftScan,
   faftValues,
   faftValuesFast,
+  faftAtoms32Ptr,
+  faftBatchMax,
+  faftBatchOmegasPtr,
+  faftBatchOutPtr,
+  faftRectBatchFast,
 } from './faft';
 export {
   faftDerivatives,
@@ -65,6 +77,15 @@ export {
   faftFitTruncated,
   faftKernel,
   faftMaxTones,
+  refineStep,
+  toneAlpha,
+  toneBeta,
+  toneLargestStep,
+  toneMovedPtr,
+  toneObserved,
+  toneOmega,
+  tonePlanned,
+  toneSignificance,
 } from './tones';
 export { meterAnalyze, meterBlockPtr, meterMaxFrames, meterPeak, meterSumSquares } from './meter';
 export {

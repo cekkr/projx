@@ -8,7 +8,10 @@ import { compareDelivery, distanceFromPa, planInProcess } from '../src/transport
 import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, freezeIntervals, playbackStats, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
 import { FESTIVAL_PHONES, festivalScene } from '../src/world/festival.ts';
 
-const scene = festivalScene();
+// The cell and the mesh alone, with the DJ set playing at once (§10.2's live zone): no booth link, no
+// band-limited program, no look-ahead. What those add is tested at the end, on the festival as it is.
+const festival = festivalScene();
+const scene = { ...festival, paLookaheadS: 0, network: { ...festival.network, booth: null, bandLimited: null } };
 const phones = scene.devices.filter((device) => device.kind === 'phone').map((device) => device.id);
 const pa = scene.devices.find((device) => device.kind === 'pa')!;
 
@@ -175,4 +178,53 @@ test('adaptive bitrate on the mesh: one rung, the highest whose air time fits ev
   // Ideal delivery has no rungs to choose.
   const ideal = simulateDelivery(scene, network, { deviceIds: phones, mode: 'ideal' });
   assert.ok(ideal.devices.every((device) => device.kbps === 128 && device.rungSwitchesPerMinute === 0));
+});
+
+test('the booth link brings the DJ zone\'s program in within a tenth of a second, and keeps TCP in order (§10.7)', () => {
+  const network = { ...scene.network, booth: festival.network.booth! };
+  const run = simulateDelivery(scene, network, { deviceIds: phones, mode: 'internet', transport: 'tcp' });
+  const baseline = simulateDelivery(scene, scene.network, { deviceIds: phones, mode: 'internet', transport: 'tcp' });
+  const served = run.devices.filter((device) => device.viaBooth > 0.5);
+  assert.ok(served.length >= 5 && served.length <= network.booth!.maxPhones, `${served.length} on the booth link`);
+  for (const device of served) {
+    assert.ok(distanceFromPa(scene, device.deviceId) <= network.booth!.rangeM + 5, device.deviceId);
+    assert.ok(device.boundS! < 0.06, `${device.deviceId}: ${device.boundS} s`);
+    const before = baseline.devices.find((entry) => entry.deviceId === device.deviceId)!;
+    assert.ok(device.boundS! < (before.boundS ?? Infinity), device.deviceId);
+  }
+  // Phones out of its range are untouched.
+  for (const device of run.devices.filter((entry) => distanceFromPa(scene, entry.deviceId) > network.booth!.rangeM + 5)) {
+    assert.deepEqual(device.boundS, baseline.devices.find((entry) => entry.deviceId === device.deviceId)!.boundS);
+  }
+});
+
+test('the band-limited program is offered where its lower bitrate makes a phone\'s bound earlier (§10.7)', () => {
+  const network = { ...scene.network, bandLimited: festival.network.bandLimited!, bluetooth: { ...scene.network.bluetooth, capacityKbps: 300 } };
+  const run = simulateDelivery(scene, network, { deviceIds: phones, mode: 'offload', transport: 'datagram' });
+  const offered = run.devices.filter((device) => device.limitedMinDelayS !== null);
+  assert.ok(offered.length >= 1, 'some phone offers it on a crowded mesh');
+  for (const device of offered) {
+    assert.ok(device.minDelayS === null || device.limitedMinDelayS! <= device.minDelayS - 0.01, JSON.stringify(device));
+    // Its own bound comes with it (what the phone's Sound check shows on that program).
+    assert.ok(device.limitedBoundS !== null && device.limitedBoundS < device.limitedMinDelayS! + 1e-9, JSON.stringify(device));
+  }
+  assert.ok(run.devices.every((device) => (device.limitedBoundS === null) === (device.limitedMinDelayS === null)));
+  // Without one in the scene, nobody offers it.
+  assert.ok(simulateDelivery(scene, scene.network, { deviceIds: phones, mode: 'offload', transport: 'datagram' }).devices.every((device) => device.limitedMinDelayS === null));
+});
+
+test('with the booth link and a look-ahead, the DJ set waits a little and the DJ zone plays (§10.7)', () => {
+  const report = oracleCalibration(festival);
+  const baseline = planInProcess(scene, report, phones, 'offload', 'datagram');
+  const zone = planInProcess(festival, report, phones, 'offload', 'datagram');
+  const hostDelay = zone.delays.get(pa.id)!;
+  assert.equal(baseline.delays.get(pa.id), 0);
+  assert.ok(hostDelay > 0 && hostDelay <= festival.paLookaheadS, `the DJ set waits ${hostDelay} s`);
+  const playingWithin = (plan: typeof zone, metres: number) => plan.status.speakers.filter((speaker) =>
+    phones.includes(speaker.peerId) && distanceFromPa(scene, speaker.peerId) <= metres && ['aligned', 'wavefront', 'relay'].includes(speaker.state)).length;
+  const near = phones.filter((id) => distanceFromPa(scene, id) <= 50).length;
+  assert.ok(playingWithin(baseline, 50) <= near / 3, `the dead zone without them: ${playingWithin(baseline, 50)} of ${near}`);
+  assert.ok(playingWithin(zone, 50) >= (3 * near) / 4, `${playingWithin(zone, 50)} of ${near} playing within 50 m (${playingWithin(baseline, 50)} without)`);
+  // Every speaker's delay stays after the DJ set's, and within the budget.
+  for (const [id, delay] of zone.delays) if (id !== pa.id) assert.ok(delay >= hostDelay - 0.02 && delay <= 3, `${id}: ${delay}`);
 });

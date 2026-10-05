@@ -24,6 +24,16 @@
 // rung, the highest that keeps every radio's offered load under `meshLoad`, so repairs stay
 // interchangeable; phones on the mesh take no more than it over their cell.
 //
+// The booth link (PROTOCOL §10.7, `network.booth`): the DJ laptop's own Wi-Fi (its LAN helper) serves the
+// phones nearest the DJ set first, with low-latency encoding (10 ms frames) and datagrams, so the DJ
+// zone's delivery bound is a few tens of milliseconds and the DJ set needs only a short look-ahead.
+// Phones in its range take it besides their other routes (any copy of a frame plays in its place).
+//
+// The band-limited program (`network.bandLimited`, PROTOCOL §10.7): the same frames for a subset of the
+// bands at a much lower bitrate. A second pass measures every phone's bound for it; where that is
+// earlier than its full program's, the phone offers it (`limitedMinDelayS`), and the planner gives it a
+// speaker that would otherwise be late.
+//
 // Internet transport: `tcp` is the helper's WebSocket fan-out today (a lost packet is retransmitted after
 // a timeout and holds every frame behind it); `datagram` sends frames unordered (QUIC or WebRTC-style):
 // a lost frame is asked for again once, and holds nothing else back. Either way Opus conceals up to
@@ -112,6 +122,40 @@ export interface AdaptiveBitrate {
   meshLoad: number;
 }
 
+/**
+ * The DJ zone's priority link: the DJ laptop's Wi-Fi to the phones nearest it (PROTOCOL §10.7). It is
+ * shared like a cell, but by the zone alone, a hop away, with frames sent to it first.
+ */
+export interface BoothLinkSpec {
+  /** Phones within this distance of the DJ laptop can take it, metres (Wi-Fi in a crowd). */
+  rangeM: number;
+  /** At most this many, nearest first (the access point's clients). */
+  maxPhones: number;
+  /** Its throughput, Mbit/s, shared by the phones on it. */
+  capacityMbps: number;
+  /** One way, laptop to phone, idle, seconds, and its random extra (exponential mean). */
+  latencyS: number;
+  jitterS: number;
+  /** Chance a frame's datagram is lost (asked for again once, a round trip later). */
+  loss: number;
+  /** From a frame's capture to its packet leaving the laptop: low-latency encoding (10 ms frames), seconds. */
+  encodeS: number;
+}
+
+/** The band-limited program: the bands it carries and its bitrate (PROTOCOL §10.7). */
+export interface BandLimitedSpec {
+  bands: boolean[];
+  kbps: number;
+}
+
+/** The booth link the simulator proposes: an 802.11ac access point in the booth, 40 phones, 40 m. */
+export const DEFAULT_BOOTH_LINK: BoothLinkSpec = {
+  rangeM: 40, maxPhones: 40, capacityMbps: 40, latencyS: 0.003, jitterS: 0.003, loss: 0.01, encodeS: 0.0125,
+};
+
+/** The band-limited program the simulator proposes: 40 Hz–2 kHz (§9 bands 0–3) at 24 kbit/s. */
+export const DEFAULT_BAND_LIMITED: BandLimitedSpec = { bands: [true, true, true, true, false, false], kbps: 24 };
+
 /** The ladder and controller the simulator proposes: Opus 128 down to 32 kbit/s, deciding every second. */
 export const DEFAULT_ADAPTIVE: AdaptiveBitrate = {
   ladderKbps: [128, 96, 64, 48, 32], startKbps: 64, windowS: 1, downLoss: 0.1, downRiseS: 0.05, upAfterWindows: 5, outageS: 0.3, meshLoad: 0.8,
@@ -126,6 +170,10 @@ export interface NetworkSpec {
   bitrateKbps: number;
   /** Adaptive bitrate; absent or null: one stream at `bitrateKbps` for everyone. */
   adaptive?: AdaptiveBitrate | null;
+  /** The DJ zone's priority link; absent or null: none. */
+  booth?: BoothLinkSpec | null;
+  /** The band-limited program phones may offer; absent or null: none. */
+  bandLimited?: BandLimitedSpec | null;
   /** From the start of a frame's capture to its packet leaving the DJ app (frame + encoder look-ahead). */
   encodeS: number;
   decodeS: number;
@@ -167,6 +215,15 @@ export interface DeliveryDevice {
   lossFraction: number;
   /** The earliest delay the phone promises: bound + margin + its output latency + decode − the PA's. */
   minDelayS: number | null;
+  /**
+   * The same for the band-limited program, when the scene has one and it is at least 10 ms earlier than
+   * `minDelayS` (or the full program promises nothing); otherwise null.
+   */
+  limitedMinDelayS: number | null;
+  /** The band-limited program's bound (as `boundS`) where it is offered; otherwise null. */
+  limitedBoundS: number | null;
+  /** Share of played frames whose first copy came over the booth link. */
+  viaBooth: number;
   /** Share of played frames whose first copy came over Bluetooth. */
   viaBluetooth: number;
   /**
@@ -252,18 +309,43 @@ export function simulateDelivery(
   network: NetworkSpec,
   options: { deviceIds: readonly string[]; mode: DeliveryMode; transport?: Transport; meshKbps?: number },
 ): DeliveryRun {
+  const run = simulateProgram(scene, network, options);
+  if (!network.bandLimited || options.mode === 'ideal') return run;
+  // The band-limited program: one stream at its bitrate, the same routes.
+  const limited = simulateProgram(scene, { ...network, bitrateKbps: network.bandLimited.kbps, adaptive: null }, { ...options, meshKbps: network.bandLimited.kbps });
+  const limitedOf = new Map(limited.devices.map((device) => [device.deviceId, device]));
+  return {
+    ...run,
+    devices: run.devices.map((device) => {
+      const lighter = limitedOf.get(device.deviceId);
+      const earlier = lighter?.minDelayS ?? null;
+      const offers = earlier !== null && (device.minDelayS === null || earlier <= device.minDelayS - LIMITED_GAIN_S);
+      return { ...device, limitedMinDelayS: offers ? earlier : null, limitedBoundS: offers ? lighter!.boundS : null };
+    }),
+    computeMs: run.computeMs + limited.computeMs,
+  };
+}
+
+/** A phone offers its band-limited program only when it is at least this much earlier, seconds. */
+const LIMITED_GAIN_S = 0.01;
+
+function simulateProgram(
+  scene: Scene,
+  network: NetworkSpec,
+  options: { deviceIds: readonly string[]; mode: DeliveryMode; transport?: Transport; meshKbps?: number },
+): DeliveryRun {
   const started = performance.now();
   const adaptive = options.mode === 'ideal' ? null : network.adaptive ?? null;
   const usesMesh = options.mode === 'hybrid' || options.mode === 'offload';
   if (adaptive && usesMesh && options.meshKbps === undefined) {
     // The mesh's rung: from every radio's offered load at the top rung, which scales with its packets.
     const ladder = adaptive.ladderKbps;
-    const top = simulateDelivery(scene, network, { ...options, meshKbps: ladder[0]! });
+    const top = simulateProgram(scene, network, { ...options, meshKbps: ladder[0]! });
     const maxLoad = Math.max(0, ...top.bluetoothLoad.values());
     const fits = ladder.find((kbps) => maxLoad * packetBytes(kbps, network.frameS) / packetBytes(ladder[0]!, network.frameS) <= adaptive.meshLoad);
     const meshKbps = fits ?? ladder.at(-1)!;
     if (meshKbps === ladder[0]) return top;
-    const run = simulateDelivery(scene, network, { ...options, meshKbps });
+    const run = simulateProgram(scene, network, { ...options, meshKbps });
     return { ...run, computeMs: run.computeMs + top.computeMs };
   }
   const { mode } = options;
@@ -347,6 +429,42 @@ export function simulateDelivery(
       if (adaptive) adapt(index, state, first, last, adaptive);
     });
   }
+  // The booth link: the phones nearest the DJ laptop, frames sent to them first over its own Wi-Fi.
+  const booth = links.map(() => null as Float64Array | null);
+  if (network.booth && mode !== 'ideal') {
+    const spec = network.booth;
+    const laptop = nodes[0]!;
+    const served = links
+      .map((link, index) => ({ index, d: Math.hypot(link.device.x - laptop.x, link.device.y - laptop.y) }))
+      .filter(({ d }) => d <= spec.rangeM)
+      .sort((a, b) => a.d - b.d || a.index - b.index)
+      .slice(0, spec.maxPhones);
+    const load = Math.min(0.95, (served.length * network.bitrateKbps * OVERHEAD) / (spec.capacityMbps * 1000));
+    const queue = (SERVICE_S * load) / (1 - load);
+    for (const { index } of served) {
+      const random = mulberry32(hashSeed(`booth:${links[index]!.device.id}`, scene.seed));
+      const series = new Float64Array(frames);
+      for (let n = 0; n < frames; n++) {
+        let latency = spec.latencyS + queue - Math.log(1 - random()) * spec.jitterS;
+        let lost = false;
+        if (random() < spec.loss) {
+          latency += 2 * spec.latencyS + queue;
+          lost = random() < spec.loss;
+        }
+        series[n] = lost ? Infinity : spec.encodeS + latency;
+      }
+      booth[index] = series;
+    }
+  }
+  // A frame's first copy into the phone, before the mesh: the cell's or the booth link's (separate
+  // routes: the cell's TCP order does not hold back the booth link's datagrams).
+  const direct = links.map((_, index) => {
+    const series = booth[index];
+    if (!series) return internet[index]!;
+    const first = Float64Array.from(internet[index]!);
+    for (let n = 0; n < frames; n++) first[n] = Math.min(first[n]!, series[n]!);
+    return first;
+  });
   for (const cell of network.cells) {
     let sum = 0;
     let peak = 0;
@@ -450,7 +568,7 @@ export function simulateDelivery(
   if (mode === 'ideal') {
     for (const series of best) series.fill(network.encodeS);
   } else if (mode === 'internet') {
-    links.forEach((_, index) => best[index]!.set(internet[index]!));
+    links.forEach((_, index) => best[index]!.set(direct[index]!));
   } else {
     // Air time: every frame a radio sends occupies it for its packet's bits at the radio's capacity.
     // A first pass counts what each node would send with idle radios; its offered load then sets a
@@ -487,10 +605,10 @@ export function simulateDelivery(
         copyKbps[0] = meshKbps ?? network.bitrateKbps;
         heap.push(time[0], 0);
         links.forEach((_, index) => {
-          const arrival = internet[index]![n]!;
+          const arrival = direct[index]![n]!;
           if (arrival < time[index + 1]!) {
             time[index + 1] = arrival;
-            copyKbps[index + 1] = rungAt[index]![n]!;
+            copyKbps[index + 1] = arrival < internet[index]![n]! ? network.bitrateKbps : rungAt[index]![n]!;
             heap.push(arrival, index + 1);
           }
         });
@@ -548,6 +666,9 @@ export function simulateDelivery(
       boundS: bound === null ? null : round(bound, 4),
       lossFraction: round(lossFraction, 4),
       minDelayS: minDelay === null ? null : round(minDelay, 4),
+      limitedMinDelayS: null,
+      limitedBoundS: null,
+      viaBooth: playFrames > 0 ? round(viaBoothOf(series, booth[index]!, measureFrames), 3) : 0,
       viaBluetooth: playFrames > 0 ? round(viaBluetooth[index]! / playFrames, 3) : 0,
       bluetoothLoad: round(offered[index + 1]!, 3),
       ...receivedKbps(series, received[index]!, measureFrames),
@@ -627,6 +748,14 @@ export function freezeIntervals(run: DeliveryRun, network: NetworkSpec, device: 
     }
   }
   return intervals;
+}
+
+/** Share of the played frames whose first copy is the booth link's. */
+function viaBoothOf(series: Float64Array, booth: Float64Array | null, from: number): number {
+  if (!booth) return 0;
+  let first = 0;
+  for (let n = from; n < series.length; n++) if (Number.isFinite(series[n]!) && booth[n]! <= series[n]!) first++;
+  return first / Math.max(1, series.length - from);
 }
 
 /** A frame's Bluetooth packet at a bitrate: its share of the stream plus headers, bytes. */

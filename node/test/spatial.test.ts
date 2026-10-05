@@ -215,6 +215,9 @@ describe('messages', () => {
     // bandLevelDb is optional: six levels in dB SPL or nulls (§9.3), copied as they are.
     const levels = [null, 71.5, 80, 82.25, 79, 0];
     assert.deepEqual(parseAcousticReport(report({ bandLevelDb: levels })), { ok: true, value: report({ bandLevelDb: levels }) });
+    // bandLimited is optional: a subset of the bands and an earlier window minimum (§10.7).
+    const limited = { delayWindow: { minNanos: 400 * MS, maxNanos: 2_000 * MS }, bandLimited: { bands: [false, true, true, true, false, false], minNanos: 40 * MS } };
+    assert.deepEqual(parseAcousticReport(report({ ...limited, bandLimited: { ...limited.bandLimited, extra: 1 } })), { ok: true, value: report(limited) });
   });
 
   test('reports: invalid fields are rejected', () => {
@@ -238,6 +241,13 @@ describe('messages', () => {
       { bandLevelDb: [80, 80, 80, 80, 80, '80'] },
       { bandLevelDb: [80, 80, 80, 80, 80, Number.NaN] },
       { bandLevelDb: null },
+      // bandLimited: a subset of the bands, not empty, with minNanos an integer under the window's.
+      { delayWindow: { minNanos: 400 * MS, maxNanos: 2_000 * MS }, bandLimited: { bands: [false, true, true, true, false, false], minNanos: 400 * MS } },
+      { bands: [false, true, true, true, true, true], bandLimited: { bands: [true, true, false, false, false, false], minNanos: -1 } },
+      { bandLimited: { bands: [false, false, false, false, false, false], minNanos: -1 } },
+      { delayWindow: { minNanos: 400 * MS, maxNanos: 2_000 * MS }, bandLimited: { bands: [true, true], minNanos: 40 * MS } },
+      { delayWindow: { minNanos: 400 * MS, maxNanos: 2_000 * MS }, bandLimited: { bands: ALL_BANDS, minNanos: 40.5 } },
+      { bandLimited: null },
     ];
     for (const overrides of invalid) {
       assert.equal(parseAcousticReport(report(overrides)).ok, false, JSON.stringify(overrides));
@@ -270,6 +280,10 @@ describe('messages', () => {
       ],
     };
     assert.deepEqual(parseAcousticStatus({ ...status, v: 0, type: 'acoustic.status' }), { ok: true, value: status });
+    // A speaker planned on its band-limited program says so (§10.7); false is dropped.
+    const limited = { ...status, speakers: [{ ...status.speakers[0]!, bandLimited: true }, { ...status.speakers[1]!, bandLimited: false }] };
+    assert.deepEqual(parseAcousticStatus(limited), { ok: true, value: { ...status, speakers: [{ ...status.speakers[0]!, bandLimited: true }, status.speakers[1]!] } });
+    assert.equal(parseAcousticStatus({ ...status, speakers: [{ ...status.speakers[0]!, bandLimited: 'yes' }] }).ok, false);
     for (const speaker of [{ state: 'happy' }, { delayNanos: 0.5 }, { peerId: '' }, { reason: 7 }]) {
       const bad = { ...status, speakers: [{ ...status.speakers[0], ...speaker }] };
       assert.equal(parseAcousticStatus(bad).ok, false, JSON.stringify(speaker));
@@ -286,6 +300,14 @@ describe('messages', () => {
     assert.equal(acceptPlan({ ...plan, bandGainDb: [0, 0, 0, 0, 0, 0] }, 1, capabilities), 'unsupported_band');
     assert.equal(acceptPlan({ ...plan, bandGainDb: [null, 1, 0, 0, 0, 0] }, 1, capabilities), 'unsafe_gain');
     assert.equal(acceptPlan({ ...plan, bandDelayNanos: [0, 1, 0, 0, 0, 0] }, 1, capabilities), 'band_delay');
+    // Below the window, a plan fits the band-limited program when it mutes every band that lacks (§10.7).
+    const limited = { ...capabilities, delayWindow: { minNanos: 400 * MS, maxNanos: 3_000 * MS }, bandLimited: { bands: [false, true, true, true, false, false], minNanos: 40 * MS } };
+    const early: SpeakerPlan = { ...plan, delayNanos: 50 * MS, bandGainDb: [null, 0, -3, 0, null, null] };
+    assert.equal(acceptPlan(early, 1, limited), undefined);
+    assert.equal(acceptPlan({ ...early, bandGainDb: [null, 0, -3, 0, 0, null] }, 1, limited), 'out_of_window');
+    assert.equal(acceptPlan({ ...early, delayNanos: 39 * MS }, 1, limited), 'out_of_window');
+    const { bandLimited: _limited, ...full } = limited;
+    assert.equal(acceptPlan(early, 1, full), 'out_of_window');
   });
 });
 
@@ -445,6 +467,75 @@ describe('AcousticPlanner', () => {
     assert.equal(planner.status().coherent, true);
   });
 
+  test('the DJ zone\'s look-ahead: the host waits for its nearest speakers\' delivery, up to its window (§10.7)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    // The DJ set may wait up to 300 ms.
+    planner.report('dj', reportOf([], window(300)), 0);
+    const near = Array.from({ length: 12 }, (_, i) => [`n${i}`, (50 + 15 * i) * MS] as const);
+    const far = [['f1', 400 * MS]] as const;
+    const reportAll = (boundMs: number, at: number) => {
+      for (const [id, tau] of [...near, ...far]) {
+        planner.addMember(id, 'speaker');
+        planner.report(id, reportOf([observe('dj', tau), observe(id, 300_000)], window(3_000, boundMs)), at);
+      }
+    };
+    reportAll(300, 0);
+    // Each needs the host at its window minimum less its front (300 − τ + 0.3 ms); the host waits for
+    // 90 % of the twelve it can help: all but n0 (the nearest, 250.3 ms).
+    const host = 300 * MS - 65 * MS + 300_000;
+    let plans = planner.solve(0);
+    assert.equal(plans.get('dj')!.delayNanos, host);
+    const all = states(planner);
+    assert.equal(all.n0, 'late');
+    for (const [id, tau] of [...near.slice(1), ...far]) {
+      assert.equal(plans.get(id)!.delayNanos, host + tau - 300_000, id);
+      assert.equal(all[id], 'aligned', id);
+    }
+    // Delivery 10 ms faster: within the deadband, the host keeps its delay; 50 ms faster, it comes down.
+    reportAll(290, 1e12);
+    plans = planner.solve(1e12);
+    assert.equal(plans.get('dj')?.delayNanos ?? host, host);
+    reportAll(250, 2e12);
+    plans = planner.solve(2e12);
+    assert.equal(plans.get('dj')!.delayNanos, host - 50 * MS);
+    // Without a look-ahead (window {0, 0}) the same phones are late, as before.
+    const fixed = new AcousticPlanner();
+    fixed.addMember('dj', 'host');
+    fixed.report('dj', reportOf([], window(0)), 0);
+    for (const [id, tau] of near) {
+      fixed.addMember(id, 'speaker');
+      fixed.report(id, reportOf([observe('dj', tau), observe(id, 300_000)], window(3_000, 300)), 0);
+    }
+    fixed.solve(0);
+    assert.ok(near.every(([id]) => states(fixed)[id] === 'late'));
+  });
+
+  test('a speaker too slow for the full program plays its band-limited one instead of being late (§10.7)', () => {
+    const planner = new AcousticPlanner();
+    planner.addMember('dj', 'host');
+    planner.report('dj', reportOf([], window(0)), 0);
+    const mids = [false, true, true, true, false, false];
+    for (const id of ['near', 'slow', 'lone']) planner.addMember(id, 'speaker');
+    // Near the PA (30 ms), 400 ms of delivery for the full program but 20 ms for the mids alone.
+    planner.report('near', { ...reportOf([observe('dj', 30 * MS), observe('near', 300_000)], window(3_000, 400)), bandLimited: { bands: mids, minNanos: 20 * MS } }, 0);
+    // The same without a lighter program: late.
+    planner.report('slow', reportOf([observe('dj', 32 * MS), observe('slow', 300_000)], window(3_000, 400)), 0);
+    // Alone where the PA is masked (its wavefront at 100 ms), 500 ms for the full program, 60 ms band-limited.
+    planner.report('lone', { ...reportOf([masked('dj', 100 * MS), observe('lone', 300_000)], window(3_000, 500)), bandLimited: { bands: mids, minNanos: 60 * MS } }, 0);
+    const plans = planner.solve(0);
+    assert.equal(plans.get('near')!.delayNanos, 30 * MS - 300_000);
+    assert.deepEqual(plans.get('near')!.bandGainDb, [null, 0, 0, 0, null, null]);
+    assert.equal(plans.get('lone')!.delayNanos, 100 * MS - 300_000);
+    assert.deepEqual(plans.get('lone')!.bandGainDb, [null, 0, 0, 0, null, null]);
+    assert.deepEqual(states(planner), { dj: 'aligned', near: 'aligned', slow: 'late', lone: 'wavefront' });
+    const limited = Object.fromEntries(planner.status().speakers.map((s) => [s.peerId, s.bandLimited === true]));
+    assert.deepEqual(limited, { dj: false, near: true, slow: false, lone: true });
+    // The phone accepts it: below its full window, with the bands its lighter program lacks muted.
+    const capabilities = { delayWindow: window(3_000, 400), bands: ALL_BANDS, maxBandSpreadNanos: 0, bandLimited: { bands: mids, minNanos: 20 * MS } };
+    assert.equal(acceptPlan(plans.get('near')!, 0, capabilities), undefined);
+  });
+
   test('a lone speaker plays on the host wavefront where the host is masked (§10.3)', () => {
     // The first §10 slice: the wavefront runs to the end of the window (the relay field off).
     const planner = new AcousticPlanner({ relay: false });
@@ -455,16 +546,19 @@ describe('AcousticPlanner', () => {
       behind: [masked('dj', 120 * MS), observe('behind', 300_000)], // behind the PA, delivery too slow
       edge: [masked('dj', 3_100 * MS, 2 * MS)], // beyond the 3 s budget
       vague: [masked('dj', 900 * MS, 12 * MS)], // too imprecise even for a masked host
-      unmasked: [{ ...observe('dj', 900 * MS, 2 * MS), relevance: 0.5 }], // audible together, unverifiable
+      // Audible together and unverifiable (κσ > ε_t): within 1 ms it plays on the front, fused with the
+      // host (§10.7); 2 ms is too vague to play beside an audible host.
+      unmasked: [{ ...observe('dj', 900 * MS, 800_000), relevance: 0.5 }],
+      unmaskedVague: [{ ...observe('dj', 900 * MS, 2 * MS), relevance: 0.5 }],
     };
     for (const [id, observations] of Object.entries(members)) {
       planner.addMember(id, 'speaker');
       planner.report(id, reportOf(observations, window(3_000, 300)), 0);
     }
     const plans = planner.solve(0);
-    assert.deepEqual(delays(plans), { far: 900 * MS - 300_000 });
+    assert.deepEqual(delays(plans), { far: 900 * MS - 300_000, unmasked: 900 * MS });
     assert.deepEqual(states(planner), {
-      dj: 'unmeasured', far: 'wavefront', behind: 'late', edge: 'infeasible', vague: 'unmeasured', unmasked: 'unmeasured',
+      dj: 'unmeasured', far: 'wavefront', behind: 'late', edge: 'infeasible', vague: 'unmeasured', unmasked: 'wavefront', unmaskedVague: 'unmeasured',
     });
     assert.equal(planner.status().coherent, false);
   });

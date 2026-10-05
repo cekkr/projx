@@ -131,6 +131,41 @@ class AcousticPlanTest {
         assertEquals(false, AcousticReport(capabilities, emptyList()).message.containsKey("bandLevelDb"))
     }
 
+    @Test
+    fun anEarlierPlanFitsTheBandLimitedProgramWhenItMutesTheRest() {
+        // The same case as `node/test/spatial.test.ts` (§10.7).
+        val mids = listOf(false, true, true, true, false, false)
+        val supported = listOf(false, true, true, true, true, true)
+        val limited = SpeakerCapabilities(400 * ms, 3_000 * ms, supported, bandLimited = BandLimitedWindow(mids, 40 * ms))
+        val early = SpeakerPlan.parse(message("delayNanos" to 50_000_000, "bandGainDb" to listOf(null, 0, -3, 0, null, null)))!!
+        assertNull(PlanAcceptance.evaluate(early, 1, limited))
+        val unmuted = SpeakerPlan.parse(message("delayNanos" to 50_000_000, "bandGainDb" to listOf(null, 0, -3, 0, 0, null)))!!
+        assertEquals(PlanRejection.OUT_OF_WINDOW, PlanAcceptance.evaluate(unmuted, 1, limited))
+        val tooEarly = SpeakerPlan.parse(message("delayNanos" to 39_000_000, "bandGainDb" to listOf(null, 0, -3, 0, null, null)))!!
+        assertEquals(PlanRejection.OUT_OF_WINDOW, PlanAcceptance.evaluate(tooEarly, 1, limited))
+        assertEquals(PlanRejection.OUT_OF_WINDOW, PlanAcceptance.evaluate(early, 1, SpeakerCapabilities(400 * ms, 3_000 * ms, supported)))
+    }
+
+    @Test
+    fun reportCarriesTheBandLimitedProgramOnlyWhenOffered() {
+        val capabilities = SpeakerCapabilities(
+            400 * ms, 2_000 * ms, List(6) { true },
+            bandLimited = BandLimitedWindow(listOf(false, true, true, true, false, false), 40 * ms),
+        )
+        // The same option as `node/test/spatial.test.ts`, which the helper accepts.
+        assertEquals(
+            mapOf("bands" to listOf(false, true, true, true, false, false), "minNanos" to 40 * ms),
+            AcousticReport(capabilities, emptyList()).message["bandLimited"],
+        )
+        val plain = SpeakerCapabilities(0, 1_000_000_000, List(6) { true })
+        assertEquals(false, AcousticReport(plain, emptyList()).message.containsKey("bandLimited"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun capabilitiesRejectABandLimitedWindowThatIsNotEarlier() {
+        SpeakerCapabilities(400 * ms, 2_000 * ms, List(6) { true }, bandLimited = BandLimitedWindow(List(6) { true }, 400 * ms))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun reportsRejectBandLevelsOutOfRange() {
         AcousticReport(SpeakerCapabilities(0, 0, List(6) { true }), emptyList(), bandLevelDb = listOf(80.0, 80.0, 80.0, 80.0, 80.0, 161.0))

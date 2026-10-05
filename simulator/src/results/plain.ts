@@ -168,6 +168,9 @@ export function plainSection(table: Table): string[] {
   const [none, regulated] = plans as [CountrysidePlan, CountrysidePlan];
   const [noneSurvey, regulatedSurvey] = surveys as [LevelSurvey, LevelSurvey];
 
+  const limitedIds = new Set(regulated.plan.status.speakers.filter((speaker) => speaker.bandLimited).map((speaker) => speaker.peerId));
+  const djDelay = regulated.plan.delays.get(scene.devices.find((device) => device.kind === 'pa')!.id) ?? 0;
+  const booth = scene.network.booth;
   const byDistance = BANDS.map(([from, to]) => {
     const ids = phones.filter((phone) => distanceFromPa(scene, phone.id) >= from && distanceFromPa(scene, phone.id) < to);
     const playing = ids.filter((phone) => regulated.plan.delays.has(phone.id));
@@ -184,7 +187,8 @@ export function plainSection(table: Table): string[] {
     });
     return [to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), String(playing.length),
       [...silent].sort(([a], [b]) => a.localeCompare(b)).map(([state, n]) => `${state} ${n}`).join(', ') || '—',
-      delays.length ? `${s(delays[0]!)} / ${s(quantile(delays, 0.5))} / ${s(delays.at(-1)!)}` : '—', String(cut.length)];
+      delays.length ? `${s(delays[0]!)} / ${s(quantile(delays, 0.5))} / ${s(delays.at(-1)!)}` : '—', String(cut.length),
+      String(playing.filter((phone) => limitedIds.has(phone.id)).length)];
   });
 
   const byKind = KINDS.map(([kind, label]) => {
@@ -212,9 +216,9 @@ export function plainSection(table: Table): string[] {
     '',
     '### Who plays, by distance from the stage',
     '',
-    '"Playing" counts speakers with a plan (identical with and without regulation); "silent" lists the others\' planner states; delays are the smallest / median / largest planned; "regulated" counts playing speakers that regulation took at least 1 dB further down in some band.',
+    `The DJ set may wait up to ${scene.paLookaheadS} s for its nearest speakers' delivery (PROTOCOL §10.7) and waits ${s(djDelay)}${booth ? `; the DJ laptop's Wi-Fi serves the ${booth.maxPhones} phones nearest it within ${booth.rangeM} m first (the booth link)` : ''}. "Playing" counts speakers with a plan (identical with and without regulation); "silent" lists the others\' planner states; delays are the smallest / median / largest planned, after the DJ's beat (the DJ set's own delay included); "regulated" counts playing speakers that regulation took at least 1 dB further down in some band; "band-limited" those playing the lighter program (${scene.network.bandLimited ? `§9 bands ${scene.network.bandLimited.bands.flatMap((band, b) => (band ? [b] : [])).join(', ')} at ${scene.network.bandLimited.kbps} kbit/s` : 'none'}) because the full one would arrive too late.`,
     '',
-    table(['Distance', 'Speakers', 'Playing', 'Silent', 'Delays', 'Regulated'], byDistance),
+    table(['Distance', 'Speakers', 'Playing', 'Silent', 'Delays', 'Regulated', 'Band-limited'], byDistance),
     '',
     '### Level regulation, where people are',
     '',

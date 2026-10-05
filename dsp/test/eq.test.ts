@@ -35,6 +35,24 @@ describe('component equalizer', () => {
     }
   });
 
+  test('the batch path (every window\'s fit round by round) is the stream, bit for bit', async () => {
+    // Tones near band edges, close pairs, a DC offset and noise: every step of the fit (prune, refine,
+    // the DC snap) runs somewhere.
+    const x = signal(40_000, [[0.4, 0.031, 0], [0.2, 0.2, 1], [0.15, 0.203, 2], [0.1, 0.9, 3], [0.05, 0.0005, 0]], 0.05, 7);
+    for (const options of [
+      { edges: [0.05, 0.15, 0.6], refine: 1 },
+      { edges: [0.1, 0.5], refine: 3, crossoverHalfWidth: 0.02, lookahead: 0 },
+      { edges: [0.2], refine: 0, maxTones: 8 },
+    ]) {
+      const gains = options.edges.map((_, b) => [1, 0.5, 2, 0.25][b]!).concat([0.7]);
+      const stream = dsp.equalize(x, options, gains);
+      const batch = await dsp.equalizeBatch(x, options, gains);
+      assert.deepEqual(batch.output, stream.output, JSON.stringify(options));
+      batch.bands.forEach((band, b) => assert.deepEqual(band, stream.bands[b], `band ${b}`));
+      assert.ok(batch.stats.fitted > 30 && batch.stats.rounds >= 2 + (options.refine ?? 1), JSON.stringify(batch.stats));
+    }
+  });
+
   test('any block size gives the same output, and two channels keep their own state', () => {
     const a = signal(12_000, [[0.5, 0.07, 0]], 0.1, 3);
     const b = signal(12_000, [[0.3, 0.4, 1]], 0.1, 4);

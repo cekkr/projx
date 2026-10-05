@@ -13,13 +13,18 @@ export const IPC = {
 /** Who plans spatial alignment (docs/PROTOCOL.md §9.1): the helper (default) or this app (`host`). */
 export type PlannerChoice = 'helper' | 'host';
 
+/** The longest look-ahead the DJ set may declare, milliseconds (docs/PROTOCOL.md §10.7). */
+export const MAX_DJ_SET_LOOKAHEAD_MS = 500;
+
 /**
  * `lan`: embed the helper in this app, reachable on the local network. `remote`: use a helper URL.
- * `planner` defaults to `helper`.
+ * `planner` defaults to `helper`. `djSetLookaheadMs` (0 by default): the DJ set plays through this app's
+ * output and may wait this long for its nearest speakers' delivery (docs/PROTOCOL.md §10.7); 0: the mixer
+ * drives the DJ set, which plays at once.
  */
 export type PartyMode =
-  | { kind: 'lan'; port: number; planner?: PlannerChoice }
-  | { kind: 'remote'; url: string; planner?: PlannerChoice };
+  | { kind: 'lan'; port: number; planner?: PlannerChoice; djSetLookaheadMs?: number }
+  | { kind: 'remote'; url: string; planner?: PlannerChoice; djSetLookaheadMs?: number };
 
 export type PartyState = 'idle' | 'starting' | 'live' | 'stopping' | 'error';
 
@@ -50,6 +55,8 @@ export interface SpeakerAlignment {
   planVersion: number;
   ackedVersion: number;
   reason: string | null;
+  /** Planned on its band-limited program (docs/PROTOCOL.md §10.7). */
+  bandLimited?: boolean;
 }
 
 export interface AlignmentStatus {
@@ -72,6 +79,11 @@ export interface PartyStatus {
   peers: PartyPeer[];
   /** Spatial alignment of the live party, or null when not live. */
   alignment: AlignmentStatus | null;
+  /**
+   * The DJ set's delay when it plays through this app (docs/PROTOCOL.md §10.7): its look-ahead, and the
+   * delay of the last plan it accepted (null before one); null when the mixer drives it.
+   */
+  djSet: { lookaheadMs: number; delayMs: number | null } | null;
   error: string | null;
 }
 
@@ -106,5 +118,5 @@ export interface DjApi {
 }
 
 export function idleStatus(): PartyStatus {
-  return { state: 'idle', mode: null, helperUrl: null, joinUrls: [], sessionCode: null, peers: [], alignment: null, error: null };
+  return { state: 'idle', mode: null, helperUrl: null, joinUrls: [], sessionCode: null, peers: [], alignment: null, djSet: null, error: null };
 }

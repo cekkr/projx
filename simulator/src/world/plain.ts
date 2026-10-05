@@ -166,7 +166,8 @@ export function plainScene(): Scene {
     micSensitivityDbfs: -26,
     micSelfNoiseDb: 30,
     reachMeters: 400,
-    paLookaheadS: 0,
+    // The DJ set waits for its nearest speakers' delivery, up to 0.3 s (PROTOCOL §10.7).
+    paLookaheadS: 0.3,
     announce: { slots: 3 },
     calibrationMode: 'oracle',
     network: { ...defaultNetwork('offload', [

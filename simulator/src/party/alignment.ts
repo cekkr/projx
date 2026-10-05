@@ -29,6 +29,8 @@ export const PHONE_BUFFER_S = 3;
 export interface DeliveryWindow {
   minDelayS: number | null;
   maxDelayS: number;
+  /** Its band-limited program (PROTOCOL §10.7): the bands it carries and the earlier bound; absent: none. */
+  limited?: { bands: readonly boolean[]; minDelayS: number } | null;
 }
 
 /**
@@ -59,10 +61,29 @@ export function capabilitiesOf(
     : measuredBands ? [...measuredBands]
     : device.external ? new Array<boolean>(BAND_COUNT).fill(true)
     : supportedBands(device);
+  const minNanos = Math.round(earliest * 1e9);
+  // The band-limited program, where it is earlier and keeps a band this device plays.
+  const limited = device.kind === 'phone' ? delivery?.limited : undefined;
+  const limitedBands = limited ? bands.map((band, b) => band && limited.bands[b] === true) : [];
+  const limitedNanos = limited ? Math.round(Math.min(seconds, limited.minDelayS) * 1e9) : 0;
   return {
-    delayWindow: { minNanos: Math.round(earliest * 1e9), maxNanos: Math.round(seconds * 1e9) },
+    delayWindow: { minNanos, maxNanos: Math.round(seconds * 1e9) },
     bands,
     maxBandSpreadNanos: 0,
+    ...(limited && limitedBands.some(Boolean) && limitedNanos < minNanos ? { bandLimited: { bands: limitedBands, minNanos: limitedNanos } } : {}),
+  };
+}
+
+/** A phone's delivery window from its delivery run entry (PROTOCOL §10.2, §10.7). */
+export function deliveryWindow(
+  entry: { minDelayS: number | null; limitedMinDelayS: number | null } | undefined,
+  maxDelayS: number,
+  limitedBands: readonly boolean[] | undefined,
+): DeliveryWindow {
+  return {
+    minDelayS: entry?.minDelayS ?? null,
+    maxDelayS,
+    ...(entry?.limitedMinDelayS != null && limitedBands ? { limited: { bands: limitedBands, minDelayS: entry.limitedMinDelayS } } : {}),
   };
 }
 

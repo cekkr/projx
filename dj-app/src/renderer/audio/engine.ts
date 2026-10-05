@@ -1,6 +1,7 @@
 // Owns the AudioContext, the analyzer worklet and every capture source (input devices and test tones).
 // Each source gets its own analyzer node; analysis frames are delivered to subscribers.
 
+import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'appx-node-helper/spatial';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
 
 export const FFT_SIZE = 2048;
@@ -24,6 +25,23 @@ export interface CaptureSource {
 interface ActiveSource extends CaptureSource {
   stream: MediaStream | undefined;
   nodes: AudioNode[];
+  /** The node whose signal it contributes (into the analyzer, and the DJ set's mix). */
+  output: AudioNode;
+}
+
+/** Points per ramp curve: the quintic is smooth, so the audio graph's linear interpolation between them is exact to µs. */
+const RAMP_POINTS = 512;
+
+/**
+ * The DJ set through this computer (docs/PROTOCOL.md §10.7): every source mixed and delayed to the
+ * output, the delay moved only along §9.6's quintic ramps, never written as a jump.
+ */
+interface DjSetOutput {
+  mix: GainNode;
+  delay: DelayNode;
+  /** Where its delay is heading, and when (context time) the ramp there ends. */
+  targetS: number;
+  rampEndS: number;
 }
 
 export class AudioEngine {
@@ -34,6 +52,7 @@ export class AudioEngine {
   readonly #sources = new Map<string, ActiveSource>();
   readonly #listeners = new Set<(frame: AnalysisFrame) => void>();
   #nextToneId = 1;
+  #djSet: DjSetOutput | undefined;
 
   static async listInputDevices(): Promise<MediaDeviceInfo[]> {
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -132,6 +151,57 @@ export class AudioEngine {
     this.#starting = undefined;
   }
 
+  /**
+   * Plays every source through this computer's output as the DJ set, starting at its window minimum (0),
+   * or stops it (null). `maxDelayS` is its look-ahead: the delay line's length.
+   */
+  async setDjSet(maxDelayS: number | null): Promise<void> {
+    if (maxDelayS === null) {
+      this.#djSet?.mix.disconnect();
+      this.#djSet?.delay.disconnect();
+      this.#djSet = undefined;
+      return;
+    }
+    if (this.#djSet) return;
+    const context = await this.ensureStarted();
+    const mix = new GainNode(context, { gain: 1 });
+    const delay = new DelayNode(context, { maxDelayTime: Math.max(0.05, maxDelayS + 0.05), delayTime: 0 });
+    mix.connect(delay).connect(context.destination);
+    for (const source of this.#sources.values()) source.output.connect(mix);
+    this.#djSet = { mix, delay, targetS: 0, rampEndS: context.currentTime };
+  }
+
+  /**
+   * Moves the DJ set's delay to `targetS` along the §9.6 quintic ramp, d(v) = d₀ + Δ·(10v³ − 15v⁴ + 6v⁵)
+   * over the minimum duration its limits allow (r_max, a_max); a target arriving mid-ramp starts when the
+   * ramp ends. The delay line resamples while it moves (rate 1 − ḋ, inaudible at r_max = 0.001).
+   * Returns when (context time) the new delay is reached.
+   */
+  rampDjSet(targetS: number): number | null {
+    const set = this.#djSet;
+    const context = this.#context;
+    if (!set || !context) return null;
+    const from = set.targetS;
+    const delta = Math.min(targetS, set.delay.delayTime.maxValue) - from;
+    if (delta === 0) return set.rampEndS;
+    const durationS = minimumTransitionNanos(Math.round(delta * 1e9), DEFAULT_TRANSITION_LIMITS) / 1e9;
+    const startS = Math.max(context.currentTime + 0.01, set.rampEndS);
+    const curve = new Float32Array(RAMP_POINTS + 1);
+    for (let i = 0; i <= RAMP_POINTS; i++) {
+      const v = i / RAMP_POINTS;
+      curve[i] = from + delta * v * v * v * (10 + v * (-15 + 6 * v));
+    }
+    set.delay.delayTime.setValueCurveAtTime(curve, startS, durationS);
+    set.targetS = from + delta;
+    set.rampEndS = startS + durationS;
+    return set.rampEndS;
+  }
+
+  /** The DJ set's delay now (it may be ramping), seconds; null when it does not play through this computer. */
+  get djSetDelayS(): number | null {
+    return this.#djSet ? this.#djSet.delay.delayTime.value : null;
+  }
+
   #attach(
     info: CaptureSource,
     output: AudioNode,
@@ -162,7 +232,8 @@ export class AudioEngine {
     };
     output.connect(analyzer);
     analyzer.connect(this.#sink!);
-    this.#sources.set(info.id, { ...info, stream, nodes: [...extraNodes, output, analyzer] });
+    if (this.#djSet) output.connect(this.#djSet.mix);
+    this.#sources.set(info.id, { ...info, stream, output, nodes: [...extraNodes, output, analyzer] });
     return info;
   }
 }

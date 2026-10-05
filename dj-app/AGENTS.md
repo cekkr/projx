@@ -9,14 +9,15 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
 - **Implemented and verified:**
   - Party start/stop in two modes: embedded LAN helper, or a remote helper.
   - Live session code, join URLs, the graph-js network view, a speaker-state overview with the longest planned delay, and an expandable speaker list with each speaker's alignment.
-  - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay.
+  - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay, unless the DJ set plays through this computer.
+  - The DJ set through this computer ([`PROTOCOL.md` §10.7](../docs/PROTOCOL.md#107-the-dj-zone-look-ahead-the-booth-link-the-band-limited-program--planner-side-implemented)): with a look-ahead chosen in Network (up to 0.1–0.5 s), every input is mixed into a delay line to this computer's output, the PA's window becomes `{0, look-ahead}`, the planner makes it wait only as long as its nearest speakers need, and the delay line moves to each accepted delay along the §9.6 ramp. The DJ's headphones and the mixer's booth out stay live. Off by default (the mixer drives the DJ set).
   - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `appx-dsp` WebAssembly kernels in an AudioWorklet.
   - A headless smoke test.
 - **Not implemented:**
   - Audio transmission (encoding and sending frames).
   - Clock probes and automatic calibration, so nothing feeds the planner real observations yet.
-  - Feeding the PA through AppX (so its delay window is `{0, 0}`).
+  - Choosing the DJ set's output device (it plays on the system default output) and measuring that output's latency.
   - ML.
   - Packaging, signing, and auto-update.
 
@@ -33,7 +34,8 @@ Data flow:
 
 - **Capture:** `getUserMedia` (processing off) → `MediaStreamAudioSourceNode` → `AudioWorkletNode('appx-analyzer')` → muted sink → `port.postMessage(AnalyzerReport)` → `AudioEngine.onAnalysis` → `inputs-panel` meters and spectrum (`requestAnimationFrame`).
 - **Party:** `party-panel` → `window.appxDj.party.start` → IPC `party:start` → `parsePartyMode` → `PartyService.start` → (LAN) `createHelperServer` + host WebSocket → `session.create` (with `planner`) → status pushes over `party:status-changed`.
-- **Alignment:** on `session.created`, the PA's report (`PA_REPORT`) goes to the helper planner, or into this app's own `AcousticPlanner` when `planner` is `host`.
+- **The DJ set:** with a look-ahead, every source's output also feeds `AudioEngine`'s DJ set mix → `DelayNode` → the output; `PartyStatus.djSet.delayMs` (the PA's accepted plan) → `main.ts` → `engine.rampDjSet`.
+- **Alignment:** on `session.created`, the PA's report (`paReport(look-ahead)`, `PA_REPORT` without one) goes to the helper planner, or into this app's own `AcousticPlanner` when `planner` is `host`.
   - Helper planner: `acoustic.status` → `PartyStatus.alignment`; the PA's `acoustic.plan` → `acceptPlan` → `acoustic.ack`.
   - Host planner: forwarded `acoustic.report` / `acoustic.ack` → planner → a timer at `dueAt()` → `acoustic.plan` per speaker through the helper, and the PA's own entry verified locally.
 
@@ -89,7 +91,7 @@ esbuild bundles four entries: main (CJS, `electron` external, plus `ws`'s option
 The IPC contract.
 
 - `IPC` channel names.
-- `PartyMode` (`lan` + port | `remote` + URL, each with an optional `planner`), `PlannerChoice`, `PartyState`, `PartyStatus` (with `alignment`), `AlignmentStatus`, `SpeakerAlignment`, `PartyPeer`, `AppInfo`, and `SmokeReport`.
+- `PartyMode` (`lan` + port | `remote` + URL, each with an optional `planner` and `djSetLookaheadMs`, at most `MAX_DJ_SET_LOOKAHEAD_MS` 500), `PlannerChoice`, `PartyState`, `PartyStatus` (with `alignment`, and `djSet`: the look-ahead and the delay of the last plan the PA accepted, null when the mixer drives the DJ set), `AlignmentStatus`, `SpeakerAlignment`, `PartyPeer`, `AppInfo`, and `SmokeReport`.
 - `DjApi`: the `window.appxDj` shape.
 - `idleStatus()`.
 
@@ -132,12 +134,12 @@ Pure protocol helpers.
   - `stop()`.
   - `onStatus(listener)`.
   - `session.peers` updates the member list (and the host planner's members); losing the helper sets `error` and stops planning.
-  - `PA_REPORT`: the PA's capabilities, with the delay window `{0, 0}` because the mixer, not AppX, feeds the PA.
-  - `#applyOwnPlan`: `acceptPlan` against `PA_REPORT`, then the acknowledgement (to the helper, or to the local planner).
+  - `PA_REPORT`: the PA's capabilities when the mixer drives it, with the delay window `{0, 0}`; `paReport(lookaheadMs)`: `{0, look-ahead}` when the DJ set plays through this app (§10.7).
+  - `#applyOwnPlan`: `acceptPlan` against the party's PA report, then the acknowledgement (to the helper, or to the local planner), and `djSet.delayMs` for the renderer.
   - `#schedulePlanning`: host-planner sessions only; solves at the planner's `dueAt()` with a monotonic `process.hrtime` clock.
-  - `parsePartyMode(unknown)`: IPC validation; the port is 0–65535, URLs must be `ws:`/`wss:`, and `planner` is `helper` (default) or `host`.
+  - `parsePartyMode(unknown)`: IPC validation; the port is 0–65535, URLs must be `ws:`/`wss:`, `planner` is `helper` (default) or `host`, and `djSetLookaheadMs` an integer 0–500 (default 0).
   - `plannerOptions`: planner tuning for this app's planner and the embedded helper's (tests set no debounce).
-- **Tests:** [`test/party.test.ts`](test/party.test.ts) covers LAN with a joining speaker, remote with helper loss, an unreachable helper followed by a retry, a double start, and alignment: the helper planning by default (plans, acks, status), this app planning (forwarded reports, plans, a rejection, a leave), and a helper with planning off.
+- **Tests:** [`test/party.test.ts`](test/party.test.ts) covers the look-ahead (a speaker whose delivery needs the DJ set to wait 145 ms gets it, with either planner), LAN with a joining speaker, remote with helper loss, an unreachable helper followed by a retry, a double start, and alignment: the helper planning by default (plans, acks, status), this app planning (forwarded reports, plans, a rejection, a leave), and a helper with planning off.
 - **Common mistakes:** Importing Electron here, which breaks the Node tests. Binding LAN to `0.0.0.0` in tests.
 
 ### [`src/preload/preload.ts`](src/preload/preload.ts)
@@ -163,6 +165,7 @@ Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, t
     - Creates a muted sink.
   - `addInputDevice(device)`: `getUserMedia` with `echoCancellation`, `noiseSuppression`, and `autoGainControl` off, and `channelCount` ideal 32. The actual count comes from `track.getSettings()`.
   - `addTestTone(frequency, amplitude)`.
+  - `setDjSet(maxDelayS | null)`: the DJ set through this computer: every source (and every later one) into a mix → a `DelayNode` of the look-ahead's length → the output, starting at 0 (its window minimum); null stops it. `rampDjSet(targetS)`: the delay moved along §9.6's quintic ramp over `minimumTransitionNanos` (from `appx-node-helper/spatial`), a curve of 512 points by `setValueCurveAtTime`, never a jump; a target arriving mid-ramp starts when the ramp ends. `djSetDelayS`: the delay now.
   - `removeSource`, `close`, `sources`, and `onAnalysis`.
   - `static listInputDevices()`.
   - `FFT_SIZE = 2048`, `REPORTS_PER_SECOND = 30`.
@@ -187,8 +190,8 @@ Registers the `appx-analyzer` processor.
 `renderParty(api)` returns the pieces of the layout, all fed by one `party.onStatus` subscription:
 
 - `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
-- `speakers`: counts of ready, PA-covered, excluded, infeasible, waiting, incoherent and rejected speakers, plus the longest current aligned/wavefront/relay delay against the 3 s budget. "Ready to play" means an acknowledged plan; transmission is still unimplemented. The live helper topology follows, with selectable nodes and a member inspector. Individual speaker chips live in a collapsed `Inspect N speakers` disclosure, rendered only while expanded; membership pushes preserve its open state, and stopping clears it. Each chip has its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3) or "relay" for one relaying beyond the PA's reach (§10.5, P2P §57); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy, and `relay` peers as live once acknowledged. The DJ app's own host-planner fallback runs the helper's planner with its defaults, the relay field included.
-- `network` and `networkSummary`: the mode radios (LAN port or remote URL) and the planner radios (helper or this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer.
+- `speakers`: the DJ set's planned wait beside the longest delay ("DJ set waits 0.22 s for its zone"); counts of ready, PA-covered, excluded, infeasible, waiting, incoherent and rejected speakers, plus the longest current aligned/wavefront/relay delay against the 3 s budget. "Ready to play" means an acknowledged plan; transmission is still unimplemented. The live helper topology follows, with selectable nodes and a member inspector. Individual speaker chips live in a collapsed `Inspect N speakers` disclosure, rendered only while expanded; membership pushes preserve its open state, and stopping clears it. Each chip has its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3) or "relay" for one relaying beyond the PA's reach (§10.5, P2P §57); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy, and `relay` peers as live once acknowledged. The DJ app's own host-planner fallback runs the helper's planner with its defaults, the relay field included.
+- `network` and `networkSummary`: the mode radios (LAN port or remote URL), the planner radios (helper or this computer), and the DJ set's look-ahead (Off, or up to 0.1, 0.2, 0.3 or 0.5 s through this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer.
 
 ### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)
 
@@ -237,7 +240,8 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel retains all 200 test speakers, updates membership and hides when stopped. The title is AppX DJ Set.
 5. The shared mobile view renders native-shaped snapshots, draws cached joined state before a delayed poll, focuses and reveals the code fallback, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data. Long graph labels use two safe text lines.
 6. The speaker overview counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
-7. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar, two f64 lanes, four f32 lanes) and on WebGPU (`appx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the four timings. A second line times one equalizer fit's batch (144 values on a 2048-sample window) on four f32 lanes and as a WebGPU round trip. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
+7. The DJ set through this computer: its delay line, and a ramp to 145 ms scheduled over exactly §9.6's limit (271.9 s), still at 0 after 0.2 s.
+8. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar, two f64 lanes, four f32 lanes) and on WebGPU (`appx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the four timings. A second line times one equalizer fit's batch (144 values on a 2048-sample window) on four f32 lanes and as a WebGPU round trip. A third runs the component equalizer over 10 s of music-like sound three ways (the stream; `equalizeBatch` with WebAssembly values, which must be bit-identical; with WebGPU values, whose band levels must agree within 0.1 dB and output within 1e-2 of its RMS), with the timings, and a GPU round trip's floor. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
 
@@ -279,7 +283,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 The speaker overview is implemented (2026-09-27): acknowledged plans are "Ready to play", silent and unsuccessful states have separate counts, the longest planned delay is shown, and individual chips expand on demand. Infeasible plans are labelled "Cannot align" because infeasibility can also mean an incompatible window or non-convergence, not only exceeding the budget. Verified with 19 DJ tests/typechecks, the Electron smoke test and a 900 px browser review of 130 simulated speaker states without horizontal overflow. Native shells were not rerun for the shared mobile changes.
 
 1. **Transmission (§10).** Encode 20 ms Opus frames with WebCodecs, stamp them with reference-clock presentation times (after the clock-authority decision), and send them as datagrams (WebTransport or WebRTC data channels) rather than the helper's WebSocket fan-out: TCP froze 15.0 s per phone-minute at the drop, datagrams over the Bluetooth mesh 0.74 s.
-2. **Keep the PA live.** The PA's look-ahead stays 0: the DJ hears the music at once, and the live zone around the booth is covered by the PA (§10.1). A look-ahead remains a planner option, never the default. The PA's zero-latency cone is the reference of the appointment field (P2P §56): the planner equalizes other speakers against it and never attenuates the PA.
+2. **The DJ set's output.** Through this computer the DJ set waits only as long as its zone needs (§10.7), but it plays on the system's default output with an unmeasured output latency. Add an output-device choice (`AudioContext.setSinkId`), measure the output's latency (a loopback chirp, §7), and report it in the PA's window. Its first look-ahead ramps for minutes (§9.6), so start the party a few minutes before the dance floor fills. The DJ set's cone stays the appointment field's reference (P2P §56): the planner never attenuates it.
 3. **Show equalization.** The planner (helper or this app's fallback, the same `AcousticPlanner`) now cuts intruding speakers per band (P2P §56.4). The speaker overview cannot show it yet: `acoustic.status` carries delays, not band gains. Add them to the status (a PROTOCOL §6 change) and show "equalized" speakers apart from "Ready to play".
 4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).
 5. **Delivery health per speaker.** Once phones report their delivery bound and freezes, show the few speakers that freeze and why (cell, no Bluetooth neighbour), not a number per chip.

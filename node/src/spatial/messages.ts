@@ -54,6 +54,19 @@ export interface AcousticReport {
    * level at this member's point (§9.4 step 10).
    */
   bandLevelDb?: Array<number | null>;
+  /**
+   * A lighter program the member could take instead (§10.2, §10.7): with only `bands` delivered (a
+   * subset of its bands, the others muted), its delivery bound is shorter and its window starts at
+   * `minNanos`, earlier than `delayWindow.minNanos`. The planner uses it only for a speaker that would
+   * otherwise be `late`; a plan below the full window then mutes every other band. Absent: none.
+   */
+  bandLimited?: BandLimitedWindow;
+}
+
+/** A band-limited delivery option of a member (`AcousticReport.bandLimited`). */
+export interface BandLimitedWindow {
+  bands: boolean[];
+  minNanos: number;
 }
 
 /** One member's entry of a session plan. */
@@ -72,7 +85,7 @@ export interface AcousticAck {
 }
 
 /** What a member can execute: the capability half of its report. */
-export type SpeakerCapabilities = Pick<AcousticReport, 'delayWindow' | 'bands' | 'maxBandSpreadNanos'>;
+export type SpeakerCapabilities = Pick<AcousticReport, 'delayWindow' | 'bands' | 'maxBandSpreadNanos' | 'bandLimited'>;
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; message: string };
 
@@ -125,6 +138,20 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
   ) {
     return fail(`bandLevelDb must be ${BAND_COUNT} levels from ${MIN_BAND_LEVEL_DB} to ${MAX_BAND_LEVEL_DB} dB or nulls`);
   }
+  const limited = value.bandLimited;
+  if (limited !== undefined) {
+    const limitedBands = isObject(limited) ? limited.bands : undefined;
+    if (
+      !isObject(limited) ||
+      !Array.isArray(limitedBands) ||
+      limitedBands.length !== BAND_COUNT ||
+      !limitedBands.every((band, index) => typeof band === 'boolean' && (!band || bands[index] === true)) ||
+      !limitedBands.some(Boolean) ||
+      !isInteger(limited.minNanos, -MAX_DELAY_MAGNITUDE_NANOS, (window.minNanos as number) - 1)
+    ) {
+      return fail('bandLimited must be { bands, minNanos }: a non-empty subset of bands, minNanos an integer below delayWindow.minNanos');
+    }
+  }
   return {
     ok: true,
     value: {
@@ -134,6 +161,9 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
       observations,
       ...(value.hostInaudible === true ? { hostInaudible: true } : {}),
       ...(levels !== undefined ? { bandLevelDb: [...(levels as Array<number | null>)] } : {}),
+      ...(limited !== undefined && isObject(limited)
+        ? { bandLimited: { bands: [...(limited.bands as boolean[])], minNanos: limited.minNanos as number } }
+        : {}),
     },
   };
 }
@@ -230,7 +260,8 @@ export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
       !(item.delayNanos === null || isInteger(item.delayNanos, -MAX_DELAY_MAGNITUDE_NANOS, MAX_DELAY_MAGNITUDE_NANOS)) ||
       !isInteger(item.planVersion, 0, Number.MAX_SAFE_INTEGER) ||
       !isInteger(item.ackedVersion, 0, Number.MAX_SAFE_INTEGER) ||
-      !(item.reason === null || (typeof item.reason === 'string' && item.reason.length <= MAX_REASON_LENGTH))
+      !(item.reason === null || (typeof item.reason === 'string' && item.reason.length <= MAX_REASON_LENGTH)) ||
+      !(item.bandLimited === undefined || typeof item.bandLimited === 'boolean')
     ) {
       return fail('speakers entries must be { peerId, state, delayNanos, planVersion, ackedVersion, reason }');
     }
@@ -241,6 +272,7 @@ export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
       planVersion: item.planVersion as number,
       ackedVersion: item.ackedVersion as number,
       reason: item.reason as string | null,
+      ...(item.bandLimited === true ? { bandLimited: true } : {}),
     });
   }
   return {
@@ -258,7 +290,7 @@ export function acceptPlan(
   if (plan.version <= currentVersion) {
     return 'stale_version';
   }
-  if (plan.delayNanos < capabilities.delayWindow.minNanos || plan.delayNanos > capabilities.delayWindow.maxNanos) {
+  if (plan.delayNanos > capabilities.delayWindow.maxNanos || (plan.delayNanos < capabilities.delayWindow.minNanos && !bandLimitedFits(plan, capabilities))) {
     return 'out_of_window';
   }
   return bandControlsViolation(
@@ -266,6 +298,16 @@ export function acceptPlan(
     capabilities.bands,
     capabilities.maxBandSpreadNanos,
   );
+}
+
+/**
+ * A plan earlier than the full window fits the band-limited one (§9.5): at or after its minimum, with
+ * every band outside its bands muted (that program does not carry them).
+ */
+function bandLimitedFits(plan: SpeakerPlan, capabilities: SpeakerCapabilities): boolean {
+  const limited = capabilities.bandLimited;
+  return limited !== undefined && plan.delayNanos >= limited.minNanos &&
+    plan.bandGainDb.every((gain, band) => limited.bands[band] === true || gain === null);
 }
 
 function parseObservation(value: unknown): ArrivalObservation | undefined {

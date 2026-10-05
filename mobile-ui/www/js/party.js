@@ -92,6 +92,7 @@ export function normalizeDetails(value) {
       afterStageMs: number(playback.afterStageMs, 0, 60_000),
       timing: TIMINGS.has(playback.timing) ? playback.timing : null,
       softerDb: number(playback.softerDb, 0, 200),
+      ...(playback.bandLimited === true ? { bandLimited: true } : {}),
     } : null,
     delivery: delivery && typeof delivery === 'object' ? {
       route: ROUTES.has(delivery.route) ? delivery.route : null,

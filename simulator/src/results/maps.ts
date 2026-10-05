@@ -361,11 +361,6 @@ function devices(v: View, raster: Raster, style: DeviceStyle = {}): void {
     const x = v.toX(device.x);
     const y = v.toY(device.y);
     if (device.kind === 'pa') {
-      const rad = (device.facingDeg * Math.PI) / 180;
-      raster.line(x, y, x + 16 * Math.sin(rad), y - 16 * Math.cos(rad), WHITE, 0.9, 2);
-      raster.rect(x - 5, y - 5, 11, 11, INK);
-      raster.rect(x - 4, y - 4, 9, 9, WHITE);
-      if (style.labels !== false) raster.text(x + 8, y + 6, 'PA', WHITE);
       continue;
     }
     if (device.kind === 'reference') {
@@ -384,6 +379,31 @@ function devices(v: View, raster: Raster, style: DeviceStyle = {}): void {
     raster.disc(x, y, radius + 1, INK);
     raster.disc(x, y, radius, color);
     if (style.labels !== false) raster.text(x + radius + 3, y - 3, device.id, WHITE);
+  }
+  // The DJ set last, over every speaker around it: the party's reference point of propagation (and its
+  // zero-latency source, or its look-ahead's), whatever its power.
+  for (const device of v.scene.devices) {
+    if (device.kind === 'pa') djMarker(v, raster, device, true);
+  }
+}
+
+/**
+ * The DJ set: an amber halo (the colour of its front in the GIFs), a square, its facing, and a label, so
+ * it stands out among hundreds of speakers even when it is not the loudest of them.
+ */
+function djMarker(v: View, raster: Raster, device: Device, label: boolean): void {
+  const x = v.toX(device.x);
+  const y = v.toY(device.y);
+  raster.ring(x, y, 13, INK, 0.7, 4);
+  raster.ring(x, y, 12, AMBER, 0.95, 2);
+  const rad = (device.facingDeg * Math.PI) / 180;
+  raster.line(x, y, x + 18 * Math.sin(rad), y - 18 * Math.cos(rad), WHITE, 0.9, 2);
+  raster.rect(x - 6, y - 6, 13, 13, INK);
+  raster.rect(x - 5, y - 5, 11, 11, AMBER);
+  raster.rect(x - 2, y - 2, 5, 5, INK);
+  if (label) {
+    raster.rect(x + 14, y + 3, 50, 12, INK, 0.75);
+    raster.text(x + 16, y + 5, 'DJ SET', AMBER);
   }
 }
 
@@ -793,7 +813,7 @@ function festivalMaps(festival: Planned): MapImage[] {
   const legend = stateLegend(states, counts);
   const images: MapImage[] = [{
     file: 'festival-delivery.png', title: 'Festival: who plays',
-    caption: `The 130-phone festival planned in process (oracle calibration per band, \`${scene.network.mode}\` delivery over \`${scene.network.transport}\`): ${counts.get('late') ?? 0} phones near the stage are late (the PA covers them), ${counts.get('wavefront') ?? 0} play on the PA's wavefront, ${counts.get('aligned') ?? 0} are aligned with measured neighbours, ${counts.get('relay') ?? 0} relay (P2P §57: at most 1.5 s where the PA still carries, the plateau in the parking lot where it is faint), and ${counts.get('excluded') ?? 0} are excluded (lowered to −24 dB and still in conflict; groups of friends are otherwise lowered, not excluded). Rings every band of distance from the PA, in metres.`,
+    caption: `The 130-phone festival planned in process (oracle calibration per band, \`${scene.network.mode}\` delivery over \`${scene.network.transport}\`${scene.network.booth ? ', the booth link serving the phones nearest the DJ laptop' : ''}): the DJ set waits ${Math.round((festival.plan.delays.get(pa.id) ?? 0) * 1000)} ms for its nearest phones' delivery (PROTOCOL §10.7, at most ${scene.paLookaheadS * 1000} ms), so the dance floor plays with it; ${counts.get('late') ?? 0} phones are still late (the DJ set covers them), ${counts.get('wavefront') ?? 0} play on the PA's wavefront, ${counts.get('aligned') ?? 0} are aligned with measured neighbours, ${counts.get('relay') ?? 0} relay (P2P §57: at most 1.5 s where the PA still carries, the plateau in the parking lot where it is faint), and ${counts.get('excluded') ?? 0} are excluded (lowered to −24 dB and still in conflict; groups of friends are otherwise lowered, not excluded). Rings every band of distance from the PA, in metres.`,
     bytes: encodePng(figure('FESTIVAL: WHO PLAYS', v, [{
       title: '130 PHONES BY PLANNER STATE',
       draw: (w) => {
@@ -1263,7 +1283,7 @@ function countrysideMaps(program?: Program): MapImage[] {
   const images: MapImage[] = [
     {
       file: 'countryside-now.png', title: 'Countryside: the relay field, from above',
-      caption: `The ${scene.devices.length}-device countryside, ${COUNTRYSIDE_RANGE_M / 1000} km around a centre stage (${COUNTRYSIDE_SPEAKERS} phones on guests' loudspeakers; ${calibration}; \`${scene.network.mode}\` over \`${scene.network.transport}\`): when the program reaches each listener, seconds after the DJ plays it (the energy-weighted first arrival, P2P §56.2), with a contour every 250 ms, where anything is heard above ${AUDIBLE_DB} dB. Left, the PA's wavefront followed to the end of the 3 s budget (${describe(before)}): the delay grows with the distance, 4.4 s at the edge. Right, the relay field (P2P §57: ${describe(relay)}): zero at the DJ, the PA's cone out to the plateau, then relay zones on the PA's shifted cone, at most 1.5 s, so beyond ${FAR_M / 1000} km listeners hear the program ${farNow(relayGrid.now)} after the DJ (10th–90th percentile over the party ground; ${farNow(beforeGrid.now)} before).`,
+      caption: `The ${scene.devices.length}-device countryside, ${COUNTRYSIDE_RANGE_M / 1000} km around a centre stage (${COUNTRYSIDE_SPEAKERS} phones on guests' loudspeakers; ${calibration}; \`${scene.network.mode}\` over \`${scene.network.transport}\`): when the program reaches each listener, seconds after the DJ plays it (the energy-weighted first arrival, P2P §56.2), with a contour every 250 ms, where anything is heard above ${AUDIBLE_DB} dB. Left, the PA's wavefront followed to the end of the 3 s budget (${describe(before)}): the delay grows with the distance, 4.4 s at the edge. Right, the relay field (P2P §57: ${describe(relay)}): the DJ set's short look-ahead (${Math.round((relay.plan.delays.get('pa') ?? 0) * 1000)} ms, PROTOCOL §10.7) at the DJ, the PA's cone out to the plateau, then relay zones on the PA's shifted cone, at most 1.5 s, so beyond ${FAR_M / 1000} km listeners hear the program ${farNow(relayGrid.now)} after the DJ (10th–90th percentile over the party ground; ${farNow(beforeGrid.now)} before).`,
       bytes: encodePng(figure('COUNTRYSIDE: WHEN THE PROGRAM REACHES A LISTENER', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: nowPanel(p, grids[m]!.now) })), nowBar, 'ENERGY-WEIGHTED FIRST ARRIVALS AT 1 KHZ. DOTS: PLANNER STATE.')),
     },
     {

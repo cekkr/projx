@@ -183,6 +183,48 @@ export function eqTones(channel: i32): f64 {
   return channel >= 0 && channel < channels ? <f64>load<i64>(tonesRun + (<usize>channel << 3)) : -1;
 }
 
+// ---- the batch path ---------------------------------------------------------------------------------
+
+// A host that fits many windows at once (values on the GPU, dsp/src/index.ts `equalizeBatch`) hands each
+// window's tones to the stream through this slot: count, then (ω, α, β) per tone.
+const toneSlot = memory.data(6152, 16); // f64[1 + 3 · MAX_SEEDS]
+let useToneSlot = false;
+
+/** With `on`, each window synthesizes the tones in eqToneSlotPtr instead of fitting its own. */
+export function eqUseToneSlot(on: bool): void {
+  useToneSlot = on;
+}
+
+export function eqToneSlotPtr(): usize {
+  return toneSlot;
+}
+
+/**
+ * The batch path's first step for one window: its curve (T + 3 samples, faftInputPtr) prepared as the
+ * FAFT window, and its seeds in eqSeedsPtr, as `analyse` does. Returns the seed count (0 for none), or −1
+ * when not configured.
+ */
+export function eqWindowSeeds(): i32 {
+  return configured ? windowSeeds() : -1;
+}
+
+export function eqSeedsPtr(): usize {
+  return seeds;
+}
+
+/** The fit's parameters as configured (rad/sample, rounds, the relative floor). */
+export function eqReach(): f64 {
+  return reach;
+}
+
+export function eqRefine(): i32 {
+  return refine;
+}
+
+export function eqRelativeFloor(): f64 {
+  return relativeFloor;
+}
+
 // ---- complex helpers -------------------------------------------------------------------------------
 
 let zr: f64 = 0;
@@ -480,30 +522,24 @@ function weight(band: i32, omega: f64): f64 {
 // ---- one hop ---------------------------------------------------------------------------------------
 
 /** Fits window k (centred at kH) and adds its tones, by band, into the tonal rings. */
-function analyse(channel: i32, k: i64): void {
+/**
+ * The FAFT window and its seeds, from the curve in the FAFT input (T + 3 samples, one of context on each
+ * side): prepares the window cropped to its T intervals, and writes the strongest local maxima of its
+ * Hann FFT (at most maxTones, distinct) to `seeds`. Returns their count; 0 for a silent window, with no
+ * tones asked for, or nothing above the floor.
+ */
+function windowSeeds(): i32 {
   const T = windowSize;
-  const H = hop;
-  const start = (k - 1) * <i64>H; // first sample of the window
-  // The curve: T + 3 samples, one of context on each side, cropped to the window's T intervals.
   const curve = faftInputPtr();
   let loud: f64 = 0;
-  for (let i = 0; i < T + 3; i++) {
-    const v = xAt(channel, start - 1 + <i64>i);
-    store<f32>(curve + (<usize>i << 2), <f32>v);
-    loud = Math.max(loud, Math.abs(v));
-  }
-  // The window's tonal contribution starts empty; its second half is new in the rings.
-  for (let b = 0; b < bands; b++) {
-    for (let i = H; i < T; i++) store<f32>(tonalSlot(channel, b, start + <i64>i), 0);
-  }
-  store<i32>(lastTones + (<usize>channel << 2), 0);
-  if (!(loud > 1e-9) || maxTones == 0) return;
-  if (faftPrepare(T + 3) < 0 || !faftCrop(1, T)) return;
+  for (let i = 0; i < T + 3; i++) loud = Math.max(loud, Math.abs(<f64>load<f32>(curve + (<usize>i << 2))));
+  if (!(loud > 1e-9) || maxTones == 0) return 0;
+  if (faftPrepare(T + 3) < 0 || !faftCrop(1, T)) return 0;
   // Seeds: local maxima of the Hann FFT of the window's samples, by parabola on dB.
   const log2 = <i32>(31 - clz<i32>(T));
   if (fftSize() != T) fftInit(log2);
   const fin = fftInputPtr();
-  for (let i = 0; i < T; i++) store<f32>(fin + (<usize>i << 2), <f32>xAt(channel, start + <i64>i));
+  for (let i = 0; i < T; i++) store<f32>(fin + (<usize>i << 2), load<f32>(curve + (<usize>(i + 1) << 2)));
   fftSpectrumDb();
   const spectrum = fftSpectrumPtr();
   const resolution = TAU / <f64>T;
@@ -540,13 +576,36 @@ function analyse(channel: i32, k: i64): void {
     setF64(seeds, slot, omega);
     setF64(seedLevel, slot, c);
   }
-  if (count == 0) return;
   // Distinct seeds (two maxima can round onto one frequency).
   for (let i = 0; i < count; i++) {
     for (let j = i + 1; j < count; j++) {
       if (f64At(seeds, j) == f64At(seeds, i)) setF64(seeds, j, f64At(seeds, j) + 1e-9 * resolution);
     }
   }
+  return count;
+}
+
+function analyse(channel: i32, k: i64): void {
+  const T = windowSize;
+  const H = hop;
+  const start = (k - 1) * <i64>H; // first sample of the window
+  // The window's tonal contribution starts empty; its second half is new in the rings.
+  for (let b = 0; b < bands; b++) {
+    for (let i = H; i < T; i++) store<f32>(tonalSlot(channel, b, start + <i64>i), 0);
+  }
+  store<i32>(lastTones + (<usize>channel << 2), 0);
+  // Tones fitted elsewhere (the batch path, dsp/src/index.ts `equalizeBatch`): the host's slot.
+  if (useToneSlot) {
+    const supplied = <i32>f64At(toneSlot, 0);
+    if (supplied > 0) synthesize(channel, start, supplied, true);
+    return;
+  }
+  // The curve: T + 3 samples, one of context on each side, cropped to the window's T intervals.
+  const curve = faftInputPtr();
+  for (let i = 0; i < T + 3; i++) store<f32>(curve + (<usize>i << 2), <f32>xAt(channel, start - 1 + <i64>i));
+  const count = windowSeeds();
+  if (count <= 0) return;
+  const resolution = TAU / <f64>T;
   // The joint fit, the significance prune, refinement, and DC snapped to 0 (bands.rs `ToneAnalysis`).
   let n = fitTones(seeds, count, reach, true, FAST);
   if (n <= 0) return;
@@ -575,12 +634,21 @@ function analyse(channel: i32, k: i64): void {
     n = fitTones(kept, distinct, reach, true, FAST);
     if (n <= 0) return;
   }
-  // Synthesis: w(u)·(α cos ωu + β sin ωu) for u = i − H, by a rotating phasor, into each band it weighs in.
+  synthesize(channel, start, n, false);
+}
+
+/**
+ * Synthesis of window `start`'s n tones (the last fit's, or the host's slot): w(u)·(α cos ωu + β sin ωu)
+ * for u = i − H, by a rotating phasor, into each band it weighs in, added to the tonal rings.
+ */
+function synthesize(channel: i32, start: i64, n: i32, fromSlot: bool): void {
+  const T = windowSize;
+  const H = hop;
   for (let b = 0; b < bands; b++) memory.fill(windowTonal + (<usize>(b * MAX_WINDOW) << 3), 0, <usize>T << 3);
   for (let p = 0; p < n; p++) {
-    const omega = toneOmega(p);
-    const alpha = toneAlpha(p);
-    const beta = toneBeta(p);
+    const omega = fromSlot ? f64At(toneSlot, 1 + 3 * p) : toneOmega(p);
+    const alpha = fromSlot ? f64At(toneSlot, 2 + 3 * p) : toneAlpha(p);
+    const beta = fromSlot ? f64At(toneSlot, 3 + 3 * p) : toneBeta(p);
     if (!isFinite(alpha) || !isFinite(beta)) continue;
     let re = Math.cos(omega * <f64>-H);
     let im = Math.sin(omega * <f64>-H);

@@ -14,11 +14,17 @@
 // host is faint relay at the plateau, so the local "now" waves around their speakers instead of growing
 // with the distance; where the host still carries, a speaker plays at most 1.5 s late and its bands that
 // the host still reaches are cut. Speakers in conflict are lowered per band before anyone is excluded.
+//
+// The DJ zone (§10.1, §10.7): the host plays at once unless it declares a look-ahead (its window's
+// maximum). Then the host waits as long as its nearest speakers' delivery needs to meet its sound (the
+// smallest delay that lets `hostLookaheadCoverage` of those it can help play), so the speakers around
+// the DJ set play instead of standing in a dead zone. A speaker still too slow for the full program
+// takes the lighter, band-limited one it offers (`bandLimited`) before it is `late`.
 
 import { BAND_COUNT, MINIMUM_BAND_GAIN_DB, neutralBandControls, roundHalfAwayFromZero } from './bands.ts';
 import { solveDifferenceGraph, type GraphNode, type GraphRow, type GraphSolution } from './graph.ts';
 import { edgeEchoGuard, quantileOf, regulateLevels, type EdgePoint, type LevelPoint } from './levels.ts';
-import type { AcousticAck, AcousticReport, SpeakerPlan } from './messages.ts';
+import type { AcousticAck, AcousticReport, BandLimitedWindow, SpeakerPlan } from './messages.ts';
 import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos, type TransitionLimits } from './transition.ts';
 
 export type MemberRole = 'host' | 'speaker';
@@ -45,6 +51,8 @@ export interface SpeakerAlignment {
   ackedVersion: number;
   /** Rejection code of the last plan entry, when rejected. */
   reason: string | null;
+  /** Planned on its band-limited program (§10.7): only its `bandLimited` bands play. Absent: false. */
+  bandLimited?: boolean;
 }
 
 /** The `acoustic.status` body (docs/PROTOCOL.md §6). */
@@ -80,6 +88,13 @@ export interface PlannerOptions {
    * wavefront (docs/PROTOCOL.md §10.3). Masked, so not heard together: a few milliseconds are harmless.
    */
   wavefrontMaxSigmaNanos: number;
+  /**
+   * Largest uncertainty of an audible but unverifiable observation of the host (κσ > ε_t: clock sync
+   * near the DJ set) that still places a speaker on its front (§10.7). Audible, so tighter than
+   * `wavefrontMaxSigmaNanos`: the two copies stay within a few milliseconds, fused, rather than the
+   * speaker waiting in silence for a verification no observation can give.
+   */
+  wavefrontAudibleMaxSigmaNanos: number;
   /**
    * Largest lead of a speaker timed where its sound goes over the host's front at its own position
    * (P2P §56.3): inside the precedence effect's fusion window, so the masked host still fuses with it.
@@ -171,6 +186,19 @@ export interface PlannerOptions {
   levelEchoGuard: boolean;
   levelEchoMarginDb: number;
   levelEchoNanos: number;
+  /**
+   * The DJ zone's look-ahead (§10.7): a host whose window allows it waits for its nearest speakers'
+   * delivery, up to its window's maximum. Off: the host keeps its previous delay or its window minimum
+   * and the solve may move it within its window (the first §9 slice).
+   */
+  hostLookahead: boolean;
+  /**
+   * The host waits for this share of the speakers it can help: those that hear it (not faint) and whose
+   * delivery needs a host delay within its window to meet its sound.
+   */
+  hostLookaheadCoverage: number;
+  /** The host's delay comes down only when that frees at least this much (it rises at once). */
+  hostLookaheadDeadbandNanos: number;
   transition: TransitionLimits;
 }
 
@@ -186,6 +214,7 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   maxExclusions: 8,
   maxExclusionShare: 0.1,
   wavefrontMaxSigmaNanos: 10_000_000,
+  wavefrontAudibleMaxSigmaNanos: 1_000_000,
   wavefrontMaxLeadNanos: 20_000_000,
   minRelevance: 0.25,
   equalize: true,
@@ -212,13 +241,21 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   levelEchoGuard: false,
   levelEchoMarginDb: 10,
   levelEchoNanos: 50_000_000,
+  hostLookahead: true,
+  hostLookaheadCoverage: 0.9,
+  hostLookaheadDeadbandNanos: 20_000_000,
   transition: DEFAULT_TRANSITION_LIMITS,
 };
 
 interface Member {
   readonly peerId: string;
   readonly role: MemberRole;
+  /** The report as the member sent it. */
+  reported: AcousticReport | undefined;
+  /** The report this solve plans with: as sent, or its band-limited program (§10.7). */
   report: AcousticReport | undefined;
+  /** Planned on its band-limited program in the last solve. */
+  limited: boolean;
   reportedAt: number;
   plan: SpeakerPlan | undefined;
   holdUntil: number;
@@ -313,7 +350,9 @@ export class AcousticPlanner {
       this.#members.set(peerId, {
         peerId,
         role,
+        reported: undefined,
         report: undefined,
+        limited: false,
         reportedAt: 0,
         plan: undefined,
         holdUntil: -Infinity,
@@ -338,6 +377,7 @@ export class AcousticPlanner {
     if (!member) {
       return false;
     }
+    member.reported = report;
     member.report = report;
     member.reportedAt = nowNanos;
     this.#markDirty(nowNanos);
@@ -375,7 +415,11 @@ export class AcousticPlanner {
     this.#dirty = false;
     this.#solvedAt = nowNanos;
 
-    const participants = [...this.#members.values()].filter((member) => member.report !== undefined);
+    const participants = [...this.#members.values()].filter((member) => member.reported !== undefined);
+    for (const member of participants) {
+      member.report = member.reported;
+      member.limited = false;
+    }
     const indexOf = new Map(participants.map((member, index) => [member.peerId, index]));
     const all = this.#observations(participants, indexOf, nowNanos);
     const pointCount = all.reduce((max, observation) => Math.max(max, observation.point + 1), participants.length);
@@ -388,7 +432,34 @@ export class AcousticPlanner {
     const gains: Gains = participants.map((member) => member.report!.bands.map((supported) => (supported ? 1 : 0)));
     const attenuable = (index: number) => participants[index]!.role !== 'host' && nodes[index]!.fixed === undefined;
     const host = participants[hostIndex];
-    const hostDelay = host ? host.plan?.delayNanos ?? host.report!.delayWindow.minNanos : 0;
+    // The DJ zone's look-ahead (§10.7): where the host's window allows, it waits for its nearest
+    // speakers' delivery, and holds there for the solve.
+    const hostDelay = host ? this.#hostDelay(participants, all, hostIndex, nodes[hostIndex]!) : 0;
+    if (host && options.hostLookahead && nodes[hostIndex]!.fixed === undefined) {
+      nodes[hostIndex]!.fixed = hostDelay;
+    }
+    // A speaker that would be late takes its band-limited program instead, once (§10.7): its window
+    // starts earlier and the bands that program lacks are muted.
+    const limitedOf = (index: number): BandLimitedWindow | undefined => {
+      const member = participants[index]!;
+      return member.role === 'speaker' && !member.limited ? member.reported!.bandLimited : undefined;
+    };
+    const limit = (index: number): boolean => {
+      const limited = limitedOf(index);
+      if (!limited) return false;
+      const member = participants[index]!;
+      member.limited = true;
+      member.report = {
+        ...member.reported!,
+        delayWindow: { minNanos: limited.minNanos, maxNanos: member.reported!.delayWindow.maxNanos },
+        bands: member.reported!.bands.map((band, b) => band && limited.bands[b] === true),
+      };
+      nodes[index]!.min = limited.minNanos;
+      // Its gains restart from neutral on the program it now plays: cuts made for the full one (a last
+      // band kept at −24 dB that this program lacks) are derived again, so it never ends up with none.
+      gains[index] = member.report.bands.map((band) => (band ? 1 : 0));
+      return true;
+    };
 
     // Speakers that would have to play earlier than their window allows (§10.2: delivery cannot keep
     // up with the wavefront there). They leave together, and do not count as exclusions.
@@ -414,7 +485,7 @@ export class AcousticPlanner {
     // single instant) is late: it waits for delivery rather than drag its neighbours to that instant.
     participants.forEach((member, index) => {
       const window = member.report!.delayWindow;
-      if (member.role !== 'host' && window.minNanos === window.maxNanos && window.maxNanos > 0 && member.report!.bands.some(Boolean)) {
+      if (member.role !== 'host' && window.minNanos === window.maxNanos && window.maxNanos > 0 && member.report!.bands.some(Boolean) && !limit(index)) {
         late.add(index);
         out.add(index);
       }
@@ -427,7 +498,7 @@ export class AcousticPlanner {
     let relayed = new Set<number>();
     for (let pass = 0; ; pass++) {
       const observations = this.#weighted(all, gains, new Set([...out, ...quiet]), thinned);
-      wavefront = this.#wavefrontHints(participants, observations);
+      wavefront = this.#wavefrontHints(participants, observations, hostDelay);
       const plateau = this.#plateau(participants, wavefront, out);
       const rows: GraphRow[] = observations
         .filter((observation) => observation.weight > 0)
@@ -476,6 +547,13 @@ export class AcousticPlanner {
         return component.status === 'solved' ? this.#published(member, solved.values[index]!) : undefined;
       });
       const silent = this.#silent(participants, solved, wavefront, hostIndex, out, targets);
+      // A lone speaker silent only because its window opens after its wavefront takes its band-limited
+      // program, if it offers one (§10.7).
+      const rescued = [...silent].filter((index) => !quiet.has(index) && limitedOf(index) !== undefined &&
+        this.#lone(participants[index]!, wavefront.get(index), targets.get(index)).state === 'late' && limit(index));
+      if (rescued.length > 0 && pass <= 64 + 8 * participants.length) {
+        continue;
+      }
       if ([...silent].some((index) => !quiet.has(index)) && pass <= 64 + 8 * participants.length) {
         for (const index of silent) quiet.add(index);
         continue;
@@ -493,6 +571,7 @@ export class AcousticPlanner {
       const loweredLate = participants.map((_, index) => index).filter((index) => thinned.has(index) && !out.has(index) && solved.pinnedAtMin[index]);
       if (loweredLate.length > 0) {
         for (const index of loweredLate) {
+          if (limit(index)) continue;
           late.add(index);
           out.add(index);
         }
@@ -522,6 +601,7 @@ export class AcousticPlanner {
         );
       if (tooLate.length > 0) {
         for (const { index } of tooLate) {
+          if (limit(index)) continue;
           late.add(index);
           out.add(index);
         }
@@ -617,7 +697,8 @@ export class AcousticPlanner {
     if (publish.length > 0) {
       this.#version++;
       for (const [member, entry] of publish) {
-        const previousDelay = member.plan?.delayNanos;
+        // The host already plays before its first plan, at its window minimum (§10.7): it ramps from there.
+        const previousDelay = member.plan?.delayNanos ?? (member.role === 'host' ? member.report!.delayWindow.minNanos : undefined);
         member.plan = { version: this.#version, ...entry };
         member.rejection = undefined;
         member.holdUntil =
@@ -635,11 +716,12 @@ export class AcousticPlanner {
       const rejected = member.rejection !== undefined && member.rejection.version === member.plan?.version;
       return {
         peerId: member.peerId,
-        state: rejected ? 'rejected' : member.report ? member.state : 'waiting',
+        state: rejected ? 'rejected' : member.reported ? member.state : 'waiting',
         delayNanos: member.plan?.delayNanos ?? null,
         planVersion: member.plan?.version ?? 0,
         ackedVersion: member.ackedVersion,
         reason: rejected ? member.rejection!.reason : null,
+        ...(member.limited && member.plan ? { bandLimited: true } : {}),
       };
     });
     // A late speaker is expected (the live zone around the host, §10.2), not trouble.
@@ -763,15 +845,13 @@ export class AcousticPlanner {
    * its microphone is timed where its sound goes (P2P §56.3), at most `wavefrontMaxLeadNanos` ahead of
    * its own front. A point where both are audible and precise is §9's to verify, not an average's.
    */
-  #wavefrontHints(participants: readonly Member[], observations: readonly WeightedObservation[]): Map<number, WavefrontHint> {
+  #wavefrontHints(participants: readonly Member[], observations: readonly WeightedObservation[], hostDelay: number): Map<number, WavefrontHint> {
     const hints = new Map<number, WavefrontHint>();
     const hostIndex = participants.findIndex((member) => member.role === 'host');
     if (hostIndex < 0) {
       return hints;
     }
-    const host = participants[hostIndex]!;
     const { minRelevance, wavefrontMaxSigmaNanos, sigmaFloorNanos } = this.#options;
-    const hostDelay = host.plan?.delayNanos ?? host.report!.delayWindow.minNanos;
     const hostAt = new Map<number, WeightedObservation>();
     const hostAnywhere = new Map<number, WeightedObservation>();
     // Indexed once per call: by emitter (where each speaker is heard) and the host's by reporter.
@@ -789,11 +869,14 @@ export class AcousticPlanner {
       if (index === hostIndex) {
         return;
       }
-      // Eligibility: a host observation at its own microphone, masked there, precise enough; in the
-      // band where it is most precise.
+      // Eligibility: a host observation at its own microphone, masked there and precise enough; or
+      // audible but too uncertain for §9 to verify, within `wavefrontAudibleMaxSigmaNanos` (the DJ zone,
+      // §10.7); in the band where it is most precise.
       let own: WeightedObservation | undefined;
       for (const observation of hostBy[index]!) {
-        if (observation.sigmaNanos <= wavefrontMaxSigmaNanos && observation.relevance < minRelevance && (!own || observation.sigmaNanos < own.sigmaNanos)) {
+        const masked = observation.relevance < minRelevance && observation.sigmaNanos <= wavefrontMaxSigmaNanos;
+        const unverifiable = !observation.precise && observation.sigmaNanos <= this.#options.wavefrontAudibleMaxSigmaNanos;
+        if ((masked || unverifiable) && (!own || observation.sigmaNanos < own.sigmaNanos)) {
           own = observation;
         }
       }
@@ -1352,6 +1435,52 @@ export class AcousticPlanner {
       if (!changed) break;
     }
     return caps.map((row) => [...row]);
+  }
+
+  /**
+   * The host's delay this solve (§10.7). Held in a transition: its plan. Without a look-ahead (its window
+   * a single instant, or the option off): its previous plan or its window minimum, as before. Otherwise
+   * the DJ zone's look-ahead: for every speaker that hears the host at its own microphone (not faint),
+   * the host delay its delivery needs to meet the host's sound there (its window minimum − the host's
+   * time to its microphone + its own loudspeaker's); of those within the host's window, the smallest
+   * delay that lets `hostLookaheadCoverage` of them play. It comes down only by more than the deadband.
+   */
+  #hostDelay(participants: readonly Member[], all: readonly Observation[], hostIndex: number, node: GraphNode): number {
+    const options = this.#options;
+    const host = participants[hostIndex]!;
+    const window = host.report!.delayWindow;
+    if (node.fixed !== undefined) return node.fixed;
+    const previous = host.plan && host.rejection?.version !== host.plan.version ? host.plan.delayNanos : undefined;
+    if (!options.hostLookahead || window.maxNanos <= window.minNanos) {
+      return previous ?? window.minNanos;
+    }
+    // Each speaker's own front: the host's arrival at its microphone less its own loudspeaker's, in the
+    // most precise band where it hears the host.
+    const hostAt = new Map<number, Observation>();
+    const selfAt = new Map<string, Observation>();
+    for (const observation of all) {
+      if (observation.reporter === hostIndex) continue;
+      if (observation.emitter === hostIndex && observation.relevance >= options.relayFaintRelevance) {
+        const best = hostAt.get(observation.reporter);
+        if (!best || observation.sigmaNanos < best.sigmaNanos) hostAt.set(observation.reporter, observation);
+      } else if (observation.emitter === observation.reporter) {
+        selfAt.set(`${observation.reporter}:${observation.band}`, observation);
+      }
+    }
+    const needs: number[] = [];
+    for (const [index, heard] of hostAt) {
+      const report = participants[index]!.report!;
+      if (participants[index]!.role === 'host' || !report.bands.some(Boolean) || report.delayWindow.minNanos >= report.delayWindow.maxNanos) continue;
+      const self = selfAt.get(`${index}:${heard.band}`)?.propagationNanos ?? 0;
+      const need = report.delayWindow.minNanos - (heard.propagationNanos - self);
+      if (need > window.minNanos && need <= window.maxNanos) needs.push(need);
+    }
+    needs.sort((a, b) => a - b);
+    let delay = needs.length > 0 ? Math.ceil(needs[Math.max(0, Math.ceil(options.hostLookaheadCoverage * needs.length) - 1)]!) : window.minNanos;
+    if (previous !== undefined && previous >= delay && previous <= window.maxNanos && previous - delay < options.hostLookaheadDeadbandNanos) {
+      delay = previous;
+    }
+    return delay;
   }
 
   #node(member: Member, nowNanos: number): GraphNode {

@@ -46,8 +46,9 @@ test('more than a hundred phones join the stage party and the helper plans every
   const phones = simulation.parties().find((party) => party.booth)!.phoneIds;
   assert.ok(phones.length >= 100, `${phones.length} phones in ${booth!.name}`);
   const count = (state: string) => status!.speakers.filter((speaker) => speaker.state === state).length;
-  assert.ok(count('late') >= 5, JSON.stringify(status!.speakers.map((speaker) => speaker.state)));
-  assert.ok(count('wavefront') >= 3, `${count('wavefront')} on the wavefront`);
+  // The DJ zone plays with the DJ set's look-ahead and the booth link (PROTOCOL §10.7): few are late.
+  assert.ok(count('late') <= 10, JSON.stringify(status!.speakers.map((speaker) => speaker.state)));
+  assert.ok(count('wavefront') >= 1, `${count('wavefront')} on the wavefront`);
   assert.ok(count('relay') >= 10, `${count('relay')} relaying`);
   assert.ok(count('aligned') >= 5, `${count('aligned')} aligned`);
   // Lowered rather than excluded (P2P §57.4): a few at most, where lowering to −24 dB was not enough.
@@ -79,9 +80,9 @@ test('more than a hundred phones join the stage party and the helper plans every
   assert.ok(far.length >= 10 && far.every((device) => device.plannedMs! > 1_400 && device.plannedMs! <= 1_500.001), JSON.stringify(far.map((device) => device.plannedMs)));
   const parking = playing.filter((device) => device.distanceM >= 1_030);
   assert.ok(parking.length >= 1 && parking.every((device) => device.state === 'relay' && device.plannedMs! < 800), JSON.stringify(parking));
-  // The live zone: no phone plays near the PA, and every phone the wavefront outruns is near the stage
-  // (a phone that loses too much to promise any delay is late anywhere).
-  assert.ok(delivery.summary.nearestPlayingM! > 30, JSON.stringify(delivery.summary));
+  // The DJ zone plays (PROTOCOL §10.7): phones play right by the DJ set, and every phone the wavefront
+  // still outruns is near the stage (a phone that loses too much to promise any delay is late anywhere).
+  assert.ok(delivery.summary.nearestPlayingM! < 30, JSON.stringify(delivery.summary));
   for (const device of devices.filter((entry) => entry.state === 'late' && entry.minDelayS !== null)) {
     assert.ok(device.distanceM < 200, JSON.stringify(device));
   }
@@ -108,7 +109,10 @@ test('more than a hundred phones join the stage party and the helper plans every
   await eventually(() => simulation.nearby(relaying.deviceId), (nearby) => (nearby.joined as { sync: string } | null)?.sync === 'in_sync');
   const details = simulation.details(relaying.deviceId)!;
   assert.equal(details.playback?.timing, 'relay');
-  assert.ok(Math.abs(details.playback!.afterStageMs - relaying.plannedMs!) < 0.1, JSON.stringify([details, relaying]));
+  // After the stage: after the DJ set plays, which waits for its zone (PROTOCOL §10.7).
+  const djSetMs = simulation.alignment().devices.pa!.targetDelayMs ?? 0;
+  assert.ok(djSetMs > 0, `the DJ set waits ${djSetMs} ms`);
+  assert.ok(Math.abs(details.playback!.afterStageMs - (relaying.plannedMs! - djSetMs)) < 0.1, JSON.stringify([details, relaying, djSetMs]));
   assert.equal(details.delivery!.latencyMs, Math.round(relaying.boundS! * 1000));
   assert.equal(details.delivery!.route, relaying.viaBluetooth >= 0.9 ? 'bluetooth' : relaying.viaBluetooth <= 0.1 ? 'internet' : 'both');
   assert.ok(details.room!.speakersHeard! >= 1);

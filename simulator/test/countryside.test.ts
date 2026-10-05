@@ -39,12 +39,16 @@ test('the countryside: 400 devices around a centre stage out to 1.5 km, 200 on g
   assert.ok(far.filter((phone) => bandsOfPa(phone.id).has(0)).length > far.length / 2, 'the PA\'s bass carries');
 });
 
-test('the relay field: zero at the DJ, the PA\'s wavefront to the plateau, then relayed around 0.6 s, at most 1.5 s', () => {
+test('the relay field: the DJ set\'s short look-ahead, the PA\'s wavefront to the plateau, then relayed around 0.6 s, at most 1.5 s', () => {
   const delayOf = (id: string) => relay!.plan.delays.get(id);
   const stateOf = (id: string) => relay!.states.get(id);
-  assert.equal(relay!.plan.delays.get('pa'), 0);
-  // The DJ zone: the PA covers the dance floor.
-  assert.ok(phones.filter((phone) => distanceFromPa(scene, phone.id) < 100).every((phone) => ['late', 'unmeasured'].includes(stateOf(phone.id)!)));
+  // The DJ zone (PROTOCOL §10.7): the DJ set waits for its nearest phones' delivery, within its look-ahead,
+  // and most of the dance floor plays with it instead of standing silent.
+  const host = relay!.plan.delays.get('pa')!;
+  assert.ok(host > 0 && host <= scene.paLookaheadS, `the DJ set waits ${host} s`);
+  const floor = phones.filter((phone) => distanceFromPa(scene, phone.id) < 100);
+  const floorPlaying = floor.filter((phone) => delayOf(phone.id) !== undefined).length;
+  assert.ok(floorPlaying >= 0.75 * floor.length, `${floorPlaying} of ${floor.length} play within 100 m`);
   const window = (id: string) => relay!.plan.run.devices.find((entry) => entry.deviceId === id)!.minDelayS ?? 0;
   for (const phone of phones) {
     const delay = delayOf(phone.id);
@@ -99,6 +103,19 @@ test('every microphone times the PA from its own capture of the program, and hea
     const device = scene.devices.find((entry) => entry.id === id)!;
     const heard = capture.listen(device, unregulated.playback, gpsOf(id));
     assert.ok(heard.measured && heard.predicted, `${id} hears the party`);
-    assert.ok(Math.abs(heard.measured.firstS - heard.predicted.firstS) < 2e-3, `${id}: ${heard.measured.firstS} vs ${heard.predicted.firstS}`);
+    // One speaker dominating: the first arrival within 2 ms. Several within 20 dB arriving within 50 ms
+    // of each other (a dance floor that plays, PROTOCOL §10.7): their program sidelobes add and a peak at
+    // the 10 dB edge a few milliseconds early can read as first; within 10 ms, which listeners do not
+    // notice. Across relay zones (arrivals seconds apart) a beat-periodic loop is ambiguous by whole
+    // beats, which COUNTRYSIDE_EXPERIMENTS.md measures with real music; there it only hears the party.
+    const primary = heard.copies.filter((copy) => copy.primary);
+    const loudest = Math.max(...primary.map((copy) => copy.levelDb));
+    const near = primary.filter((copy) => copy.levelDb >= loudest - 20);
+    const devices = new Set(near.map((copy) => copy.deviceId));
+    const spreadS = Math.max(...near.map((copy) => copy.timeS)) - Math.min(...near.map((copy) => copy.timeS));
+    if (devices.size === 1 || spreadS <= 0.05) {
+      const tolerance = devices.size === 1 ? 2e-3 : 10e-3;
+      assert.ok(Math.abs(heard.measured.firstS - heard.predicted.firstS) < tolerance, `${id}: ${heard.measured.firstS} vs ${heard.predicted.firstS}`);
+    }
   }
 });

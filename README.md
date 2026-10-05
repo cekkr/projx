@@ -66,9 +66,9 @@ The DJ app and the phones emit short coded "announces" just under the ultrasonic
 
 In the simulated hill, coded announces in three shared slots ranged devices with a median error of about 9 cm. No detection named the wrong speaker. A dancer's movement shifts the pilot's frequency (Doppler). **FAFT**, the closed-form Fourier transform of SinWhisky's circle curve, reads that frequency in one pass and gives the dancer's radial speed. FAFT runs on WebAssembly SIMD and on a WebGPU kernel. See [`dsp/`](dsp).
 
-### 3. Zero latency at the DJ, a waving delay elsewhere
+### 3. A short wait at the DJ set, a waving delay elsewhere
 
-The DJ never waits: the PA plays at once. A phone near the stage plays only when the PA's sound front passes it, so the two fronts leave together (the right half of the GIF above).
+The DJ hears the music at once, in the headphones. The DJ set (it need not be a powerful one; it is the reference every delay starts from) plays at once too, unless it plays through AppX: then it may wait a fraction of a second, only as long as the phones around it need for the music to reach them. Without that wait, every phone within about 100 m of the stage was silent, because the network brings the music in a few hundred milliseconds while the DJ set's sound needs tens. The DJ laptop also serves those nearest phones first over its own Wi-Fi, and a phone that still can't keep up takes a lighter stream with fewer bands. A phone near the stage then plays when the DJ set's sound front passes it, so the two fronts leave together (the right half of the GIF above).
 
 Where the PA rules, the listener's "now" is the PA's own sound cone. Elsewhere, "now" is the energy-weighted arrival of whatever the local speakers carry. This **appointment field** waves over the venue:
 
@@ -95,7 +95,7 @@ The garden scene shows what this does to guests' loudspeakers. The first planner
 
 With 130 phones, the planner sorts speakers into roles:
 
-- **Late:** phones in the live zone around the stage stay silent, because the PA already covers them.
+- **Aligned and late:** phones around the stage play in step with it once the DJ set waits about 0.2 s for them (17 of the 18 within 50 m; before, one). The few whose music still can't arrive in time stay silent, because the DJ set already covers them.
 - **Wavefront:** phones farther out start as the PA's front reaches them.
 - **Relay:** beyond the PA's reach, phones play at most 1.5 s after the DJ. The PA's own front would need seconds more to get there.
 
@@ -137,7 +137,7 @@ From there, regulation:
 
 It never moves a delay, and never unmasks an arrival that timing left masked.
 
-The plain is the test scene: 500 speakers within 1 km of the DJ set, 220 of them guests' loudspeakers, each at its owner's volume. The DJ set has no powerful speakers (100 dB monitors, quieter than a boombox at full), but every delay is planned from it. With regulation, PA tops come down about 14 dB at the edge of their zone, columns about 9 dB, boomboxes about 2 dB (to just over the party level), and phones about 1.5 dB.
+The plain is the test scene: 500 speakers within 1 km of the DJ set, 220 of them guests' loudspeakers, each at its owner's volume. The DJ set has no powerful speakers (100 dB monitors, quieter than a boombox at full), but every delay is planned from it. With regulation, PA tops come down about 8 dB at the edge of their zone, columns and boomboxes about 7 dB, and phones about 2 dB. Since the DJ set may wait a fraction of a second for the speakers around it (below), 30 of the 33 speakers within 100 m of it play, against 2.
 
 | Mid-band level, without and with regulation | Band spread, without and with regulation |
 | --- | --- |

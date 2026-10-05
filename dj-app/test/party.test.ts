@@ -45,13 +45,18 @@ async function joinAsSpeaker(url: string, sessionCode: string, name: string): Pr
 }
 
 test('parsePartyMode validates untrusted IPC input', () => {
-  assert.deepEqual(parsePartyMode({ kind: 'lan', port: 8787 }), { kind: 'lan', port: 8787, planner: 'helper' });
-  assert.deepEqual(parsePartyMode({ kind: 'remote', url: ' wss://helper.example/ws ', planner: 'host' }), {
+  assert.deepEqual(parsePartyMode({ kind: 'lan', port: 8787 }), { kind: 'lan', port: 8787, planner: 'helper', djSetLookaheadMs: 0 });
+  assert.deepEqual(parsePartyMode({ kind: 'remote', url: ' wss://helper.example/ws ', planner: 'host', djSetLookaheadMs: 300 }), {
     kind: 'remote',
     url: 'wss://helper.example/ws',
     planner: 'host',
+    djSetLookaheadMs: 300,
   });
-  for (const bad of [null, 'lan', { kind: 'lan', port: -1 }, { kind: 'lan', port: 1.5 }, { kind: 'lan' }, { kind: 'remote', url: 'http://x' }, { kind: 'remote', url: 'nope' }, { kind: 'cloud' }, { kind: 'lan', port: 1, planner: 'dj' }]) {
+  for (const bad of [
+    null, 'lan', { kind: 'lan', port: -1 }, { kind: 'lan', port: 1.5 }, { kind: 'lan' }, { kind: 'remote', url: 'http://x' }, { kind: 'remote', url: 'nope' },
+    { kind: 'cloud' }, { kind: 'lan', port: 1, planner: 'dj' },
+    { kind: 'lan', port: 1, djSetLookaheadMs: -1 }, { kind: 'lan', port: 1, djSetLookaheadMs: 501 }, { kind: 'lan', port: 1, djSetLookaheadMs: 2.5 }, { kind: 'lan', port: 1, djSetLookaheadMs: '300' },
+  ]) {
     assert.throws(() => parsePartyMode(bad), Error, JSON.stringify(bad));
   }
 });
@@ -178,6 +183,26 @@ test('host-planner sessions: this app solves the forwarded reports and sends the
   const left = await waitFor(service, (s) => s.alignment?.speakers.length === 1);
   assert.equal(left.alignment?.speakers[0]?.peerId, hostId);
   await service.stop();
+});
+
+test('a DJ set through this app waits for a speaker whose delivery needs it, within its look-ahead (§10.7)', async () => {
+  for (const planner of ['helper', 'host'] as const) {
+    const service = newService();
+    const live = await service.start({ kind: 'lan', port: 0, planner, djSetLookaheadMs: 300 });
+    assert.deepEqual(live.djSet, { lookaheadMs: 300, delayMs: null });
+    const speaker = await speakerClient(live.joinUrls[0]!, live.sessionCode!);
+    const hostId = hostOf(await waitFor(service, (s) => s.peers.length === 2));
+    // It hears the DJ set 20 ms after its own 5 ms, but its program arrives no sooner than 160 ms.
+    speaker.send({ ...reportHearing(hostId, speaker.peerId), delayWindow: { minNanos: 160 * MS, maxNanos: 2_000 * MS } });
+    const plan = await speaker.next('acoustic.plan');
+    assert.equal(plan.delayNanos, 160 * MS, planner);
+    // The DJ set waits 145 ms: the speaker then plays as the DJ set's sound passes it.
+    const waiting = await waitFor(service, (s) => s.djSet?.delayMs != null);
+    assert.equal(waiting.djSet!.delayMs, 145, planner);
+    assert.equal(alignmentOf(waiting, hostId)?.delayNanos, 145 * MS);
+    speaker.socket.close();
+    await service.stop();
+  }
 });
 
 test('a helper with planning off leaves the planning to this app', async () => {

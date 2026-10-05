@@ -30,6 +30,18 @@ document.getElementById('app')!.append(
     h('footer', { class: 'muted' }, `AppX DJ Set ${info.version} · Electron ${info.electron} · ${info.platform}`)),
 );
 
+// The DJ set through this computer (docs/PROTOCOL.md §10.7): it plays while the party is live and moves
+// to each delay its plans accept, along the §9.6 ramp.
+api.party.onStatus((status) => {
+  if (status.state === 'live' && status.djSet) {
+    void engine.setDjSet(status.djSet.lookaheadMs / 1000).then(() => {
+      if (status.djSet?.delayMs != null) engine.rampDjSet(status.djSet.delayMs / 1000);
+    });
+  } else if (status.state !== 'live') {
+    void engine.setDjSet(null);
+  }
+});
+
 if (info.smokeTest) {
   api.smoke.report(await runSmokeTest(api, engine));
 }

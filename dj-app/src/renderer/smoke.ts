@@ -205,6 +205,17 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     check(Math.abs((frame.spectrumDb[TEST_BIN] ?? -120) - EXPECTED_DB) < TOLERANCE_DB, `spectrum level ${frame.spectrumDb[TEST_BIN]?.toFixed(2)} dBFS (expected ${EXPECTED_DB.toFixed(2)})`);
     check(Math.abs((frame.peakDb[0] ?? -120) - EXPECTED_DB) < TOLERANCE_DB, `peak meter ${frame.peakDb[0]?.toFixed(2)} dBFS`);
     check(Math.abs((frame.rmsDb[0] ?? -120) - EXPECTED_RMS_DB) < TOLERANCE_DB, `RMS meter ${frame.rmsDb[0]?.toFixed(2)} dBFS (expected ${EXPECTED_RMS_DB.toFixed(2)})`);
+    // The DJ set through this computer (docs/PROTOCOL.md §10.7): every source into a delay line to the
+    // output, starting at 0 and moved only along the §9.6 ramp (0 → 145 ms takes minutes at r_max).
+    await engine.setDjSet(0.3);
+    const startedAt = context.currentTime;
+    const rampEnd = engine.rampDjSet(0.145) ?? 0;
+    const expectedS = 15 * 0.145 / (8 * 0.001);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const now = engine.djSetDelayS ?? -1;
+    check(Math.abs(rampEnd - startedAt - expectedS) < 0.1 && now >= 0 && now < 0.001,
+      `DJ set through this computer: ramp to 145 ms over ${(rampEnd - startedAt).toFixed(1)} s (§9.6 limit ${expectedS.toFixed(1)} s), ${(now * 1000).toFixed(4)} ms after 0.2 s`);
+    await engine.setDjSet(null);
     engine.removeSource(tone.id);
   } catch (error) {
     check(false, `audio analysis: ${String(error)}`);
@@ -269,6 +280,60 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
         batchGpuMs += (performance.now() - t0) / 20;
       }
       check(true, `FAFT equalizer batch (144 values × 2048 intervals): WebAssembly f32 lanes ${batchWasmMs.toFixed(2)} ms, WebGPU round trip ${batchGpuMs.toFixed(2)} ms`);
+      // A GPU round trip's floor (one value on a one-interval window): what any per-frame GPU step adds.
+      const tiny = Float64Array.from(windowAtoms.subarray(0, dsp.faftAtomStride));
+      await gpu.rect(tiny, dsp.faftAtomStride, [0.1]);
+      let floorMs = Infinity;
+      for (let k = 0; k < 20; k++) {
+        const t0 = performance.now();
+        await gpu.rect(tiny, dsp.faftAtomStride, [0.1]);
+        floorMs = Math.min(floorMs, performance.now() - t0);
+      }
+      // The component equalizer over 10 s of program-like sound (dsp/AGENTS.md): the stream, the batch
+      // with WebAssembly values (the stream bit for bit), and the batch with every round's values on WebGPU.
+      const rate = 44_100;
+      // Chords of four notes changing every half second, ten partials each with vibrato, and a
+      // percussive noise burst on every beat: as many tones per window as orchestral music.
+      const chords = [[220, 277.2, 329.6, 440], [196, 246.9, 293.7, 392], [174.6, 220, 261.6, 349.2], [164.8, 207.7, 246.9, 329.6]];
+      const program = Float32Array.from({ length: 10 * rate }, (_, k) => {
+        const t = k / rate;
+        const chord = chords[Math.floor(t * 2) % chords.length]!;
+        const beat = t * 2 - Math.floor(t * 2);
+        let v = 0.15 * noise() * Math.exp(-30 * beat);
+        for (const [n, f] of chord.entries()) {
+          for (let h = 1; h <= 10; h++) v += (0.08 / h) * Math.sin(2 * Math.PI * f * h * t * (1 + 0.003 * Math.sin(2 * Math.PI * 5 * t)) + n + h);
+        }
+        return v;
+      });
+      const options = { edges: [250, 2000].map((hz) => (2 * Math.PI * hz) / rate) };
+      const gains = [1.5, 1, 0.5];
+      const t0 = performance.now();
+      const stream = dsp.equalize(program, options, gains);
+      const streamMs = performance.now() - t0;
+      const wasmBatch = await dsp.equalizeBatch(program, options, gains);
+      const exact = wasmBatch.output.every((value, k) => value === stream.output[k]);
+      const evaluator = gpu.batchEvaluator();
+      await dsp.equalizeBatch(program.subarray(0, 2 * rate), options, gains, evaluator); // warm-up
+      const gpuBatch = await dsp.equalizeBatch(program, options, gains, evaluator);
+      evaluator.destroy();
+      let peak = 0;
+      let squares = 0;
+      for (let k = 0; k < stream.output.length; k++) {
+        peak = Math.max(peak, Math.abs(gpuBatch.output[k]! - stream.output[k]!));
+        squares += stream.output[k]! ** 2;
+      }
+      const relative = peak / Math.sqrt(squares / stream.output.length);
+      // f32 values differ from the f32 lanes' at 1e-6, enough to flip a few of the fit's threshold
+      // decisions among close partials; the bands still add up to the input, so what moves is a tone's
+      // energy between its band and the residual's: each band's level must agree.
+      const levelDb = (band: Float32Array) => 10 * Math.log10(band.reduce((sum, v) => sum + v * v, 0) / band.length);
+      const bandDb = Math.max(...stream.bands.map((band, b) => Math.abs(levelDb(band) - levelDb(gpuBatch.bands[b]!))));
+      const perSecond = (ms: number) => (ms / 10).toFixed(1);
+      check(exact && relative < 1e-2 && bandDb < 0.1,
+        `equalizer, 10 s: stream ${perSecond(streamMs)} ms/s; batch with WebAssembly values ${perSecond(wasmBatch.stats.totalMs)} ms/s (${exact ? 'bit-identical' : 'DIFFERS'}); `
+        + `batch with WebGPU values ${perSecond(gpuBatch.stats.totalMs)} ms/s (${gpuBatch.stats.rounds} rounds, ${gpuBatch.stats.values} values over ${gpuBatch.stats.fitted} windows, `
+        + `${perSecond(gpuBatch.stats.evaluateMs)} ms/s on the GPU; WebAssembly values ${perSecond(wasmBatch.stats.evaluateMs)} ms/s), output within ${relative.toExponential(1)} of its RMS, band levels within ${bandDb.toFixed(3)} dB; `
+        + `a GPU round trip at least ${floorMs.toFixed(2)} ms`);
       gpu.destroy();
     }
   } catch (error) {

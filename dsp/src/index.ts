@@ -1,6 +1,9 @@
 // Zero-copy wrapper around appx-dsp.wasm. Runs unchanged in Node, Electron renderers, AudioWorklets
 // and mobile WebViews: it touches only the WebAssembly JS API and typed arrays.
 
+/** Milliseconds for statistics only; AudioWorklet scopes have no `performance` (0 there). */
+const clockMs = (): number => (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
+
 /** Raw exports of build/appx-dsp.wasm (see assembly/index.ts). Pointers are byte offsets into memory. */
 export interface DspExports {
   memory: WebAssembly.Memory;
@@ -62,6 +65,27 @@ export interface DspExports {
   faftScan(lower: number, step: number, count: number, density: number, mode: number): number;
   faftValues(count: number, hann: number, simd: number): number;
   faftValuesFast(count: number, hann: number): number;
+  faftAtoms32Ptr(): number;
+  faftBatchMax(): number;
+  faftBatchOmegasPtr(): number;
+  faftBatchOutPtr(): number;
+  faftRectBatchFast(count: number): number;
+  refineStep(reach: number, hann: number, mode: number): number;
+  toneAlpha(p: number): number;
+  toneBeta(p: number): number;
+  toneLargestStep(): number;
+  toneMovedPtr(): number;
+  toneObserved(p: number): number;
+  toneOmega(p: number): number;
+  tonePlanned(): number;
+  toneSignificance(p: number): number;
+  eqReach(): number;
+  eqRefine(): number;
+  eqRelativeFloor(): number;
+  eqSeedsPtr(): number;
+  eqToneSlotPtr(): number;
+  eqUseToneSlot(on: number): void;
+  eqWindowSeeds(): number;
   meterAnalyze(frames: number): void;
   meterBlockPtr(): number;
   meterMaxFrames(): number;
@@ -254,6 +278,52 @@ export interface EqualizerOptions {
   order?: number;
   /** 0: causal residual filters; 1–3: zero-phase, the backward pass this many hops ahead (default 2). */
   lookahead?: number;
+}
+
+/**
+ * One window's FAFT values a batch fit needs: rectangular, unnormalized, window-start origin, at
+ * `omegas` (rad/sample) of window `window` (the batch's index).
+ */
+export interface FaftBatchRequest {
+  window: number;
+  omegas: Float64Array;
+}
+
+/**
+ * Evaluates every request of a round, (re, im) per frequency, in request order: in WebAssembly
+ * (`Dsp.faftBatchValuesWasm`, the stream's own values) or many windows at once on the GPU
+ * (`FaftGpu.batchValues`, appx-dsp/gpu).
+ */
+export type FaftBatchEvaluator = ((requests: readonly FaftBatchRequest[], windows: EqualizerBatchWindows) => Promise<Float64Array[]> | Float64Array[])
+  & { needsAtoms?: boolean };
+
+/** A batch's windows: each one's curve (T + 3 samples) and, for an evaluator that `needsAtoms`, its rotations. */
+export interface EqualizerBatchWindows {
+  /** Curves, T + 3 samples each, one of context on each side; null for a window with nothing to fit. */
+  curves: Array<Float32Array | null>;
+  /**
+   * Every fitted window's prepared rotations as the fast path reads them (f32, `stride` per interval,
+   * `intervals` per window), one after the other; `offsets[w]` is window w's first f32, −1 where nothing
+   * is fitted. Empty unless the evaluator `needsAtoms`.
+   */
+  atoms: Float32Array;
+  offsets: Int32Array;
+  stride: number;
+  intervals: number;
+}
+
+/** What `equalizeBatch` did: windows, value rounds and requests, and the time spent evaluating values. */
+export interface EqualizerBatchStats {
+  windows: number;
+  fitted: number;
+  rounds: number;
+  values: number;
+  /** Milliseconds: preparing the windows and their seeds, evaluating values, the fits' steps, and the stream (synthesis and residual filters). */
+  seedsMs: number;
+  evaluateMs: number;
+  fitMs: number;
+  streamMs: number;
+  totalMs: number;
 }
 
 /** The fixed views of a configured equalizer (valid for the instance's lifetime). */
@@ -963,6 +1033,250 @@ export class Dsp {
       bands.forEach((band, b) => band.set(views.bandTracks[b]!.subarray(0, count), at));
     }
     return { output: output.subarray(views.latency), bands: bands.map((b) => b.subarray(views.latency)), latency: views.latency };
+  }
+
+  /**
+   * `equalize` with every window's tone fit batched (offline or over a buffer, allocates): the windows'
+   * seeds first, then the fit's steps (the seeds' fit, the significance prune, refinement, the DC snap,
+   * exactly as the stream's `analyse`) round by round across all windows, each round's FAFT values from
+   * `evaluate` at once; then the stream's synthesis and residual filters with those tones. With the
+   * default WebAssembly evaluator the result is the stream's, bit for bit; with the GPU's
+   * (appx-dsp/gpu `FaftGpu.batchEvaluator`) the values are f32 throughout (about 1e-6).
+   */
+  async equalizeBatch(
+    signal: ArrayLike<number>,
+    options: EqualizerOptions,
+    gains?: ArrayLike<number>,
+    evaluate: FaftBatchEvaluator = (requests, windows) => this.faftBatchValuesWasm(requests, windows),
+  ): Promise<{ output: Float32Array; bands: Float32Array[]; latency: number; stats: EqualizerBatchStats }> {
+    const started = clockMs();
+    const e = this.#exports;
+    const views = this.configureEqualizer({ ...options, channels: 1 });
+    if (gains) this.setEqualizerGains(gains);
+    const T = options.window ?? 2048;
+    const H = T / 2;
+    const total = signal.length + views.latency;
+    // The stream's input: f32, non-finite samples as 0, then zeros.
+    const x = new Float32Array(total + T + 4);
+    for (let i = 0; i < signal.length; i++) {
+      const v = Math.fround(signal[i]!);
+      x[i] = Number.isFinite(v) ? v : 0;
+    }
+    // The stream runs hop k once (k + 1)H + 2 samples have arrived.
+    const hops = Math.max(0, Math.floor((total - 2) / H));
+    const memory = () => e.memory.buffer;
+    const curveView = () => new Float32Array(memory(), e.faftInputPtr(), T + 3);
+    const stride = e.faftAtomStride();
+    const needsAtoms = evaluate.needsAtoms === true;
+    const windows: EqualizerBatchWindows = {
+      curves: [], atoms: new Float32Array(0), offsets: new Int32Array(hops).fill(-1), stride, intervals: T,
+    };
+    const atomChunks: Float32Array[] = [];
+    let atomsUsed = 0;
+    const seedsOf: Float64Array[] = [];
+    for (let k = 0; k < hops; k++) {
+      const start = (k - 1) * H;
+      const curve = new Float32Array(T + 3);
+      for (let i = 0; i < T + 3; i++) {
+        const t = start - 1 + i;
+        curve[i] = t >= 0 ? x[t]! : 0;
+      }
+      curveView().set(curve);
+      const count = e.eqWindowSeeds();
+      if (count <= 0) {
+        windows.curves.push(null);
+        seedsOf.push(new Float64Array(0));
+        continue;
+      }
+      windows.curves.push(curve);
+      if (needsAtoms) {
+        atomChunks.push(new Float32Array(memory(), e.faftAtoms32Ptr(), T * stride).slice());
+        windows.offsets[k] = atomsUsed;
+        atomsUsed += T * stride;
+      }
+      seedsOf.push(new Float64Array(memory(), e.eqSeedsPtr(), count).slice());
+    }
+    if (needsAtoms) {
+      windows.atoms = new Float32Array(atomsUsed);
+      let at = 0;
+      for (const chunk of atomChunks) {
+        windows.atoms.set(chunk, at);
+        at += chunk.length;
+      }
+    }
+    const seedsMs = clockMs() - started;
+    // The fit's steps per window, as generators that yield the values each step needs.
+    const PLAN = 3;
+    const EXTERNAL = 4;
+    const reach = e.eqReach();
+    const rounds = e.eqRefine();
+    const relativeFloor = e.eqRelativeFloor();
+    const resolution = (2 * Math.PI) / T;
+    const tolerance = 1e-4 * resolution;
+    const omegasIn = () => new Float64Array(memory(), e.faftOmegasPtr(), e.faftMaxQueries());
+    const batchOmegas = () => new Float64Array(memory(), e.faftBatchOmegasPtr(), e.faftBatchMax());
+    const batchOut = () => new Float64Array(memory(), e.faftBatchOutPtr(), 2 * e.faftBatchMax());
+    const fit = (list: Float64Array, mode: number) => {
+      omegasIn().set(list);
+      return e.faftFit(list.length, reach, 1, mode);
+    };
+    type Step = Generator<FaftBatchRequest, { n: number; values: Float64Array }, Float64Array>;
+    function* fitStep(window: number, list: Float64Array): Step {
+      fit(list, PLAN);
+      const values = yield { window, omegas: batchOmegas().slice(0, e.tonePlanned()) };
+      batchOut().set(values);
+      return { n: fit(list, EXTERNAL), values };
+    }
+    function* pipeline(window: number, seeds: Float64Array): Generator<FaftBatchRequest, Float64Array, Float64Array> {
+      let step = yield* fitStep(window, seeds);
+      let n = step.n;
+      let current = seeds;
+      let values = step.values;
+      if (n <= 0) return new Float64Array(0);
+      let loudest = 0;
+      for (let p = 0; p < n; p++) loudest = Math.max(loudest, e.toneObserved(p));
+      const floor = relativeFloor * loudest;
+      const keptList: number[] = [];
+      for (let p = 0; p < n; p++) if (e.toneSignificance(p) >= floor) keptList.push(e.toneOmega(p));
+      if (keptList.length === 0) return new Float64Array(0);
+      const kept = Float64Array.from(keptList);
+      if (rounds > 0) {
+        step = yield* fitStep(window, kept);
+        n = step.n;
+        current = kept;
+        values = step.values;
+        for (let round = 0; n > 0 && round < rounds; round++) {
+          e.refineStep(reach, 1, PLAN);
+          const differences = yield { window, omegas: batchOmegas().slice(0, e.tonePlanned()) };
+          // Other windows fitted meanwhile: this one's fit again, from its own values.
+          batchOut().set(values);
+          fit(current, EXTERNAL);
+          batchOut().set(differences);
+          const distinct = e.refineStep(reach, 1, EXTERNAL);
+          const largest = e.toneLargestStep();
+          const moved = new Float64Array(memory(), e.toneMovedPtr(), distinct).slice();
+          step = yield* fitStep(window, moved);
+          n = step.n;
+          current = moved;
+          values = step.values;
+          if (n <= 0 || largest <= tolerance) break;
+        }
+      } else if (kept.length < n) {
+        step = yield* fitStep(window, kept);
+        n = step.n;
+        current = kept;
+        values = step.values;
+      }
+      if (n <= 0) return new Float64Array(0);
+      // The DC snap: a tone under half a resolution goes to 0, then a refit.
+      let snap = false;
+      for (let p = 0; p < n; p++) {
+        const w = e.toneOmega(p);
+        if (w > 0 && w < 0.5 * resolution) snap = true;
+      }
+      if (snap) {
+        const snapped: number[] = [];
+        for (let p = 0; p < n; p++) {
+          const w = e.toneOmega(p) < 0.5 * resolution ? 0 : e.toneOmega(p);
+          if (snapped.length > 0 && snapped[snapped.length - 1] === w) continue;
+          snapped.push(w);
+        }
+        step = yield* fitStep(window, Float64Array.from(snapped));
+        n = step.n;
+        if (n <= 0) return new Float64Array(0);
+      }
+      void current;
+      const tones = new Float64Array(1 + 3 * n);
+      tones[0] = n;
+      for (let p = 0; p < n; p++) {
+        tones[1 + 3 * p] = e.toneOmega(p);
+        tones[2 + 3 * p] = e.toneAlpha(p);
+        tones[3 + 3 * p] = e.toneBeta(p);
+      }
+      return tones;
+    }
+    const toneTable: Float64Array[] = seedsOf.map(() => new Float64Array(1));
+    const running = new Map<number, { generator: Generator<FaftBatchRequest, Float64Array, Float64Array>; request: FaftBatchRequest }>();
+    seedsOf.forEach((seeds, window) => {
+      if (seeds.length === 0) return;
+      const generator = pipeline(window, seeds);
+      const first = generator.next(new Float64Array(0));
+      if (first.done) toneTable[window] = first.value;
+      else running.set(window, { generator, request: first.value });
+    });
+    const stats: EqualizerBatchStats = { windows: hops, fitted: running.size, rounds: 0, values: 0, seedsMs, evaluateMs: 0, fitMs: 0, streamMs: 0, totalMs: 0 };
+    const fitStarted = clockMs();
+    while (running.size > 0) {
+      const entries = [...running];
+      const requests = entries.map(([, entry]) => entry.request);
+      const before = clockMs();
+      const results = await evaluate(requests, windows);
+      stats.evaluateMs += clockMs() - before;
+      stats.rounds++;
+      stats.values += requests.reduce((sum, request) => sum + request.omegas.length, 0);
+      entries.forEach(([window, entry], index) => {
+        const next = entry.generator.next(results[index]!);
+        if (next.done) {
+          toneTable[window] = next.value;
+          running.delete(window);
+        } else {
+          entry.request = next.value;
+        }
+      });
+    }
+    stats.fitMs = clockMs() - fitStarted - stats.evaluateMs;
+    const streamStarted = clockMs();
+    // The stream, with each window's tones from the table: blocks end where a hop starts, so the slot
+    // holds that hop's tones when it runs.
+    const slot = () => new Float64Array(memory(), e.eqToneSlotPtr(), 1 + 3 * e.faftMaxTones());
+    e.eqUseToneSlot(1);
+    try {
+      const output = new Float32Array(total);
+      const bands = Array.from({ length: views.bands }, () => new Float32Array(total));
+      let at = 0;
+      for (let k = 0; at < total; k++) {
+        // Hop k runs on sample (k + 1)H + 2; a block ends there (or at the end).
+        const trigger = (k + 1) * H + 2;
+        const end = Math.min(total, trigger, at + views.input.length);
+        if (k < hops) slot().set(toneTable[k]!.length > 0 ? toneTable[k]! : [0]);
+        for (let from = at; from < end; ) {
+          const count = Math.min(views.input.length, end - from);
+          views.input.set(x.subarray(from, from + count));
+          this.processEqualizer(0, count, true);
+          output.set(views.output.subarray(0, count), from);
+          bands.forEach((band, b) => band.set(views.bandTracks[b]!.subarray(0, count), from));
+          from += count;
+        }
+        at = end;
+        if (end < trigger) k--; // the block was cut by its size: the same hop is still ahead
+      }
+      stats.streamMs = clockMs() - streamStarted;
+      stats.totalMs = clockMs() - started;
+      return { output: output.subarray(views.latency), bands: bands.map((b) => b.subarray(views.latency)), latency: views.latency, stats };
+    } finally {
+      e.eqUseToneSlot(0);
+    }
+  }
+
+  /**
+   * The batch fit's values in WebAssembly, window by window: the stream's own FAST values (four f32
+   * lanes), so `equalizeBatch` with it equals `equalize` exactly. Re-prepares each window from its curve.
+   */
+  faftBatchValuesWasm(requests: readonly FaftBatchRequest[], windows: EqualizerBatchWindows): Float64Array[] {
+    const e = this.#exports;
+    const memory = () => e.memory.buffer;
+    let prepared = -1;
+    return requests.map((request) => {
+      if (request.window !== prepared) {
+        new Float32Array(memory(), e.faftInputPtr(), windows.intervals + 3).set(windows.curves[request.window]!);
+        if (e.eqWindowSeeds() <= 0) throw new Error(`window ${request.window} has nothing to fit`);
+        prepared = request.window;
+      }
+      const count = request.omegas.length;
+      new Float64Array(memory(), e.faftBatchOmegasPtr(), count).set(request.omegas);
+      if (!e.faftRectBatchFast(count)) throw new RangeError('FAFT batch: bad count');
+      return new Float64Array(memory(), e.faftBatchOutPtr(), 2 * count).slice();
+    });
   }
 
   // ---- SWL2 (assembly/swl2.ts; sinwhisky.rs src/layered, docs/SWL2.md) ---------------------------

@@ -125,7 +125,8 @@ export function festivalScene(): Scene {
     micSelfNoiseDb: 30,
     reachMeters: 100,
     // The DJ hears the PA with no delay: the live zone (§10.2).
-    paLookaheadS: 0,
+    // The DJ set waits for its nearest speakers' delivery, up to 0.3 s (PROTOCOL §10.7).
+    paLookaheadS: 0.3,
     announce: { slots: 3 },
     calibrationMode: 'oracle',
     // The design §10 recommends: Bluetooth offload, and frames as datagrams. The helper's WebSocket

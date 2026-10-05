@@ -30,6 +30,21 @@ object AcousticLimits {
     internal const val MAX_EXACT_INTEGER = 9_007_199_254_740_991L
 }
 
+/**
+ * A lighter program a device can take instead of the full one (`docs/PROTOCOL.md` §10.7): with only
+ * [bands] delivered, its delivery bound is shorter and its window starts at [minDelayNanos].
+ */
+data class BandLimitedWindow(
+    val bands: List<Boolean>,
+    val minDelayNanos: Long,
+) {
+    init {
+        require(bands.size == FrequencyBands.COUNT) { "one flag per band" }
+        require(bands.any { it }) { "at least one band" }
+        require(minDelayNanos >= -AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS) { "delay within the wire range" }
+    }
+}
+
 /** What a device can execute: its common-delay window, its bands, and its band-delay limit. */
 data class SpeakerCapabilities(
     /** Common delays the device can execute, relative to the content epoch (causality and buffer). */
@@ -37,6 +52,8 @@ data class SpeakerCapabilities(
     val maxDelayNanos: Long,
     val supportedBands: List<Boolean>,
     val maxBandSpreadNanos: Long = 0,
+    /** Its band-limited program, if it offers one: a subset of [supportedBands] and an earlier minimum. */
+    val bandLimited: BandLimitedWindow? = null,
 ) {
     init {
         require(
@@ -45,6 +62,12 @@ data class SpeakerCapabilities(
         ) { "delay window must be ordered and within the wire range" }
         require(supportedBands.size == FrequencyBands.COUNT) { "one flag per band" }
         require(maxBandSpreadNanos in 0..BandControls.MAXIMUM_SPREAD_NANOS) { "band spread out of range" }
+        if (bandLimited != null) {
+            require(bandLimited.minDelayNanos < minDelayNanos) { "a band-limited window starts earlier" }
+            require(bandLimited.bands.zip(supportedBands).all { (limited, supported) -> !limited || supported }) {
+                "band-limited bands are supported bands"
+            }
+        }
     }
 }
 
@@ -116,10 +139,22 @@ object PlanAcceptance {
     /** The first check a well-formed plan fails on this device, or `null` to accept it. */
     fun evaluate(plan: SpeakerPlan, currentVersion: Long, capabilities: SpeakerCapabilities): PlanRejection? {
         if (plan.version <= currentVersion) return PlanRejection.STALE_VERSION
-        if (plan.delayNanos < capabilities.minDelayNanos || plan.delayNanos > capabilities.maxDelayNanos) {
+        if (plan.delayNanos > capabilities.maxDelayNanos ||
+            (plan.delayNanos < capabilities.minDelayNanos && !fitsBandLimited(plan, capabilities))
+        ) {
             return PlanRejection.OUT_OF_WINDOW
         }
         return plan.bands.violation(capabilities.supportedBands, capabilities.maxBandSpreadNanos)
+    }
+
+    /**
+     * A plan earlier than the full window fits the band-limited one: at or after its minimum, with every
+     * band outside its bands muted (that program does not carry them).
+     */
+    internal fun fitsBandLimited(plan: SpeakerPlan, capabilities: SpeakerCapabilities): Boolean {
+        val limited = capabilities.bandLimited ?: return false
+        if (plan.delayNanos < limited.minDelayNanos) return false
+        return limited.bands.zip(plan.bands.gainsDb).all { (band, gain) -> band || gain == null }
     }
 
     /** Handles an untrusted `acoustic.plan` message. */
@@ -208,5 +243,10 @@ data class AcousticReport(
                 )
             },
         ) + (if (hostInaudible) mapOf("hostInaudible" to true) else emptyMap()) +
-            (if (bandLevelDb != null) mapOf("bandLevelDb" to bandLevelDb) else emptyMap())
+            (if (bandLevelDb != null) mapOf("bandLevelDb" to bandLevelDb) else emptyMap()) +
+            (
+                capabilities.bandLimited?.let {
+                    mapOf("bandLimited" to mapOf("bands" to it.bands, "minNanos" to it.minDelayNanos))
+                } ?: emptyMap()
+            )
 }

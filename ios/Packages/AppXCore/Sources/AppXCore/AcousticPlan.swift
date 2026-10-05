@@ -25,6 +25,21 @@ public enum AcousticLimits {
     static let maxExactInteger: Int64 = 9_007_199_254_740_991
 }
 
+/// A lighter program a device can take instead of the full one (`docs/PROTOCOL.md` §10.7): with only
+/// `bands` delivered, its delivery bound is shorter and its window starts at `minDelayNanos`.
+public struct BandLimitedWindow: Sendable, Equatable {
+    public let bands: [Bool]
+    public let minDelayNanos: Int64
+
+    public init(bands: [Bool], minDelayNanos: Int64) {
+        precondition(bands.count == FrequencyBands.count, "one flag per band")
+        precondition(bands.contains(true), "at least one band")
+        precondition(minDelayNanos >= -AcousticLimits.maxDelayMagnitudeNanos, "delay within the wire range")
+        self.bands = bands
+        self.minDelayNanos = minDelayNanos
+    }
+}
+
 /// What a device can execute: its common-delay window, its bands, and its band-delay limit.
 public struct SpeakerCapabilities: Sendable, Equatable {
     /// Common delays the device can execute, relative to the content epoch (causality and buffer).
@@ -32,8 +47,16 @@ public struct SpeakerCapabilities: Sendable, Equatable {
     public let maxDelayNanos: Int64
     public let supportedBands: [Bool]
     public let maxBandSpreadNanos: Int64
+    /// Its band-limited program, if it offers one: a subset of `supportedBands` and an earlier minimum.
+    public let bandLimited: BandLimitedWindow?
 
-    public init(minDelayNanos: Int64, maxDelayNanos: Int64, supportedBands: [Bool], maxBandSpreadNanos: Int64 = 0) {
+    public init(
+        minDelayNanos: Int64,
+        maxDelayNanos: Int64,
+        supportedBands: [Bool],
+        maxBandSpreadNanos: Int64 = 0,
+        bandLimited: BandLimitedWindow? = nil
+    ) {
         precondition(
             -AcousticLimits.maxDelayMagnitudeNanos <= minDelayNanos && minDelayNanos <= maxDelayNanos
                 && maxDelayNanos <= AcousticLimits.maxDelayMagnitudeNanos,
@@ -41,10 +64,15 @@ public struct SpeakerCapabilities: Sendable, Equatable {
         )
         precondition(supportedBands.count == FrequencyBands.count, "one flag per band")
         precondition((0...BandControls.maximumSpreadNanos).contains(maxBandSpreadNanos), "band spread out of range")
+        if let limited = bandLimited {
+            precondition(limited.minDelayNanos < minDelayNanos, "a band-limited window starts earlier")
+            precondition(zip(limited.bands, supportedBands).allSatisfy { !$0 || $1 }, "band-limited bands are supported bands")
+        }
         self.minDelayNanos = minDelayNanos
         self.maxDelayNanos = maxDelayNanos
         self.supportedBands = supportedBands
         self.maxBandSpreadNanos = maxBandSpreadNanos
+        self.bandLimited = bandLimited
     }
 }
 
@@ -138,13 +166,21 @@ public enum PlanAcceptance {
     /// The first check a well-formed plan fails on this device, or `nil` to accept it.
     public static func evaluate(_ plan: SpeakerPlan, currentVersion: Int64, capabilities: SpeakerCapabilities) -> PlanRejection? {
         if plan.version <= currentVersion { return .staleVersion }
-        if plan.delayNanos < capabilities.minDelayNanos || plan.delayNanos > capabilities.maxDelayNanos {
+        if plan.delayNanos > capabilities.maxDelayNanos
+            || (plan.delayNanos < capabilities.minDelayNanos && !fitsBandLimited(plan, capabilities)) {
             return .outOfWindow
         }
         return plan.bands.violation(
             supportedBands: capabilities.supportedBands,
             maxSpreadNanos: capabilities.maxBandSpreadNanos
         )
+    }
+
+    /// A plan earlier than the full window fits the band-limited one: at or after its minimum, with every
+    /// band outside its bands muted (that program does not carry them).
+    static func fitsBandLimited(_ plan: SpeakerPlan, _ capabilities: SpeakerCapabilities) -> Bool {
+        guard let limited = capabilities.bandLimited, plan.delayNanos >= limited.minDelayNanos else { return false }
+        return zip(limited.bands, plan.bands.gainsDb).allSatisfy { band, gain in band || gain == nil }
     }
 
     /// Handles an untrusted `acoustic.plan` message: the plan to execute when accepted, and the
@@ -242,6 +278,9 @@ public struct AcousticReport: Sendable, Equatable {
         }
         if let levels = bandLevelDb {
             message["bandLevelDb"] = levels.map { level -> Any in level ?? NSNull() }
+        }
+        if let limited = capabilities.bandLimited {
+            message["bandLimited"] = ["bands": limited.bands, "minNanos": limited.minDelayNanos] as [String: Any]
         }
         return message
     }

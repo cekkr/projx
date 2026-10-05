@@ -49,6 +49,8 @@ test('detailRows formats every present fact and nothing else', () => {
     { label: 'Room', value: '58 dB noise · hears 4 speakers' },
   ]);
   assert.equal(rows[0].value.includes('1.40\u00a0s'), true);
+  // On the band-limited program (PROTOCOL §10.7) the row says so.
+  assert.equal(detailRows({ playback: { afterStageMs: 40, timing: 'stage', softerDb: 0, bandLimited: true } }, 'en-US')[0].value.replaceAll('\u00a0', ' '), '40 ms after the stage · in step with the stage · lighter stream');
   // Nothing lost: no loss figure.
   assert.deepEqual(detailRows({ delivery: { route: null, codec: null, kbps: null, latencyMs: null, bluetoothPercent: null, lossPercent: 0, dropoutsPerMinute: 0 } }), [{ label: 'Dropouts', value: 'None' }]);
   assert.deepEqual(detailRows({ playback: null, delivery: null, room: { noiseDb: null, speakersHeard: 1 } }), [{ label: 'Room', value: 'Hears 1 speaker' }]);

@@ -25,7 +25,7 @@ import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world
 import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
-import { AlignmentClient, audibleTogether, capabilitiesOf, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
+import { AlignmentClient, audibleTogether, capabilitiesOf, deliveryWindow, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
 import { HelperError, HelperPeer } from './helper-peer.ts';
 import { nearbySets, type PartyFootprint } from './reach.ts';
 import { privatePeerMap, type LocatedPeer } from './peer-map.ts';
@@ -46,7 +46,7 @@ const PROGRAM_CODEC = 'Opus';
 
 /** A joined phone's sound check (docs/BRIDGE.md §4 `details`). */
 export interface PhoneDetails {
-  playback: { afterStageMs: number; timing: 'stage' | 'wavefront' | 'relay' | null; softerDb: number | null } | null;
+  playback: { afterStageMs: number; timing: 'stage' | 'wavefront' | 'relay' | null; softerDb: number | null; bandLimited?: boolean } | null;
   delivery: {
     route: 'internet' | 'bluetooth' | 'both' | 'offline'; codec: string; kbps: number; latencyMs: number | null;
     bluetoothPercent: number; lossPercent: number;
@@ -189,7 +189,7 @@ export interface DeliveryView {
   links: DeliveryRun['links'];
   devices: Record<string, DeliveryDevice & PlaybackStats & {
     distanceM: number;
-    /** When the PA's sound passes the phone, ms. */
+    /** When the PA's sound passes the phone (after its look-ahead, PROTOCOL §10.7), ms. */
     wavefrontMs: number | null;
     /** The delay it plays at (accepted plan), ms, and the planner's state for it. */
     plannedMs: number | null;
@@ -522,7 +522,21 @@ export class Simulation {
     const maxDelayS = this.scene.network.maxDelayS;
     if (this.settings.delivery === 'ideal') return { minDelayS: 0, maxDelayS };
     const entry = this.#delivery?.devices.find((device) => device.deviceId === id);
-    return { minDelayS: entry ? entry.minDelayS : 0, maxDelayS };
+    return entry ? deliveryWindow(entry, maxDelayS, this.scene.network.bandLimited?.bands) : { minDelayS: 0, maxDelayS };
+  }
+
+  /**
+   * When the DJ set plays, seconds after the content epoch: the simulated DJ's accepted look-ahead, or
+   * the one the DJ app last acknowledged in the helper's status (PROTOCOL §10.7); 0 before either.
+   */
+  #paDelayS(): number {
+    const pa = this.#pa;
+    const simulated = pa ? new Map(this.#alignmentClients()).get(pa.id) : undefined;
+    if (simulated) return simulated.targetDelayS() ?? 0;
+    const booth = this.#booth();
+    const host = this.#externalSessions().find((session) => session.code === booth?.sessionCode)?.hostPeerId;
+    const entry = host ? this.#boothStatus(booth)?.speakers.find((speaker) => speaker.peerId === host) : undefined;
+    return entry && entry.delayNanos !== null && entry.ackedVersion >= entry.planVersion ? entry.delayNanos / 1e9 : 0;
   }
 
   /** The members' output checks, rerun only when the members or the scene changed. */
@@ -629,7 +643,7 @@ export class Simulation {
     for (const device of this.scene.devices) {
       if (device.kind === 'reference' || (following && this.#followers.has(device.id))) continue;
       const client = clients.get(device.id);
-      const live = device.kind === 'pa' && this.#booth() ? 0 : null;
+      const live = device.kind === 'pa' && this.#booth() ? this.#paDelayS() : null;
       const delayS = client ? client.targetDelayS() ?? live : live;
       if (delayS === null) continue;
       const bandGainsDb = client?.targetBandGainsDb();
@@ -723,6 +737,7 @@ export class Simulation {
       if (state) states.set(entry.deviceId, state);
     }
     const devices: DeliveryView['devices'] = {};
+    const paDelay = this.#paDelayS();
     for (const entry of run.devices) {
       const device = this.scene.devices.find((candidate) => candidate.id === entry.deviceId);
       if (!device) continue;
@@ -730,7 +745,8 @@ export class Simulation {
       const stats = delay === undefined
         ? { stalledFraction: 0, frozenFraction: 0, freezes: 0, longestFreezeS: 0 }
         : playbackStats(run, this.scene.network, device, delay, pa?.outputLatencyS ?? 0);
-      const wavefront = this.#wavefront.get(device.id);
+      const front = this.#wavefront.get(device.id);
+      const wavefront = front === undefined ? undefined : front + paDelay;
       devices[device.id] = {
         ...entry, ...stats,
         distanceM: Math.round(distanceFromPa(this.scene, device.id)),
@@ -894,19 +910,24 @@ export class Simulation {
     if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode) return null;
     const client = phone.alignment;
     const delayS = client.status().state === 'accepted' ? client.targetDelayS() : null;
-    const state = this.#boothStatus()?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId)?.state;
+    const planned = this.#boothStatus()?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId);
+    const state = planned?.state;
     const gains = client.targetBandGainsDb()?.filter((gain): gain is number => gain !== null) ?? [];
+    // After the stage: after the DJ set plays, which may wait for the DJ zone (PROTOCOL §10.7).
     const playback = delayS === null || phone.sync !== 'in_sync' ? null : {
-      afterStageMs: Math.round(Math.max(0, delayS) * 1e4) / 10,
+      afterStageMs: Math.round(Math.max(0, delayS - this.#paDelayS()) * 1e4) / 10,
       timing: (state && TIMINGS[state]) ?? (state ? null : 'stage'),
       softerDb: gains.length ? Math.round(-Math.max(...gains) * 10) / 10 : null,
+      ...(planned?.bandLimited ? { bandLimited: true } : {}),
     };
     const view = this.delivery()?.devices[deviceId];
+    // On its band-limited program (PROTOCOL §10.7) the phone takes the lighter stream.
+    const lighter = planned?.bandLimited === true && view?.limitedBoundS != null ? this.scene.network.bandLimited : null;
     const delivery = !view ? null : {
       route: view.route === 'offline' ? 'offline' as const : view.viaBluetooth >= 0.9 ? 'bluetooth' as const : view.viaBluetooth <= 0.1 ? 'internet' as const : 'both' as const,
       codec: PROGRAM_CODEC,
-      kbps: view.kbps,
-      latencyMs: view.boundS === null ? null : Math.round(view.boundS * 1000),
+      kbps: lighter ? lighter.kbps : view.kbps,
+      latencyMs: lighter ? Math.round(view.limitedBoundS! * 1000) : view.boundS === null ? null : Math.round(view.boundS * 1000),
       bluetoothPercent: Math.round(view.viaBluetooth * 1000) / 10,
       lossPercent: Math.round(view.lossFraction * 1000) / 10,
       dropoutsPerMinute: playback === null ? null

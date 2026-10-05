@@ -23,6 +23,18 @@ export const SCALAR: i32 = 0;
 export const SIMD: i32 = 1;
 export const FAST: i32 = 2;
 /**
+ * Two halves of a FAST evaluation, for a host that computes the values elsewhere (many windows on the
+ * GPU at once, dsp/src/gpu.ts): PLAN only lists the rectangular frequencies a step needs in batchOmegas
+ * (`tonePlanned` of them) and stops; EXTERNAL then reads their values from batchOut, where the host wrote
+ * them, instead of computing them. Everything else is FAST's.
+ */
+export const PLAN: i32 = 3;
+export const EXTERNAL: i32 = 4;
+/** Rectangular frequencies the last PLAN step listed in batchOmegas. */
+let planned: i32 = 0;
+/** The largest frequency move of the last Newton step (`refineStep`, `refineTones`). */
+let largestStep: f64 = 0;
+/**
  * In FAST mode refinement takes a(ω)'s derivatives from central differences of values ±FAST_STEP
  * resolutions away (f32 noise and truncation both under 1e-3 resolution on a Newton step), instead of
  * the exact derivative kernel, which costs about eight values in f64.
@@ -157,8 +169,12 @@ function centredValuesAt(src: usize, count: i32, dst: usize, hann: bool, mode: i
       setF64(batchOmegas, 3 * k + 2, omega + shift);
     }
   }
+  if (mode == PLAN) {
+    planned = per * count;
+    return;
+  }
   if (mode == FAST) rectBatchFast(per * count);
-  else rectBatch(per * count, mode == SIMD);
+  else if (mode != EXTERNAL) rectBatch(per * count, mode == SIMD);
   const norm = hann ? 2 / duration : 1 / duration;
   for (let k = 0; k < count; k++) {
     let re = f64At(batchOut, 2 * per * k);
@@ -208,13 +224,14 @@ const shiftedValues = memory.data(8192, 16); // their centred values (re, im)
  * FAST mode: centred normalized F, F′, F″ at sorted[0..count) into derivs from central differences of
  * values at ω ± h (h = FAST_STEP resolutions), F itself being the fit's own `observed`.
  */
-function differenced(count: i32, hann: bool): void {
+function differenced(count: i32, hann: bool, mode: i32): void {
   const h = FAST_STEP * (TAU / <f64>faftIntervals());
   for (let k = 0; k < count; k++) {
     setF64(shifted, 2 * k, f64At(sorted, k) - h);
     setF64(shifted, 2 * k + 1, f64At(sorted, k) + h);
   }
-  centredValuesAt(shifted, 2 * count, shiftedValues, hann, FAST);
+  centredValuesAt(shifted, 2 * count, shiftedValues, hann, mode);
+  if (mode == PLAN) return;
   for (let k = 0; k < count; k++) {
     for (let part = 0; part < 2; part++) {
       const below = f64At(shiftedValues, 4 * k + part);
@@ -407,7 +424,12 @@ export function fitTones(src: usize, count: i32, reach: f64, hann: bool, mode: i
     fitExplained = 0;
     fitDegenerate = 0;
     fitTruncated = false;
+    planned = 0;
     return 0;
+  }
+  if (mode == PLAN) {
+    centredValuesAt(sorted, count, observed, hann, PLAN);
+    return count;
   }
   return solve(count, reach, hann, mode) ? count : -1;
 }
@@ -425,58 +447,69 @@ export function refineTones(src: usize, count: i32, reach: f64, iterations: i32,
   const duration = <f64>faftIntervals();
   const limit = 0.25 * (TAU / duration);
   for (let round = 0; round < iterations; round++) {
-    if (mode == FAST) differenced(n, hann);
+    if (mode == FAST) differenced(n, hann, FAST);
     else centredDerivatives(sorted, n, hann, mode == SIMD);
-    let largest: f64 = 0;
-    for (let p = 0; p < n; p++) {
-      const omega = f64At(sorted, p);
-      let r0re = f64At(derivs, 6 * p), r0im = f64At(derivs, 6 * p + 1);
-      let r1re = f64At(derivs, 6 * p + 2), r1im = f64At(derivs, 6 * p + 3);
-      let r2re = f64At(derivs, 6 * p + 4), r2im = f64At(derivs, 6 * p + 5);
-      for (let q = 0; q < n; q++) {
-        const wq = f64At(sorted, q);
-        if (q == p || Math.abs(omega - wq) > reach) continue;
-        // Tone q's centred value c = (α/2, −β/2) and its image c̄ at −ω_q.
-        const cre = 0.5 * f64At(amplitudes, q);
-        const cim = -0.5 * f64At(amplitudes, MAX_TONES + q);
-        kernel(omega - wq, hann);
-        const b0 = kd0, b1 = kd1, b2 = kd2;
-        kernel(omega + wq, hann);
-        r0re -= cre * (b0 + kd0); r0im -= cim * (b0 - kd0);
-        r1re -= cre * (b1 + kd1); r1im -= cim * (b1 - kd1);
-        r2re -= cre * (b2 + kd2); r2im -= cim * (b2 - kd2);
-      }
-      // G = |r|²: G′ = 2 Re(r̄₀r₁), G″ = 2(|r₁|² + Re(r̄₀r₂)).
-      const g1 = 2 * (r0re * r1re + r0im * r1im);
-      const g2 = 2 * (r1re * r1re + r1im * r1im + r0re * r2re + r0im * r2im);
-      let step: f64 = 0;
-      if (g2 < 0) step = Math.min(limit, Math.max(-limit, -g1 / g2));
-      const next = Math.max(0, omega + step);
-      largest = Math.max(largest, Math.abs(next - omega));
-      setF64(moved, p, next);
-    }
-    // Sorted again; tones that converge onto one frequency keep one.
-    let kept = 0;
-    for (let p = 0; p < n; p++) {
-      const omega = f64At(moved, p);
-      let j = kept;
-      while (j > 0 && f64At(moved, j - 1) > omega) {
-        setF64(moved, j, f64At(moved, j - 1));
-        j--;
-      }
-      setF64(moved, j, omega);
-      kept++;
-    }
-    let distinct = 0;
-    for (let p = 0; p < kept; p++) {
-      if (distinct > 0 && Math.abs(f64At(moved, p) - f64At(moved, distinct - 1)) < 1e-12) continue;
-      setF64(moved, distinct, f64At(moved, p));
-      distinct++;
-    }
+    const distinct = newtonStep(n, reach, hann, limit);
     n = fitTones(moved, distinct, reach, hann, mode);
-    if (n <= 0 || largest <= tolerance) break;
+    if (n <= 0 || largestStep <= tolerance) break;
   }
   return n;
+}
+
+/**
+ * One safeguarded Newton step per tone of the current fit (n tones, F, F′, F″ in derivs) towards the
+ * maximum of its own partial residual; the moved frequencies, sorted and distinct, into `moved`. Returns
+ * their count; the largest move in `largestStep`.
+ */
+function newtonStep(n: i32, reach: f64, hann: bool, limit: f64): i32 {
+  let largest: f64 = 0;
+  for (let p = 0; p < n; p++) {
+    const omega = f64At(sorted, p);
+    let r0re = f64At(derivs, 6 * p), r0im = f64At(derivs, 6 * p + 1);
+    let r1re = f64At(derivs, 6 * p + 2), r1im = f64At(derivs, 6 * p + 3);
+    let r2re = f64At(derivs, 6 * p + 4), r2im = f64At(derivs, 6 * p + 5);
+    for (let q = 0; q < n; q++) {
+      const wq = f64At(sorted, q);
+      if (q == p || Math.abs(omega - wq) > reach) continue;
+      // Tone q's centred value c = (α/2, −β/2) and its image c̄ at −ω_q.
+      const cre = 0.5 * f64At(amplitudes, q);
+      const cim = -0.5 * f64At(amplitudes, MAX_TONES + q);
+      kernel(omega - wq, hann);
+      const b0 = kd0, b1 = kd1, b2 = kd2;
+      kernel(omega + wq, hann);
+      r0re -= cre * (b0 + kd0); r0im -= cim * (b0 - kd0);
+      r1re -= cre * (b1 + kd1); r1im -= cim * (b1 - kd1);
+      r2re -= cre * (b2 + kd2); r2im -= cim * (b2 - kd2);
+    }
+    // G = |r|²: G′ = 2 Re(r̄₀r₁), G″ = 2(|r₁|² + Re(r̄₀r₂)).
+    const g1 = 2 * (r0re * r1re + r0im * r1im);
+    const g2 = 2 * (r1re * r1re + r1im * r1im + r0re * r2re + r0im * r2im);
+    let step: f64 = 0;
+    if (g2 < 0) step = Math.min(limit, Math.max(-limit, -g1 / g2));
+    const next = Math.max(0, omega + step);
+    largest = Math.max(largest, Math.abs(next - omega));
+    setF64(moved, p, next);
+  }
+  // Sorted again; tones that converge onto one frequency keep one.
+  let kept = 0;
+  for (let p = 0; p < n; p++) {
+    const omega = f64At(moved, p);
+    let j = kept;
+    while (j > 0 && f64At(moved, j - 1) > omega) {
+      setF64(moved, j, f64At(moved, j - 1));
+      j--;
+    }
+    setF64(moved, j, omega);
+    kept++;
+  }
+  let distinct = 0;
+  for (let p = 0; p < kept; p++) {
+    if (distinct > 0 && Math.abs(f64At(moved, p) - f64At(moved, distinct - 1)) < 1e-12) continue;
+    setF64(moved, distinct, f64At(moved, p));
+    distinct++;
+  }
+  largestStep = largest;
+  return distinct;
 }
 
 // ---- energy and the residual bound -----------------------------------------------------------------
@@ -585,9 +618,12 @@ export function faftFitResidual(energy: f64): f64 {
 
 // ---- exports ---------------------------------------------------------------------------------------
 
-/** `fitTones` on the frequencies in faftOmegasPtr; `mode` SCALAR (0), SIMD (1) or FAST (2). */
+/**
+ * `fitTones` on the frequencies in faftOmegasPtr; `mode` SCALAR (0), SIMD (1), FAST (2), or a host's
+ * PLAN (3: lists the values it needs, returns the count) and EXTERNAL (4: fits with the values in batchOut).
+ */
 export function faftFit(count: i32, reach: f64, hann: bool, mode: i32): i32 {
-  if (mode < SCALAR || mode > FAST) return -1;
+  if (mode < SCALAR || mode > EXTERNAL) return -1;
   return fitTones(faftOmegasPtr(), count, reach, hann, mode);
 }
 
@@ -595,6 +631,33 @@ export function faftFit(count: i32, reach: f64, hann: bool, mode: i32): i32 {
 export function faftFitRefined(count: i32, reach: f64, iterations: i32, tolerance: f64, hann: bool, mode: i32): i32 {
   if (mode < SCALAR || mode > FAST) return -1;
   return refineTones(faftOmegasPtr(), count, reach, iterations, tolerance, hann, mode);
+}
+
+/**
+ * One refinement round of FAST `refineTones` on the current fit, for a host evaluating the values
+ * elsewhere: with PLAN, lists the values the round needs (batchOmegas, `tonePlanned`); with EXTERNAL, takes
+ * them from batchOut and writes the moved frequencies to `toneMovedPtr`, returning their count (the
+ * largest move in `toneLargestStep`). The host then fits them (`fitTones`), as `refineTones` does. −1
+ * without a fit or for another mode.
+ */
+export function refineStep(reach: f64, hann: bool, mode: i32): i32 {
+  if (fitCount <= 0 || (mode != PLAN && mode != EXTERNAL)) return -1;
+  differenced(fitCount, hann, mode);
+  if (mode == PLAN) return planned;
+  return newtonStep(fitCount, reach, hann, 0.25 * (TAU / <f64>faftIntervals()));
+}
+
+/** Rectangular frequencies the last PLAN step listed in the FAFT batch (for the host to evaluate). */
+export function tonePlanned(): i32 {
+  return planned;
+}
+
+export function toneMovedPtr(): usize {
+  return moved;
+}
+
+export function toneLargestStep(): f64 {
+  return largestStep;
 }
 
 /**

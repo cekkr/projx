@@ -938,6 +938,12 @@ function prepareAtoms32(): void {
   atoms32Ready = true;
 }
 
+/** The prepared rotations as the fast path reads them (f32, `faftAtomStride` per interval), for the GPU. */
+export function faftAtoms32Ptr(): usize {
+  if (!atoms32Ready) prepareAtoms32();
+  return atoms32;
+}
+
 @inline function a32(n: i32, field: i32): f32 {
   return load<f32>(atoms32 + (<usize>(n * STRIDE + field) << 2));
 }
@@ -1063,6 +1069,29 @@ function rectQuad(w0: f64, w1: f64, w2: f64, w3: f64): void {
     store<f64>(quadOut + (<usize>which << 3), load<f64>(laneSlot(which, 11)));
     store<f64>(quadOut + (<usize>(4 + which) << 3), load<f64>(laneSlot(which, 12)));
   }
+}
+
+/**
+ * The batch buffers, for a host that plans a fit's values (tones.ts PLAN) and evaluates them itself (on
+ * the GPU, or here with `faftRectBatchFast`) before the fit reads them (EXTERNAL).
+ */
+export function faftBatchOmegasPtr(): usize {
+  return batchOmegas;
+}
+
+export function faftBatchOutPtr(): usize {
+  return batchOut;
+}
+
+export function faftBatchMax(): i32 {
+  return MAX_BATCH;
+}
+
+/** `rectBatchFast` on batchOmegas[0..count) of the prepared window; false without one or for a bad count. */
+export function faftRectBatchFast(count: i32): bool {
+  if (intervals == 0 || count < 0 || count > MAX_BATCH) return false;
+  rectBatchFast(count);
+  return true;
 }
 
 /** `rectBatch` through `rectQuad`: four frequencies at a time, about 1e-6 of the largest value. */

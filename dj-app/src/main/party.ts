@@ -22,6 +22,7 @@ import {
 } from 'appx-node-helper/spatial';
 import {
   idleStatus,
+  MAX_DJ_SET_LOOKAHEAD_MS,
   type AlignmentStatus,
   type PartyMode,
   type PartyPeer,
@@ -40,8 +41,8 @@ export interface PartyServiceOptions {
 }
 
 /**
- * The DJ's own member of the alignment: the PA. AppX does not feed the PA yet (the mixer does), so its
- * delay cannot change and it reproduces every band.
+ * The DJ's own member of the alignment: the PA, the DJ set. When the mixer drives it, its delay cannot
+ * change: it plays at once and reproduces every band.
  */
 export const PA_REPORT: Readonly<AcousticReport> = {
   delayWindow: { minNanos: 0, maxNanos: 0 },
@@ -49,6 +50,14 @@ export const PA_REPORT: Readonly<AcousticReport> = {
   maxBandSpreadNanos: 0,
   observations: [],
 };
+
+/**
+ * The PA's report for a party: when the DJ set plays through this app it may wait up to its look-ahead
+ * (docs/PROTOCOL.md §10.7), and the planner chooses how long from its nearest speakers' delivery.
+ */
+export function paReport(lookaheadMs: number): AcousticReport {
+  return { ...PA_REPORT, delayWindow: { minNanos: 0, maxNanos: Math.round(lookaheadMs * 1e6) } };
+}
 
 const clockOrigin = process.hrtime.bigint();
 
@@ -68,7 +77,7 @@ export function parsePartyMode(value: unknown): PartyMode {
     if (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65_535) {
       throw new Error('port must be an integer between 0 and 65535');
     }
-    return { kind: 'lan', port, planner: parsePlanner(mode.planner) };
+    return { kind: 'lan', port, planner: parsePlanner(mode.planner), djSetLookaheadMs: parseLookahead(mode.djSetLookaheadMs) };
   }
   if (mode.kind === 'remote') {
     const url = typeof mode.url === 'string' ? mode.url.trim() : '';
@@ -81,9 +90,19 @@ export function parsePartyMode(value: unknown): PartyMode {
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
       throw new Error('helper URL must start with ws:// or wss://');
     }
-    return { kind: 'remote', url: parsed.toString(), planner: parsePlanner(mode.planner) };
+    return { kind: 'remote', url: parsed.toString(), planner: parsePlanner(mode.planner), djSetLookaheadMs: parseLookahead(mode.djSetLookaheadMs) };
   }
   throw new Error('party mode kind must be "lan" or "remote"');
+}
+
+function parseLookahead(value: unknown): number {
+  if (value === undefined) {
+    return 0;
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MAX_DJ_SET_LOOKAHEAD_MS) {
+    throw new Error(`DJ set look-ahead must be an integer from 0 to ${MAX_DJ_SET_LOOKAHEAD_MS} ms`);
+  }
+  return value;
 }
 
 function parsePlanner(value: unknown): PlannerChoice {
@@ -114,6 +133,8 @@ export class PartyService {
   #planTimer: ReturnType<typeof setTimeout> | undefined;
   /** Last plan version the PA accepted. */
   #acceptedVersion = 0;
+  /** What the PA can execute this party: its window from the DJ set's look-ahead. */
+  #paReport: AcousticReport = PA_REPORT;
 
   constructor(options: PartyServiceOptions) {
     this.#options = { connectTimeoutMs: 5_000, ...options };
@@ -132,7 +153,9 @@ export class PartyService {
     if (this.#status.state !== 'idle' && this.#status.state !== 'error') {
       throw new Error(`cannot start a party while ${this.#status.state}`);
     }
-    this.#update({ ...idleStatus(), state: 'starting', mode });
+    const lookaheadMs = mode.djSetLookaheadMs ?? 0;
+    this.#paReport = paReport(lookaheadMs);
+    this.#update({ ...idleStatus(), state: 'starting', mode, djSet: lookaheadMs > 0 ? { lookaheadMs, delayMs: null } : null });
     try {
       let helperUrl: string;
       let joinUrls: string[];
@@ -265,12 +288,12 @@ export class PartyService {
     if (planner === 'host') {
       this.#planner = new AcousticPlanner(this.#options.plannerOptions);
       this.#planner.addMember(selfId, 'host');
-      this.#planner.report(selfId, PA_REPORT, nowNanos());
+      this.#planner.report(selfId, this.#paReport, nowNanos());
       this.#setAlignment({ planner, ...this.#planner.status() });
       this.#schedulePlanning(socket);
     } else {
       this.#setAlignment({ planner, planVersion: 0, coherent: false, maxArrivalSpreadNanos: null, speakers: [] });
-      socket.send(encode({ type: 'acoustic.report', ...PA_REPORT }));
+      socket.send(encode({ type: 'acoustic.report', ...this.#paReport }));
     }
   }
 
@@ -319,13 +342,17 @@ export class PartyService {
 
   /** Verifies the PA's plan entry against what the PA can do (§9.5) and acknowledges it. */
   #applyOwnPlan(plan: SpeakerPlan, acknowledge: (ack: AcousticAck) => void): void {
-    const rejection = acceptPlan(plan, this.#acceptedVersion, PA_REPORT);
+    const rejection = acceptPlan(plan, this.#acceptedVersion, this.#paReport);
     if (rejection) {
       acknowledge({ version: plan.version, accepted: false, reason: rejection });
       return;
     }
     this.#acceptedVersion = plan.version;
     acknowledge({ version: plan.version, accepted: true });
+    // The renderer moves the DJ set's output delay to it along the §9.6 ramp.
+    if (this.#status.djSet) {
+      this.#update({ ...this.#status, djSet: { ...this.#status.djSet, delayMs: plan.delayNanos / 1e6 } });
+    }
   }
 
   #setAlignment(alignment: AlignmentStatus): void {
