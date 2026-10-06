@@ -29,18 +29,18 @@ Overall: 0 of 0 within 25 m, 10 of 11 25–50 m, 13 of 89 beyond 50 m.
 
 | Stream | Delivery | Bitrate (mean / largest packet) | Playing | Late (undelivered) | Median bound | Missed frames (mean) | Dropouts a minute (mean) | SNR: median / worst phone | Worst second | Bluetooth air time: median / busiest node | Radios overloaded (largest load) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Opus 128 kbit/s, 20 ms (the delivery model today) | offload, datagram | 128 kbit/s (320 / 320 B) | 84 | 42 (4) | 192 ms | 1.49 % | 1.08 | — | — | 176 / 733 kbit/s | 1 (1.03) |
-| Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | offload, datagram | 64 kbit/s (80 / 80 B) | 88 | 42 (4) | 176 ms | 0.38 % | 0.17 | — | — | 104 / 407 kbit/s | 0 (0.58) |
-| SWC 16 kHz core, white 30 dB, 10 ms | offload, datagram | 50.6 kbit/s (63.3 / 111 B) | 89 | 41 (4) | 169 ms | 0.33 % | 0.13 | 28.1 dB / 13.8 dB (39 with losses) | 0.0 dB | 85 / 332 kbit/s | 0 (0.47) |
-| SWC 48 kHz, shaped 12 dB, 10 ms | offload, datagram | 122.1 kbit/s (152.7 / 289 B) | 88 | 42 (4) | 174 ms | 1.39 % | 0.88 | 25.7 dB / 10.0 dB (64 with losses) | 0.0 dB | 183 / 723 kbit/s | 1 (1.02) |
-| Opus 128 kbit/s, 20 ms (the delivery model today) | internet, datagram | 128 kbit/s (320 / 320 B) | 81 | 45 (8) | 240 ms | 11.44 % | 6.79 | — | — | — | — |
-| Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | internet, datagram | 64 kbit/s (80 / 80 B) | 83 | 43 (8) | 215 ms | 2.32 % | 1.00 | — | — | — | — |
-| SWC 16 kHz core, white 30 dB, 10 ms | internet, datagram | 50.6 kbit/s (63.3 / 111 B) | 83 | 43 (8) | 207 ms | 1.70 % | 0.69 | — | — | — | — |
-| SWC 48 kHz, shaped 12 dB, 10 ms | internet, datagram | 122.1 kbit/s (152.7 / 289 B) | 83 | 43 (8) | 224 ms | 10.19 % | 3.82 | — | — | — | — |
-| Opus 128 kbit/s, 20 ms (the delivery model today) | internet, tcp | 128 kbit/s (320 / 320 B) | 75 | 52 (0) | 316 ms | 24.28 % | 2.63 | — | — | — | — |
-| Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | internet, tcp | 64 kbit/s (80 / 80 B) | 80 | 49 (0) | 306 ms | 8.57 % | 8.80 | — | — | — | — |
-| SWC 16 kHz core, white 30 dB, 10 ms | internet, tcp | 50.6 kbit/s (63.3 / 111 B) | 78 | 49 (0) | 298 ms | 5.44 % | 6.64 | — | — | — | — |
-| SWC 48 kHz, shaped 12 dB, 10 ms | internet, tcp | 122.1 kbit/s (152.7 / 289 B) | 79 | 50 (0) | 316 ms | 23.76 % | 3.00 | — | — | — | — |
+| Opus 128 kbit/s, 20 ms (the delivery model today) | offload, datagram | 128 kbit/s (320 / 320 B) | 121 | 8 (4) | 188 ms | 0.65 % | 0.49 | — | — | 189 / 734 kbit/s | 1 (1.03) |
+| Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | offload, datagram | 64 kbit/s (80 / 80 B) | 122 | 7 (4) | 171 ms | 0.23 % | 0.16 | — | — | 106 / 407 kbit/s | 0 (0.58) |
+| SWC 16 kHz core, white 30 dB, 10 ms | offload, datagram | 50.6 kbit/s (63.3 / 111 B) | 122 | 7 (4) | 165 ms | 0.20 % | 0.15 | 29.6 dB / 13.8 dB (35 with losses) | 0.0 dB | 87 / 333 kbit/s | 0 (0.47) |
+| SWC 48 kHz, shaped 12 dB, 10 ms | offload, datagram | 122.1 kbit/s (152.7 / 289 B) | 122 | 7 (4) | 169 ms | 0.54 % | 0.37 | 28.8 dB / 8.9 dB (71 with losses) | 0.0 dB | 189 / 722 kbit/s | 1 (1.02) |
+| Opus 128 kbit/s, 20 ms (the delivery model today) | internet, datagram | 128 kbit/s (320 / 320 B) | 114 | 16 (7) | 236 ms | 10.12 % | 6.36 | — | — | — | — |
+| Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | internet, datagram | 64 kbit/s (80 / 80 B) | 117 | 13 (7) | 213 ms | 1.67 % | 0.69 | — | — | — | — |
+| SWC 16 kHz core, white 30 dB, 10 ms | internet, datagram | 50.6 kbit/s (63.3 / 111 B) | 118 | 11 (7) | 204 ms | 1.30 % | 0.49 | — | — | — | — |
+| SWC 48 kHz, shaped 12 dB, 10 ms | internet, datagram | 122.1 kbit/s (152.7 / 289 B) | 118 | 12 (7) | 221 ms | 8.62 % | 2.69 | — | — | — | — |
+| Opus 128 kbit/s, 20 ms (the delivery model today) | internet, tcp | 128 kbit/s (320 / 320 B) | 109 | 20 (0) | 282 ms | 22.28 % | 2.75 | — | — | — | — |
+| Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | internet, tcp | 64 kbit/s (80 / 80 B) | 108 | 22 (0) | 287 ms | 6.82 % | 6.84 | — | — | — | — |
+| SWC 16 kHz core, white 30 dB, 10 ms | internet, tcp | 50.6 kbit/s (63.3 / 111 B) | 110 | 19 (0) | 280 ms | 3.81 % | 4.46 | — | — | — | — |
+| SWC 48 kHz, shaped 12 dB, 10 ms | internet, tcp | 122.1 kbit/s (152.7 / 289 B) | 109 | 21 (0) | 290 ms | 21.28 % | 2.59 | — | — | — | — |
 
 ### Bluetooth capacity (the festival, offload over datagrams)
 
@@ -48,10 +48,10 @@ The same plan and play at other capacities a radio might give the mesh: a quiet 
 
 | Air time per radio | Opus 128 kbit/s, 20 ms (the delivery model today) | Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) |
 | --- | --- | --- |
-| 1400 kbit/s | 85 playing, 1.59 % missed, 0 overloaded (0.52) | 88 playing, 0.38 % missed, 0 overloaded (0.29) |
-| 700 kbit/s | 84 playing, 1.49 % missed, 1 overloaded (1.03) | 88 playing, 0.38 % missed, 0 overloaded (0.58) |
-| 350 kbit/s | 84 playing, 1.66 % missed, 20 overloaded (2.07) | 86 playing, 0.39 % missed, 2 overloaded (1.16) |
-| 200 kbit/s | 75 playing, 2.02 % missed, 49 overloaded (3.62) | 83 playing, 0.37 % missed, 20 overloaded (2.03) |
+| 1400 kbit/s | 121 playing, 0.65 % missed, 0 overloaded (0.52) | 122 playing, 0.23 % missed, 0 overloaded (0.29) |
+| 700 kbit/s | 121 playing, 0.65 % missed, 1 overloaded (1.03) | 122 playing, 0.23 % missed, 0 overloaded (0.58) |
+| 350 kbit/s | 122 playing, 1.36 % missed, 18 overloaded (2.07) | 122 playing, 0.23 % missed, 2 overloaded (1.16) |
+| 200 kbit/s | 118 playing, 7.08 % missed, 49 overloaded (3.62) | 123 playing, 0.36 % missed, 18 overloaded (2.03) |
 
 ### The booth (four phones on the laptop's Bluetooth chain, one busy mast, hybrid over datagrams)
 
@@ -71,13 +71,13 @@ The festival with one stream for everyone against the adaptive ladder of [`PROTO
 
 | Stream | Delivery | Playing | Frozen s a minute (mean) | Missed frames (mean) | Mean kbit/s received | Rung (phones) | Rung changes a minute | Mesh rung | Busiest cell, peak load |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| One stream, 128 kbit/s | offload, datagram | 84 | 0.63 | 1.49 % | 128 | — | — | — | 0.990 |
-| One stream, 64 kbit/s | offload, datagram | 85 | 0.15 | 0.39 % | 64 | — | — | — | 0.966 |
-| Adaptive, 128/96/64/48/32 kbit/s | offload, datagram | 85 | 0.22 | 0.48 % | 70 | 128: 8, 96: 23, 32: 54 | 2.12 | 96 kbit/s | 0.981 |
-| One stream, 128 kbit/s | internet, datagram | 81 | 5.41 | 11.44 % | 128 | — | — | — | 0.995 |
-| One stream, 64 kbit/s | internet, datagram | 83 | 0.89 | 2.42 % | 64 | — | — | — | 0.985 |
-| Adaptive, 128/96/64/48/32 kbit/s | internet, datagram | 82 | 1.19 | 2.36 % | 81 | 128: 24, 32: 58 | 2.84 | — | 0.995 |
-| One stream, 128 kbit/s | internet, tcp | 75 | 14.56 | 24.28 % | 128 | — | — | — | 0.995 |
-| One stream, 64 kbit/s | internet, tcp | 81 | 4.38 | 7.38 % | 64 | — | — | — | 0.985 |
-| Adaptive, 128/96/64/48/32 kbit/s | internet, tcp | 81 | 2.45 | 4.14 % | 68 | 128: 21, 96: 1, 64: 2, 32: 57 | 1.65 | — | 0.990 |
+| One stream, 128 kbit/s | offload, datagram | 121 | 0.26 | 0.65 % | 128 | — | — | — | 0.990 |
+| One stream, 64 kbit/s | offload, datagram | 122 | 0.11 | 0.24 % | 64 | — | — | — | 0.966 |
+| Adaptive, 128/96/64/48/32 kbit/s | offload, datagram | 121 | 0.12 | 0.27 % | 82 | 128: 36, 96: 23, 32: 62 | 2.07 | 96 kbit/s | 0.981 |
+| One stream, 128 kbit/s | internet, datagram | 114 | 4.72 | 10.12 % | 128 | — | — | — | 0.995 |
+| One stream, 64 kbit/s | internet, datagram | 116 | 0.62 | 1.76 % | 64 | — | — | — | 0.985 |
+| Adaptive, 128/96/64/48/32 kbit/s | internet, datagram | 115 | 0.98 | 1.99 % | 76 | 128: 24, 32: 91 | 3.08 | — | 0.995 |
+| One stream, 128 kbit/s | internet, tcp | 109 | 13.36 | 22.28 % | 128 | — | — | — | 0.995 |
+| One stream, 64 kbit/s | internet, tcp | 110 | 3.16 | 5.35 % | 64 | — | — | — | 0.985 |
+| Adaptive, 128/96/64/48/32 kbit/s | internet, tcp | 108 | 1.99 | 3.34 % | 62 | 128: 21, 96: 1, 64: 2, 32: 84 | 1.60 | — | 0.990 |
 
