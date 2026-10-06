@@ -15,6 +15,7 @@ import { arrivalsAt, type Playback } from '../world/field.ts';
 import { festivalScene } from '../world/festival.ts';
 import { isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
+import { causalSection } from './causal.ts';
 import { aroundPhones, countrysideSection, PARTY_GROUND_M, partyGround } from './countryside.ts';
 import { plainSection } from './plain.ts';
 import { speakerSections } from './speakers.ts';
@@ -32,6 +33,7 @@ export function buildResults(dsp: Dsp): string {
     ...speakerSections(dsp, table),
     ...countrysideSection(table),
     ...plainSection(table),
+    ...causalSection(table),
   ].join('\n');
 }
 

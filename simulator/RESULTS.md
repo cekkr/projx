@@ -363,3 +363,16 @@ Level regulation with other settings: `levelTargetQuantile` (which speaker sets 
 | coverage weight 0.3 | 61.0 dB | 51.5 dB / 61.9 dB | 6.2 dB / 16.4 dB | 65.9 dB / 76.2 dB | 1 % | 17.0 dB | 40 % | 18 % | 77 % | 36 % | 85 % | 42 % | 53.6 dB |
 | with the echo guard | 61.0 dB | 50.4 dB / 59.9 dB | 5.6 dB / 16.5 dB | 62.0 dB / 74.1 dB | 1 % | 20.4 dB | 49 % | 26 % | 76 % | 35 % | 86 % | 46 % | 51.3 dB |
 
+## The causal field (prototype)
+
+P2P §59.7 prototyped in [`party/causal.ts`](src/party/causal.ts), on top of the relay field's plan (its players, the DJ set's delay and its band gains, with level regulation): every speaker timed in the order the host's sound reaches it through the speakers that hear each other, at most 25 ms ahead of the last audible copy its listeners hear or of the host's front where the host is heard at all (precedence compression), never more than 5 ms after the first (no pre-echo), and never so early that it reaches a timed neighbour's listeners before that neighbour plays; where the flow passes the 1.5 s budget the clock steps down by whole steps of 0.9 s (a horizon), keeping the flow's shape; then every copy louder against the loudest arrival than the masking kernel allows at its lateness (P2P §59.6, floor -20 dB) is cut, per band (the host never: a speaker ahead of the host's sound is muted in that band). Audibility is judged at each microphone's zone edge (P2P §58.2), timing at the microphone. "Muted": playing in the relay field, every band cut here; "late": its delivery cannot meet the flow. Party ground as in the scenes' sections (festival 25 m grid, countryside and plain 50 m, within 150 m of a phone), at 1 kHz with reflections; "3 m": 8 listeners around every phone's loudspeaker.
+
+| Plan | Phones playing | Silenced | Longest delay | At 1.5 s / 0.6 s | Ground: strong echoes | Ground: strong pre-echoes | 3 m: strong echoes | 3 m: strong pre-echoes | 3 m: at 60 dB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Festival: relay field | 121 of 130 | — | 1.50 s | 24 / 2 | 27 % | 9 % | 14 % | 4 % | 92 % |
+| Festival: causal field | 113 of 130 | 8 muted, 0 late | 1.49 s | 0 / 3 | 8 % | 2 % | 7 % | 5 % | 90 % |
+| Countryside: relay field | 355 of 398 | — | 1.50 s | 128 / 36 | 63 % | 28 % | 35 % | 8 % | 81 % |
+| Countryside: causal field | 309 of 398 | 46 muted, 0 late | 1.50 s | 1 / 0 | 33 % | 13 % | 37 % | 14 % | 59 % |
+| Plain: relay field | 447 of 500 | — | 1.50 s | 62 / 3 | 85 % | 43 % | 33 % | 14 % | 70 % |
+| Plain: causal field | 334 of 500 | 108 muted, 5 late | 1.50 s | 2 / 7 | 85 % | 42 % | 57 % | 31 % | 39 % |
+

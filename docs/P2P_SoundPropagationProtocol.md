@@ -3376,10 +3376,10 @@ So a pair's coherent region (a slab between two hyperboloids, §46.6) and its ma
   - One-way times measured against a synchronized clock carry no such bias, and the planner's rows are already one-way.
   - Wind also refracts sound (louder downwind, a shadow upwind), which measured relevances include.
   - The simulator has no wind yet.
-- **Perception: the precedence effect is an arrow of time.** A copy 1–30 ms after the first fuses with it even at nearly the same level, while a copy more than a few milliseconds before a louder sound is heard on its own.
+- **Perception: the precedence effect is an arrow of time.** Within about 30 ms a lead and a lag fuse into one sound, whichever is louder (while the lag is not more than about 10 dB louder). Beyond that window they separate, and an early copy is heard at levels where a late one would still be masked: forward masking lasts much longer than backward masking.
   - The planner's single symmetric tolerance $\varepsilon_t$ and fixed 12 dB masking threshold (§56.4) describe copies that arrive together.
   - Copies further apart need a **masking kernel** $K(\Delta t)$: how loud a copy may be, against the loudest arrival, at lateness $\Delta t$ and still go unheard. It is asymmetric in sign.
-  - Proposed starting values, to be set by ear: −12 dB within ±1 ms (the comb ripple, §51.2); 0 dB from 1 to 30 ms late (fusion); −10 dB at 50–100 ms late; −20 dB beyond 300 ms late; −20 dB for any copy more than 5 ms early.
+  - Starting values, to be set by ear (the prototype of §59.9 uses them): 0 dB within ±30 ms (fusion; within ±1 ms the comb ripple of §51.2 remains §9's concern); falling to −10 dB at 100 ms late and −20 dB at 300 ms late and beyond; −20 dB for any copy more than 30 ms early. A first draft of this section put the early side at 5 ms; the prototype showed why not: a speaker compressed 25 ms ahead of a louder host (§59.7 step 5) fuses with it, and treating it as a pre-echo muted most of the festival's DJ zone.
 - **Echoes off structures.** An image source leaves at its speaker's emission, so it is a parallel edge $i\to j$ with a longer $\tau$ and a level of its own. It can be aimed away from or attenuated, never retimed, and it enters echo conservation like any other edge.
 
 ### 59.7 A planner on the causal field (proposal)
@@ -3409,11 +3409,33 @@ Since 2026-10-06 the simulator measures what this section is about ([`simulator/
 - **Fronts with their aim.** The sound-front animations draw each speaker's front fading out at its reach in each direction, through its pattern and the air. Speakers playing only their mids and treble (phones, and every speaker the relay guard cut in the bass) show their aim; a PA top's bass carries all around.
 - **The clamps.** `RESULTS.md` counts, per distance band, the speakers held at the ceiling and at the plateau.
 
-### 59.9 Still open
+### 59.9 What the prototype shows
+
+§59.7 is prototyped in the simulator ([`simulator/src/party/causal.ts`](../simulator/src/party/causal.ts)), on top of the relay field's plan: its players, the DJ set's delay and its band gains (level regulation included), with new timing and new cuts. Measured in [`RESULTS.md`](../simulator/RESULTS.md#the-causal-field-prototype), with every loudspeaker heard:
+
+| Scene | Phones playing | Party ground: strong echoes | strong pre-echoes | 3 m from a phone: strong echoes | strong pre-echoes | at 60 dB | At 1.5 s / 0.6 s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Festival, relay field → causal | 121 → 113 | 27 → 8 % | 9 → 2 % | 14 → 7 % | 4 → 5 % | 92 → 90 % | 24 / 2 → 0 / 3 |
+| Countryside | 355 → 309 | 63 → 33 % | 28 → 13 % | 35 → 37 % | 8 → 14 % | 81 → 59 % | 128 / 36 → 1 / 0 |
+| Plain | 447 → 334 | 85 → 85 % | 43 → 42 % | 33 → 57 % | 14 → 31 % | 70 → 39 % | 62 / 3 → 2 / 7 |
+
+- **Where speakers stand in groups along the host's flow (the festival), it does what §59 predicts.** Echoes and pre-echoes fall by two thirds to three quarters over the field and halve next to the phones, for 8 phones muted. Nobody sits at the clamps any more.
+- **Over the countryside it halves the party ground's echoes and pre-echoes, at a price.** 46 speakers are muted, and listeners 3 m from a phone hear the music at 60 dB less often (59 % against 81 %), with more pre-echoes there (14 % against 8 %). Most far speakers sit past a horizon, where the 124 dB PA still carries in some band, and the kernel mutes those bands.
+- **On the plain it gains nothing.** Hundreds of comparable speakers scattered at random leave no flow to follow and no band to keep: 108 muted, the ground unchanged, and near listeners worse off. §59.4's loops are everywhere there, and only dominance (one speaker per area, §58.8) can break them.
+
+Five rules came out of building it, and are now part of §59.7 as prototyped:
+
+1. **Compress against the last audible copy, not the first,** and never run more than the compression ahead of the host's front where the host is heard at all (§56.3's lead cap). Compressing against the first copy let chains of speakers run ahead of the host by a hop's compression each, and the host then landed late wherever it still carried.
+2. **Judge audibility at the zone edge, timing at the microphone.** Timed at the edge, a speaker plays up to $r/c$ early for its nearest listeners (up to 117 ms at 40 m). A speaker can be in step on one ring around it only, and the nearest listeners are the ones it serves.
+3. **A horizon steps the clock down by whole steps** of the budget minus the reset, keeping the flow's shape past it. Stepped down to one value, the far party sat at one instant again (200 countryside speakers at 0.6 s).
+4. **A speaker cannot play ahead of an audible host in a band.** Cutting it until the host masks it at its zone edge leaves it loud and early near itself, with a ring between where the two are comparable. It is muted in that band, judged at its own microphone too.
+5. **The kernel fuses within ±30 ms either way.** With the early side at 5 ms, a phone compressed 25 ms ahead of a louder host counted as a pre-echo, and most of the festival's DJ zone was muted.
+
+### 59.10 Still open
 
 - **$K$'s values,** set by ear with music. Dance music fuses differently from a classical excerpt, and a beat repeats.
 - **Wind in the simulator** (a Randers metric on paths, and refraction), to measure what two-way ranging and the planner's reciprocal assumptions cost.
-- **The planner itself:** a prototype of §59.7 behind an option in `node/src/spatial`, compared with the relay field on the festival, the countryside and the plain (pre-echoes, strong echoes, speakers playing, longest delay).
+- **The planner itself:** prototyped in the simulator (§59.9); not a contract. Before the helper: keep more speakers where the host still carries (band-limited horizons instead of muting whole bands, or a longer budget there), test listeners between the microphones rather than only at them, and combine it with dominance for scenes like the plain.
 - **Where a horizon may run** when the host's bass carries everywhere (the countryside's 124 dB PA): cut far speakers' bass, or accept a longer budget there.
 - **What the planner knows.** It cannot mask what no microphone hears. Calibration ranges guests' loudspeakers to about 150 m (the simulator's oracle), while a PA top carries a kilometre. Timing them from the program, as the PA is timed (§57.5), would extend the graph.
 - **Groups of friends** (§51.5) are loops shorter than the fusion window. Under $K$ they do not echo; they comb, so the group decision stays a matter of level.
