@@ -29,13 +29,15 @@ import type { Dsp } from 'appx-dsp';
 import { bandKernels, BAND_KERNEL_LENGTH } from '../world/auralize.ts';
 import { speedOfSound } from '../world/atmosphere.ts';
 import { metricsFor, playbackGainDb, type Arrival, type Playback } from '../world/field.ts';
-import { isPrimary, micResponseDb, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';
+import { inaudibleAt, isPrimary, micPosition, micResponseDb, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';
 import type { Device, Scene } from '../world/scene.ts';
 import { renderSpeakerPcm } from './program.ts';
 import { bandNoiseDb, signalPaths, splToDigital } from './render.ts';
 import { firstArrival, type Observation } from './run.ts';
 
+/** How far away a neighbour at the relay ceiling is still listened for, metres (it sets the listening window). */
+const LISTEN_REACH_M = 300;
 /** Samples of the program in one reference chunk, and the correlation's transform size. */
 export const CHUNK = 4_096;
 export const XCORR_SIZE = 8_192;
@@ -205,16 +207,16 @@ export class ProgramCapture {
   /** Every copy of the program `playback` puts at `receiver`'s microphone, per band. */
   copiesAt(receiver: Device, playback: ReadonlyMap<string, Playback>): Copy[] {
     const scene = this.#scene;
-    const range = scene.phoneAudibleRangeM;
+    const microphone = micPosition(scene, receiver);
     const copies: Copy[] = [];
     for (const device of scene.devices) {
       const play = playback.get(device.id);
       if (!play) continue;
-      if (range !== undefined && device.kind === 'phone' && device !== receiver && Math.hypot(device.x - receiver.x, device.y - receiver.y) > range) continue;
       const source = sourceOf(device);
       CENTRES.forEach((frequency, band) => {
         const gain = playbackGainDb(play, frequency);
         if (gain === null) return;
+        if (device !== receiver && inaudibleAt(scene, device, source, microphone, frequency, gain)) return;
         const response = speakerResponseDb(source, frequency) + micResponseDb(receiver, frequency);
         for (const path of signalPaths(scene, device, receiver, frequency)) {
           const levelDb = source.programLevelDb + gain + response + path.gainDb;
@@ -480,12 +482,12 @@ export class ProgramCapture {
     const own = playback.get(receiver.id)?.delayS;
     const paArrival = Math.hypot(gps.x - pa.x, gps.y - pa.y) / c;
     // From when the DJ set plays (its look-ahead, PROTOCOL §10.7: nothing plays before it, and the session
-    // can tell its phones) to after the latest copy that can arrive: the PA's, its own, or a neighbour's
-    // at the 1.5 s ceiling from as far as a phone is heard (the microphone does not know its neighbours'
-    // delays).
+    // can tell its phones) to after the latest copy it listens for: the PA's, its own, or a neighbour's at
+    // the 1.5 s ceiling from LISTEN_REACH_M away (the microphone does not know its neighbours' delays; a
+    // loud speaker farther out arrives after the window).
     const paDelay = playback.get(pa.id)?.delayS ?? 0;
     const fromS = Math.max(0, paDelay - 0.005);
-    const toS = Math.max(own ?? 0, paDelay + paArrival, 1.5 + (scene.phoneAudibleRangeM ?? 300) / c) + 0.3;
+    const toS = Math.max(own ?? 0, paDelay + paArrival, 1.5 + LISTEN_REACH_M / c) + 0.3;
     const windows = Math.ceil(((toS - fromS) * fs) / STEP);
     // A phone listening while it plays subtracts the program it sends (scene.programCancellationDb): its
     // own loudspeaker's copies are its residual, in the recording and in the model alike. Uncancelled, a
@@ -520,10 +522,11 @@ export class ProgramCapture {
       };
     }
     // The model at the same microphone, over the bands the correlation hears (2–4: 300 Hz–5 kHz), each copy's
-    // power summed across them, on the phone's clock.
+    // power summed across them, on the phone's clock, and only what arrives while the microphone listens (a
+    // loud speaker far out arrives after the window, where the recording cannot hear it either).
     const merged = new Map<string, Arrival>();
     for (const copy of copies) {
-      if (copy.band < 2 || copy.band > 4) continue;
+      if (copy.band < 2 || copy.band > 4 || copy.timeS > toS) continue;
       const key = `${copy.deviceId}:${copy.kind}:${Math.round(copy.timeS * 1e4)}`;
       const current = merged.get(key);
       const levelDb = current ? 10 * Math.log10(10 ** (current.levelDb / 10) + 10 ** (copy.levelDb / 10)) : copy.levelDb;

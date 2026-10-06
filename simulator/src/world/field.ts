@@ -1,10 +1,11 @@
 // What a listener hears across the venue once speakers play with given delays and gains: how far
 // apart the speakers' sounds arrive (sync spread), whether a late copy is loud enough to be heard as
-// an echo, the overall level, where the loudest sound comes from, and how the tone is distorted
-// (treble against bass, after loudspeakers, air, ground, walls and diffraction have filtered it).
+// an echo, whether an early one is (a pre-echo: the louder sound comes second), the overall level,
+// where the loudest sound comes from, and how the tone is distorted (treble against bass, after
+// loudspeakers, air, ground, walls and diffraction have filtered it).
 
 import { bandIndex } from 'appx-node-helper/spatial';
-import { isPrimary, propagate, sourceOf, speakerResponseDb } from './propagation.ts';
+import { inaudibleAt, isPrimary, propagate, sourceOf, speakerResponseDb } from './propagation.ts';
 import type { Path } from './propagation.ts';
 import { LISTENER_HEIGHT_M, sumDb, type Scene } from './scene.ts';
 import { onGround, type Vec3 } from './terrain.ts';
@@ -43,6 +44,11 @@ export interface PointMetrics {
   spreadMs: number;
   /** Loudest arrival more than 50 ms after the first one, relative to the loudest arrival, dB. */
   echoDb: number;
+  /**
+   * Loudest arrival more than 20 ms before the loudest one, relative to it, dB: a pre-echo, heard on its
+   * own because the louder sound comes second (P2P §59). −Infinity when there is none.
+   */
+  preEchoDb: number;
   /** Total level, dB SPL. */
   levelDb: number;
   /** Direction of the loudest arrival, degrees clockwise from north. */
@@ -56,6 +62,11 @@ export const TREBLE_HZ = 8_000;
 /** Frequency the program-material maps are evaluated at (mid band of music). */
 export const PROGRAM_FREQUENCY_HZ = 1_000;
 const ECHO_THRESHOLD_S = 0.05;
+/**
+ * How early a copy must come before the loudest arrival to be heard as a pre-echo, seconds: backward
+ * masking hides a quieter sound only a few to about twenty milliseconds before a louder one.
+ */
+export const PRE_ECHO_LEAD_S = 0.02;
 const SPREAD_WINDOW_DB = 10;
 const SIGNIFICANT_DB = 20;
 
@@ -71,14 +82,13 @@ export function arrivalsAt(
   options: { reflections?: boolean } = { reflections: true },
 ): Arrival[] {
   const arrivals: Arrival[] = [];
-  const range = scene.phoneAudibleRangeM;
   for (const device of scene.devices) {
     const play = playback.get(device.id);
     if (!play) continue;
-    if (range !== undefined && device.kind === 'phone' && Math.hypot(device.x - point.x, device.y - point.y) > range) continue;
     const gain = playbackGainDb(play, frequencyHz);
     if (gain === null) continue;
     const source = sourceOf(device);
+    if (inaudibleAt(scene, device, source, point, frequencyHz, gain)) continue;
     const response = speakerResponseDb(source, frequencyHz);
     for (const path of propagate(scene, source, point, frequencyHz, options)) {
       arrivals.push({
@@ -104,7 +114,7 @@ export function toneAt(scene: Scene, playback: ReadonlyMap<string, Playback>, po
 
 export function metricsFor(arrivals: Arrival[]): PointMetrics {
   if (arrivals.length === 0) {
-    return { spreadMs: 0, echoDb: -Infinity, levelDb: -Infinity, directionDeg: 0 };
+    return { spreadMs: 0, echoDb: -Infinity, preEchoDb: -Infinity, levelDb: -Infinity, directionDeg: 0 };
   }
   let loudest = arrivals[0]!;
   for (const arrival of arrivals) if (arrival.levelDb > loudest.levelDb) loudest = arrival;
@@ -114,12 +124,15 @@ export function metricsFor(arrivals: Arrival[]): PointMetrics {
   const significant = arrivals.filter((arrival) => arrival.levelDb >= loudest.levelDb - SIGNIFICANT_DB);
   const first = Math.min(...significant.map((arrival) => arrival.timeS));
   let echoDb = -Infinity;
+  let preEchoDb = -Infinity;
   for (const arrival of significant) {
     if (arrival.timeS - first > ECHO_THRESHOLD_S) echoDb = Math.max(echoDb, arrival.levelDb - loudest.levelDb);
+    if (loudest.timeS - arrival.timeS > PRE_ECHO_LEAD_S) preEchoDb = Math.max(preEchoDb, arrival.levelDb - loudest.levelDb);
   }
   return {
     spreadMs: times.length ? (Math.max(...times) - Math.min(...times)) * 1000 : 0,
     echoDb,
+    preEchoDb,
     levelDb: sumDb(arrivals.map((arrival) => arrival.levelDb)),
     directionDeg: loudest.azimuthDeg,
   };

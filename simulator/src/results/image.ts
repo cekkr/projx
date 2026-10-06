@@ -64,11 +64,14 @@ export class Raster {
     }
   }
 
-  ring(cx: number, cy: number, radius: number, color: Rgb, alpha = 1, thickness = 1): void {
+  /** A ring; `alpha` may vary with the angle (radians, screen axes: 0 east, π/2 south). */
+  ring(cx: number, cy: number, radius: number, color: Rgb, alpha: number | ((angle: number) => number) = 1, thickness = 1): void {
     const steps = Math.max(12, Math.ceil(2 * Math.PI * radius));
     for (let s = 0; s < steps; s++) {
       const angle = (2 * Math.PI * s) / steps;
-      for (let t = 0; t < thickness; t++) this.blend(cx + (radius + t) * Math.cos(angle), cy + (radius + t) * Math.sin(angle), color, alpha);
+      const a = typeof alpha === 'number' ? alpha : alpha(angle);
+      if (!(a > 0)) continue;
+      for (let t = 0; t < thickness; t++) this.blend(cx + (radius + t) * Math.cos(angle), cy + (radius + t) * Math.sin(angle), color, a);
     }
   }
 

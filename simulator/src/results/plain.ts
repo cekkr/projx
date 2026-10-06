@@ -14,7 +14,7 @@ import { PLAIN_PHONES, PLAIN_RANGE_M, plainScene } from '../world/plain.ts';
 import { sourceOf } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, scaleClockSync, sumDb, type Device, type Scene } from '../world/scene.ts';
 import { onGround, type Vec3 } from '../world/terrain.ts';
-import { PARTY_GROUND_M, planCountryside, quantile, type CountrysidePlan } from './countryside.ts';
+import { atClamps, PARTY_GROUND_M, planCountryside, quantile, type CountrysidePlan } from './countryside.ts';
 
 /** Without and with level regulation (the helper's defaults otherwise). */
 export const PLAIN_PLANNERS: ReadonlyArray<readonly [string, Partial<PlannerOptions>]> = [
@@ -40,16 +40,19 @@ export function plainRound(): PlainRound {
   return { scene, report: oracleCalibration(scene) };
 }
 
-/** What a listener at a point hears, per §9 band (direct sound and the ground), and its echo at 1 kHz. */
+/** What a listener at a point hears, per §9 band (direct sound and the ground), and its echo and pre-echo at 1 kHz. */
 interface Heard {
   bandsDb: number[];
   echoDb: number;
+  preEchoDb: number;
 }
 
 function hear(scene: Scene, playback: ReadonlyMap<string, Playback>, point: Vec3): Heard {
+  const { echoDb, preEchoDb } = metricsFor(arrivalsAt(scene, playback, point));
   return {
     bandsDb: ORACLE_BAND_HZ.map((hz) => sumDb(arrivalsAt(scene, playback, point, hz, {}).map((arrival) => arrival.levelDb))),
-    echoDb: metricsFor(arrivalsAt(scene, playback, point)).echoDb,
+    echoDb,
+    preEchoDb,
   };
 }
 
@@ -77,8 +80,12 @@ export function listeners(scene: Scene, stepM: number): { ground: Vec3[]; rings:
   return { ground, rings };
 }
 
-/** Each playing speaker's own level at its zone's edge, alone, per band (the mean power on 4 points of the circle). */
+/**
+ * Each playing speaker's own level at its zone's edge, alone, per band (the mean power on 4 points of the
+ * circle). Its level, heard or not: the ambient noise does not leave a quiet speaker out here.
+ */
 export function zoneEdges(scene: Scene, playback: ReadonlyMap<string, Playback>): Map<string, number[]> {
+  const everyLevel: Scene = { ...scene, skipInaudiblePhones: false };
   const playing = scene.devices.filter((device) => device.kind === 'phone' && playback.has(device.id));
   const edges = new Map<string, number[]>();
   for (const device of playing) {
@@ -93,7 +100,7 @@ export function zoneEdges(scene: Scene, playback: ReadonlyMap<string, Playback>)
     const r = Math.min(ZONE_MAX_M, Math.max(GROUP_M / 2, nearest / 2));
     const alone = new Map([[device.id, playback.get(device.id)!]]);
     const points = [0, 1, 2, 3].map((k) => onGround(scene.terrain, source.x + r * Math.cos(k * Math.PI / 2), source.y + r * Math.sin(k * Math.PI / 2), LISTENER_HEIGHT_M));
-    edges.set(device.id, ORACLE_BAND_HZ.map((hz) => sumDb(points.map((point) => sumDb(arrivalsAt(scene, alone, point, hz, {}).map((arrival) => arrival.levelDb)))) - 10 * Math.log10(points.length)));
+    edges.set(device.id, ORACLE_BAND_HZ.map((hz) => sumDb(points.map((point) => sumDb(arrivalsAt(everyLevel, alone, point, hz, {}).map((arrival) => arrival.levelDb)))) - 10 * Math.log10(points.length)));
   }
   return edges;
 }
@@ -151,13 +158,16 @@ function surveyRow(survey: LevelSurvey): string[] {
     pct(share(near, (heard) => midDb(heard.bandsDb) > 85)),
     db(quantile(sorted(near.map((heard) => toneDb(heard.bandsDb))), 0.5)),
     pct(share(near, (heard) => heard.echoDb >= -10)),
+    pct(share(near, (heard) => heard.preEchoDb >= -10)),
     pct(share(far, (heard) => heard.echoDb >= -10)),
+    pct(share(far, (heard) => heard.preEchoDb >= -10)),
     pct(share(survey.ground, (heard) => heard.echoDb >= -10)),
+    pct(share(survey.ground, (heard) => heard.preEchoDb >= -10)),
     db(quantile(sorted(survey.ground.map((heard) => midDb(heard.bandsDb))), 0.5)),
   ];
 }
 
-const SURVEY_HEAD = ['Party level', 'Zone edge: median / 90th', 'Edge band spread: median / 90th', '5 m: level median / 90th', '5 m: over 85 dB', '5 m: band spread', '5 m: strong echoes', '30 m: strong echoes', 'Ground: strong echoes', 'Ground: median level'];
+const SURVEY_HEAD = ['Party level', 'Zone edge: median / 90th', 'Edge band spread: median / 90th', '5 m: level median / 90th', '5 m: over 85 dB', '5 m: band spread', '5 m: strong echoes', '5 m: strong pre-echoes', '30 m: strong echoes', '30 m: strong pre-echoes', 'Ground: strong echoes', 'Ground: strong pre-echoes', 'Ground: median level'];
 
 export function plainSection(table: Table): string[] {
   const { scene, report } = plainRound();
@@ -187,7 +197,8 @@ export function plainSection(table: Table): string[] {
     });
     return [to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), String(playing.length),
       [...silent].sort(([a], [b]) => a.localeCompare(b)).map(([state, n]) => `${state} ${n}`).join(', ') || '—',
-      delays.length ? `${s(delays[0]!)} / ${s(quantile(delays, 0.5))} / ${s(delays.at(-1)!)}` : '—', String(cut.length),
+      delays.length ? `${s(delays[0]!)} / ${s(quantile(delays, 0.5))} / ${s(delays.at(-1)!)}` : '—',
+      `${atClamps(delays).ceiling} / ${atClamps(delays).plateau}`, String(cut.length),
       String(playing.filter((phone) => limitedIds.has(phone.id)).length)];
   });
 
@@ -216,13 +227,13 @@ export function plainSection(table: Table): string[] {
     '',
     '### Who plays, by distance from the stage',
     '',
-    `The DJ set may wait up to ${scene.paLookaheadS} s for its nearest speakers' delivery (PROTOCOL §10.7) and waits ${s(djDelay)}${booth ? `; the DJ laptop's Wi-Fi serves the ${booth.maxPhones} phones nearest it within ${booth.rangeM} m first (the booth link)` : ''}. "Playing" counts speakers with a plan (identical with and without regulation); "silent" lists the others\' planner states; delays are the smallest / median / largest planned, after the DJ's beat (the DJ set's own delay included); "regulated" counts playing speakers that regulation took at least 1 dB further down in some band; "band-limited" those playing the lighter program (${scene.network.bandLimited ? `§9 bands ${scene.network.bandLimited.bands.flatMap((band, b) => (band ? [b] : [])).join(', ')} at ${scene.network.bandLimited.kbps} kbit/s` : 'none'}) because the full one would arrive too late.`,
+    `The DJ set may wait up to ${scene.paLookaheadS} s for its nearest speakers' delivery (PROTOCOL §10.7) and waits ${s(djDelay)}${booth ? `; the DJ laptop's Wi-Fi serves the ${booth.maxPhones} phones nearest it within ${booth.rangeM} m first (the booth link)` : ''}. "Playing" counts speakers with a plan (identical with and without regulation); "silent" lists the others\' planner states; delays are the smallest / median / largest planned, after the DJ's beat (the DJ set's own delay included); "at 1.5 s / 0.6 s": playing speakers held at the relay field's ceiling / plateau (within 5 ms); "regulated" counts playing speakers that regulation took at least 1 dB further down in some band; "band-limited" those playing the lighter program (${scene.network.bandLimited ? `§9 bands ${scene.network.bandLimited.bands.flatMap((band, b) => (band ? [b] : [])).join(', ')} at ${scene.network.bandLimited.kbps} kbit/s` : 'none'}) because the full one would arrive too late.`,
     '',
-    table(['Distance', 'Speakers', 'Playing', 'Silent', 'Delays', 'Regulated', 'Band-limited'], byDistance),
+    table(['Distance', 'Speakers', 'Playing', 'Silent', 'Delays', 'At 1.5 s / 0.6 s', 'Regulated', 'Band-limited'], byDistance),
     '',
     '### Level regulation, where people are',
     '',
-    `"Party level": what the planner regulated to (the median speaker's own level at its zone's edge, in bands 2–3, from its report). "Zone edge": each playing speaker alone at its zone's edge (half-way to its nearest playing neighbour beyond 8 m, 4–40 m), mid bands, from the model; "edge band spread": the spread of its band levels there over bands 1–5 (0 is the program's own balance). Listener rings: 4 listeners 5 m and 30 m from each of the ${phones.length} loudspeakers; "over 85 dB": mid bands; "band spread": as at the edges, everything heard; "strong echo": a copy over 50 ms late within 10 dB of the loudest arrival (1 kHz, with reflections). "Ground": a 50 m grid within ${PARTY_GROUND_M} m of a phone.`,
+    `"Party level": what the planner regulated to (the median speaker's own level at its zone's edge, in bands 2–3, from its report). "Zone edge": each playing speaker alone at its zone's edge (half-way to its nearest playing neighbour beyond 8 m, 4–40 m), mid bands, from the model; "edge band spread": the spread of its band levels there over bands 1–5 (0 is the program's own balance). Listener rings: 4 listeners 5 m and 30 m from each of the ${phones.length} loudspeakers; "over 85 dB": mid bands; "band spread": as at the edges, everything heard; "strong echo": a copy over 50 ms late within 10 dB of the loudest arrival (1 kHz, with reflections); "strong pre-echo": a copy within 10 dB of the loudest arrival that comes more than 20 ms before it (P2P §59). "Ground": a 50 m grid within ${PARTY_GROUND_M} m of a phone.`,
     '',
     table(['Planner', ...SURVEY_HEAD], [
       [none.label, ...surveyRow(noneSurvey)],

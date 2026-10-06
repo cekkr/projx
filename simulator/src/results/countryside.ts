@@ -7,7 +7,7 @@
 // deterministic for a scene and a program.
 
 import type { Dsp } from 'appx-dsp';
-import type { PlannerOptions } from 'appx-node-helper/spatial';
+import { DEFAULT_PLANNER_OPTIONS, type PlannerOptions } from 'appx-node-helper/spatial';
 import { CHUNK, HOST_CHUNKS, LISTEN_CHUNKS, ProgramCapture, type HostCapture, type ListenCapture } from '../calibration/capture.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, type CalibrationReport } from '../calibration/run.ts';
@@ -99,6 +99,8 @@ export interface GroundPoint {
   paS: number;
   levelDb: number;
   echoDb: number;
+  /** The loudest copy more than 20 ms before the loudest arrival, against it, dB (a pre-echo, P2P §59). */
+  preEchoDb: number;
 }
 
 /** Points on a `stepM` grid within `PARTY_GROUND_M` of a phone, listened to under `playback` at 1 kHz. */
@@ -115,7 +117,7 @@ export function partyGround(scene: Scene, playback: ReadonlyMap<string, Playback
       const metrics = metricsFor(arrivals);
       const now = localNow(arrivals, pa.id, playback.get(pa.id)?.timingErrorS ?? 0);
       if (!now) continue;
-      points.push({ x, y, distanceM: Math.hypot(x - pa.x, y - pa.y), nowS: now.nowS, paS: now.paS, levelDb: metrics.levelDb, echoDb: metrics.echoDb });
+      points.push({ x, y, distanceM: Math.hypot(x - pa.x, y - pa.y), nowS: now.nowS, paS: now.paS, levelDb: metrics.levelDb, echoDb: metrics.echoDb, preEchoDb: metrics.preEchoDb });
     }
   }
   return points;
@@ -148,11 +150,12 @@ export function localNow(arrivals: ReturnType<typeof arrivalsAt>, paId: string, 
 
 /**
  * The listeners of each group: 8 points on a ring `radiusM` around every phone's loudspeaker. Returns the
- * share with a strong echo (a copy over 50 ms late within 10 dB) and the share with the music at 60 dB
- * or more, at 1 kHz.
+ * share with a strong echo (a copy over 50 ms late within 10 dB), with a strong pre-echo (a copy within
+ * 10 dB more than 20 ms before the loudest), and with the music at 60 dB or more, at 1 kHz.
  */
-export function aroundPhones(scene: Scene, playback: ReadonlyMap<string, Playback>, radiusM: number): { strongEchoes: number; heard: number } {
+export function aroundPhones(scene: Scene, playback: ReadonlyMap<string, Playback>, radiusM: number): { strongEchoes: number; strongPreEchoes: number; heard: number } {
   let echoes = 0;
+  let preEchoes = 0;
   let heard = 0;
   let total = 0;
   for (const phone of scene.devices.filter((device) => device.kind === 'phone')) {
@@ -162,10 +165,11 @@ export function aroundPhones(scene: Scene, playback: ReadonlyMap<string, Playbac
       const metrics = metricsFor(arrivalsAt(scene, playback, point));
       total++;
       if (metrics.echoDb >= -10) echoes++;
+      if (metrics.preEchoDb >= -10) preEchoes++;
       if (metrics.levelDb >= 60) heard++;
     }
   }
-  return { strongEchoes: echoes / Math.max(1, total), heard: heard / Math.max(1, total) };
+  return { strongEchoes: echoes / Math.max(1, total), strongPreEchoes: preEchoes / Math.max(1, total), heard: heard / Math.max(1, total) };
 }
 
 /** Who plays and how, among the phones in `ids`. */
@@ -187,6 +191,18 @@ function tally(p: CountrysidePlan, ids: readonly string[]) {
   return { full, lowered, silent };
 }
 
+/**
+ * Playing speakers among `delays` held at the relay field's ceiling and at its plateau (within 5 ms of
+ * the helper's defaults): the clamps that put far speakers at one instant, whatever their place.
+ */
+export function atClamps(delays: readonly number[]): { ceiling: number; plateau: number } {
+  const near = (value: number, nanos: number) => Math.abs(value - nanos / 1e9) <= 0.005;
+  return {
+    ceiling: delays.filter((delay) => near(delay, DEFAULT_PLANNER_OPTIONS.relayMaxDelayNanos)).length,
+    plateau: delays.filter((delay) => near(delay, DEFAULT_PLANNER_OPTIONS.relayDelayNanos)).length,
+  };
+}
+
 const quantile = (sorted: readonly number[], q: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]! : NaN;
 
 /** Summary figures of one plan over the party ground. */
@@ -201,6 +217,7 @@ export function groundSummary(p: CountrysidePlan, ground: readonly GroundPoint[]
     longestS: delays.length ? Math.max(...delays) : NaN,
     strongEchoes: ground.filter((point) => point.echoDb >= -10).length / Math.max(1, ground.length),
     echoes: ground.filter((point) => point.echoDb >= -20).length / Math.max(1, ground.length),
+    strongPreEchoes: ground.filter((point) => point.preEchoDb >= -10).length / Math.max(1, ground.length),
     medianLevelDb: quantile(levels, 0.5),
     partyLevel: ground.filter((point) => point.levelDb >= 65).length / Math.max(1, ground.length),
     onCone: ground.filter((point) => Math.abs(point.nowS - point.paS) <= 0.005).length / Math.max(1, ground.length),
@@ -231,13 +248,14 @@ export function countrysideSection(table: Table): string[] {
       return [`${full.length} + ${lowered.length}`, quiet || '—', delays.length ? `${s(delays[0]!)} / ${s(quantile(delays, 0.5))} / ${s(delays.at(-1)!)}` : '—'];
     });
     const nows = relayGround.filter((point) => point.distanceM >= from && point.distanceM < to).map((point) => point.nowS).sort((a, b) => a - b);
-    return [to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), ...cells.flat(), nows.length ? `${s(quantile(nows, 0.1))} – ${s(quantile(nows, 0.9))}` : '—'];
+    const clamped = atClamps(ids.flatMap((id) => (relay.plan.gains.has(id) ? [relay.plan.delays.get(id)!] : [])));
+    return [to === Infinity ? `over ${from} m` : `${from}–${to} m`, String(ids.length), ...cells.flat(), `${clamped.ceiling} / ${clamped.plateau}`, nows.length ? `${s(quantile(nows, 0.1))} – ${s(quantile(nows, 0.9))}` : '—'];
   });
   const sweep = (label: string, options: Partial<PlannerOptions>) => {
     const p = planCountryside(scene, report, label, options);
     const summary = groundSummary(p, partyGround(scene, p.playback, 50));
     return [label, String(summary.full), String(summary.lowered), String(summary.silent), s(summary.longestS),
-      `${s(summary.farNow.median)} (${s(summary.farNow.p10)} – ${s(summary.farNow.p90)})`, pct(summary.strongEchoes), pct(summary.partyLevel)];
+      `${s(summary.farNow.median)} (${s(summary.farNow.p10)} – ${s(summary.farNow.p90)})`, pct(summary.strongEchoes), pct(summary.strongPreEchoes), pct(summary.partyLevel)];
   };
   const speakersOf = (p: CountrysidePlan) => {
     const external = scene.devices.filter((device) => device.external).map((device) => device.id);
@@ -251,28 +269,28 @@ export function countrysideSection(table: Table): string[] {
     '',
     '### Who plays, by distance from the PA',
     '',
-    '"Playing" counts phones at full level + phones lowered in some band (a cut, or a supported band muted). "Silent" lists the planner states of the others. Delays are the smallest / median / largest planned. "Local now" is the 10th–90th percentile, over the party ground in that band of distance, of when the program reaches a listener with the relay field (the energy-weighted first arrival, P2P §56.2).',
+    '"Playing" counts phones at full level + phones lowered in some band (a cut, or a supported band muted). "Silent" lists the planner states of the others. Delays are the smallest / median / largest planned. "At 1.5 s / 0.6 s": playing phones the relay field holds at its ceiling / its plateau (within 5 ms), whatever their place. "Local now" is the 10th–90th percentile, over the party ground in that band of distance, of when the program reaches a listener with the relay field (the energy-weighted first arrival, P2P §56.2).',
     '',
-    table(['Distance', 'Phones', ...plans.flatMap((p) => [`${p.label}: playing`, 'silent', 'delays']), 'Local now (relay field)'], byDistance),
+    table(['Distance', 'Phones', ...plans.flatMap((p) => [`${p.label}: playing`, 'silent', 'delays']), 'At 1.5 s / 0.6 s (relay field)', 'Local now (relay field)'], byDistance),
     '',
     '### Over the party ground',
     '',
-    `Listeners on a 25 m grid within ${PARTY_GROUND_M} m of a phone, at 1 kHz. "Strong echoes": a copy over 50 ms late within 10 dB of the loudest arrival. "Party level": the music at 65 dB or more. "On the PA's cone": the local now within 5 ms of the PA's own arrival (the DJ zone). "Local now beyond ${FAR_M / 1000} km": median (10th – 90th percentile). "Its group": listeners 3 m from each phone's loudspeaker (8 around each), with a strong echo, and hearing the music at 60 dB or more.`,
+    `Listeners on a 25 m grid within ${PARTY_GROUND_M} m of a phone, at 1 kHz. "Strong echoes": a copy over 50 ms late within 10 dB of the loudest arrival. "Strong pre-echoes": a copy within 10 dB of the loudest arrival that comes more than 20 ms before it, so the louder sound comes second (P2P §59; most are strong echoes too, counted from the earlier copy). "Party level": the music at 65 dB or more. "On the PA's cone": the local now within 5 ms of the PA's own arrival (the DJ zone). "Local now beyond ${FAR_M / 1000} km": median (10th – 90th percentile). "Its group": listeners 3 m from each phone's loudspeaker (8 around each), with a strong echo, with a strong pre-echo, and hearing the music at 60 dB or more.`,
     '',
-    table(['Planner', 'Phones at full level', 'Lowered', 'Silent', "Guests' loudspeakers playing", 'Longest delay', `Local now beyond ${FAR_M / 1000} km`, 'On the PA\'s cone', 'Strong echoes', 'Echoes within 20 dB', 'Median level', 'Party level', 'Its group: strong echoes', 'Its group: 60 dB'],
+    table(['Planner', 'Phones at full level', 'Lowered', 'Silent', "Guests' loudspeakers playing", 'Longest delay', `Local now beyond ${FAR_M / 1000} km`, 'On the PA\'s cone', 'Strong echoes', 'Echoes within 20 dB', 'Strong pre-echoes', 'Median level', 'Party level', 'Its group: strong echoes', 'Its group: strong pre-echoes', 'Its group: 60 dB'],
       plans.map((p, index) => {
         const summary = summaries[index]!;
         return [p.label, String(summary.full), String(summary.lowered), `${summary.silent} (${[...summary.silentStates].sort(([a], [b]) => a.localeCompare(b)).map(([state, n]) => `${state} ${n}`).join(', ')})`,
           speakersOf(p), s(summary.longestS), `${s(summary.farNow.median)} (${s(summary.farNow.p10)} – ${s(summary.farNow.p90)})`,
-          pct(summary.onCone), pct(summary.strongEchoes), pct(summary.echoes), `${summary.medianLevelDb.toFixed(0)} dB`, pct(summary.partyLevel),
-          pct(listeners[index]!.strongEchoes), pct(listeners[index]!.heard)];
+          pct(summary.onCone), pct(summary.strongEchoes), pct(summary.echoes), pct(summary.strongPreEchoes), `${summary.medianLevelDb.toFixed(0)} dB`, pct(summary.partyLevel),
+          pct(listeners[index]!.strongEchoes), pct(listeners[index]!.strongPreEchoes), pct(listeners[index]!.heard)];
       })),
     '',
     '### The plateau and the faint threshold',
     '',
     'The relay field with other settings (a 50 m grid of the party ground). The plateau is `relayDelayNanos` (it still rises to the relayed phones\' delivery, up to `relayMaxDelayNanos`); the faint threshold is `relayFaintRelevance`, relative to a listener 1 m from a phone.',
     '',
-    table(['Relay field', 'Full level', 'Lowered', 'Silent', 'Longest delay', `Local now beyond ${FAR_M / 1000} km`, 'Strong echoes', 'Party level'], [
+    table(['Relay field', 'Full level', 'Lowered', 'Silent', 'Longest delay', `Local now beyond ${FAR_M / 1000} km`, 'Strong echoes', 'Strong pre-echoes', 'Party level'], [
       sweep('plateau 0.6 s (default)', {}),
       sweep('plateau 1 s', { relayDelayNanos: 1_000_000_000 }),
       sweep('plateau 1.5 s, at most 3 s', { relayDelayNanos: 1_500_000_000, relayMaxDelayNanos: 3_000_000_000 }),

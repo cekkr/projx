@@ -7,7 +7,7 @@
 // filter.
 
 import { airAbsorptionDbPerMeter, speedOfSound } from './atmosphere.ts';
-import type { Device, Directivity, Reflector, Scene } from './scene.ts';
+import { audibleFloorDb, type Device, type Directivity, type Reflector, type Scene } from './scene.ts';
 import { aroundPaths, crossing, facades, overPath, sideOf, wallLossDb, type Crossing } from './structures.ts';
 import { distance, groundImage, groundReflection, heightAt, obstruction, onGround, type Vec3 } from './terrain.ts';
 
@@ -212,6 +212,27 @@ export function codecResponseDb(frequencyHz: number, cutHz: number): number {
 /** Loudspeaker output at `frequencyHz` relative to its nominal level, after any link's codec. */
 export function speakerResponseDb(source: Pick<SoundSource, 'speaker'> & { codecCutHz?: number }, frequencyHz: number): number {
   return responseDb(frequencyHz, source.speaker.lowCutHz, source.speaker.highCutHz) + codecResponseDb(frequencyHz, source.codecCutHz ?? Infinity);
+}
+
+/**
+ * The loudest any copy of `source`'s program can be at `point`, at `frequencyHz`, before its plan's gain,
+ * dB SPL: its level at 1 m on axis through its response, with spreading and air absorption over the
+ * straight line. Every path is at least that long, and its pattern, the ground, the terrain, walls and
+ * barriers only take away.
+ */
+export function loudestPossibleDb(scene: Scene, source: SoundSource, point: Vec3, frequencyHz: number): number {
+  const length = distance(devicePosition(scene, source), point);
+  const alpha = airAbsorptionDbPerMeter(frequencyHz, scene.air.temperatureC, scene.air.humidityPercent);
+  return source.programLevelDb + speakerResponseDb(source, frequencyHz) + spreadingDb(length) - alpha * length;
+}
+
+/**
+ * Whether `device`'s copies at `point` can be left out (`scene.skipInaudiblePhones`): a phone whose
+ * loudest possible copy there, under its plan's `gainDb`, stays under the ambient noise.
+ */
+export function inaudibleAt(scene: Scene, device: Device, source: SoundSource, point: Vec3, frequencyHz: number, gainDb: number): boolean {
+  return scene.skipInaudiblePhones === true && device.kind === 'phone'
+    && loudestPossibleDb(scene, source, point, frequencyHz) + gainDb < audibleFloorDb(scene, frequencyHz);
 }
 
 /** Microphone sensitivity at `frequencyHz` relative to its nominal sensitivity. */

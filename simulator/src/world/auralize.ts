@@ -7,7 +7,7 @@
 
 import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
 import type { Playback } from './field.ts';
-import { propagate, sourceOf, speakerResponseDb, type Path } from './propagation.ts';
+import { inaudibleAt, propagate, sourceOf, speakerResponseDb, type Path } from './propagation.ts';
 import type { Scene } from './scene.ts';
 import type { Vec3 } from './terrain.ts';
 
@@ -53,18 +53,17 @@ export function bandCentreHz(band: number): number {
  * path that exists in only some bands is silent in the others.
  */
 export function listenerTaps(scene: Scene, playback: ReadonlyMap<string, Playback>, point: Vec3): SpeakerTaps[] {
-  const range = scene.phoneAudibleRangeM;
   const result: SpeakerTaps[] = [];
   for (const device of scene.devices) {
     const play = playback.get(device.id);
     if (!play) continue;
-    if (range !== undefined && device.kind === 'phone' && Math.hypot(device.x - point.x, device.y - point.y) > range) continue;
     const source = sourceOf(device);
     const byKey = new Map<string, Tap>();
     for (let band = 0; band < BAND_COUNT; band++) {
       const frequency = bandCentreHz(band);
       const bandGain = play.bandGainsDb?.[band];
       if (bandGain === null) continue; // a muted band plays nothing
+      if (inaudibleAt(scene, device, source, point, frequency, play.gainDb + (bandGain ?? 0))) continue;
       const level = source.programLevelDb + play.gainDb + (bandGain ?? 0) + speakerResponseDb(source, frequency);
       const seen = new Map<string, number>();
       for (const path of propagate(scene, source, point, frequency, { ground: true, reflections: true })) {

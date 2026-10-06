@@ -12,7 +12,7 @@ How far apart the speakers a listener hears (within 10 dB of the loudest) arrive
 
 ![Hill: echo risk](hill-echo.png)
 
-A copy of the program more than 50 ms after the first, within 20 dB of the loudest (yellow −20 dB, red 0 dB). Strong echoes (within 10 dB) cover 21% of the hill with the PA alone, 81% with every phone playing at once, and 37% with the §9 plans.
+A copy of the program more than 50 ms after the first, within 20 dB of the loudest (yellow −20 dB, red 0 dB). Strong echoes (within 10 dB) cover 21% of the hill with the PA alone, 81% with every phone playing at once, and 37% with the §9 plans. Strong pre-echoes (a copy within 10 dB more than 20 ms before the loudest, so the louder sound comes second, P2P §59): 5%, 28% and 5%.
 
 ## Hill: level regulation
 
@@ -48,7 +48,7 @@ Every playing speaker's direct sound spreading over the hill (amber: the PA, cya
 
 ![Garden: guests' loudspeakers and echoes](garden-echo.png)
 
-Strong echoes (a copy over 50 ms late within 10 dB) with the PA alone (8% of the garden), with the planner's delays only (`equalize: false`: g1, g2, g9 playing, 8%), and with the appointment field and per-band equalization (g1, g2, g3, g4, g9 playing, band cuts on g1, g2, g3, g4, g9: 9%). The first §9 slice, with neither the echo guard nor equalization, planned six guests and left strong echoes on about 69 % (see simulator/AGENTS.md).
+Strong echoes (a copy over 50 ms late within 10 dB) with the PA alone (8% of the garden), with the planner's delays only (`equalize: false`: g1, g2, g9 playing, 8%), and with the appointment field and per-band equalization (g1, g2, g3, g4, g9 playing, band cuts on g1, g2, g3, g4, g9: 9%). Strong pre-echoes (a copy within 10 dB more than 20 ms before the loudest, P2P §59): 0%, 0% and 0%. The first §9 slice, with neither the echo guard nor equalization, planned six guests and left strong echoes on about 69 % (see simulator/AGENTS.md).
 
 ## Garden: level
 
@@ -74,17 +74,23 @@ The echo-risk map as each guest speaker the planner kept joins the PA, on its §
 
 The 130-phone festival planned in process (oracle calibration per band, `offload` delivery over `datagram`, the booth link serving the phones nearest the DJ laptop): the DJ set waits 209 ms for its nearest phones' delivery (PROTOCOL §10.7, at most 300 ms), so the dance floor plays with it; 8 phones are still late (the DJ set covers them), 2 play on the PA's wavefront, 85 are aligned with measured neighbours, 34 relay (P2P §57: at most 1.5 s where the PA still carries, the plateau in the parking lot where it is faint), and 1 are excluded (lowered to −24 dB and still in conflict; groups of friends are otherwise lowered, not excluded). Rings every band of distance from the PA, in metres.
 
+## Festival: echoes and pre-echoes
+
+![Festival: echoes and pre-echoes](festival-echo.png)
+
+Late copies (left: a copy more than 50 ms after the first, within 20 dB of the loudest arrival; red within 10 dB) and early ones (right: a copy within 20 dB of the loudest that comes more than 20 ms before it, so the louder sound comes second, P2P §59; magenta within 10 dB) under the plans, at 1 kHz with reflections, where anything is heard above 45 dB. On the party ground (within 150 m of a phone) strong echoes cover 26% (7% with the PA alone) and strong pre-echoes 9% (2%). Phones relaying at the 1.5 s ceiling play before the PA's front reaches them; where the PA is still the louder sound around them, its listeners hear the phone first and the PA second.
+
 ## Festival: playing on the wavefront
 
 ![Festival: playing on the wavefront](festival-wavefront.gif)
 
-The PA's sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan), its own front growing at the speed of sound and fading out where its level (its loudspeaker, its owner's volume, its plan's band gains) falls to 60 dB. Near the stage phones start as the front passes them; beyond about 500 m they start at 1.5 s at the latest (the relay field, P2P §57), ahead of the front, with the bands the PA still carries there cut, and the parking lot relays at 0.6 s. Phones in the live zone stay orange (late: the PA covers them).
+The PA's sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan), its own front growing at the speed of sound and fading out where its level (its loudspeaker, its owner's volume, its plan's band gains, and its aim and pattern in each direction) falls to 60 dB. Near the stage phones start as the front passes them; beyond about 500 m they start at 1.5 s at the latest (the relay field, P2P §57), ahead of the front, with the bands the PA still carries there cut, and the parking lot relays at 0.6 s. Phones in the live zone stay orange (late: the PA covers them).
 
 ## Countryside: the relay field, from above
 
 ![Countryside: the relay field, from above](countryside-now.png)
 
-The 400-device countryside, 1.5 km around a centre stage (200 phones on guests' loudspeakers; every microphone timing the PA from its own rendered capture of The Best of Beethoven - (320 Kbps) (15 s from 1200 s) (the oracle for phone pairs and guests' loudspeakers); `offload` over `datagram`): when the program reaches each listener, seconds after the DJ plays it (the energy-weighted first arrival, P2P §56.2), with a contour every 250 ms, where anything is heard above 45 dB. Left, the PA's wavefront followed to the end of the 3 s budget (18 late, 70 wavefront, 22 aligned, 93 excluded, 91 incoherent, 92 infeasible, 12 unmeasured): the delay grows with the distance, 4.4 s at the edge. Right, the relay field (P2P §57: 19 late, 11 wavefront, 112 aligned, 242 relay, 14 excluded): the DJ set's short look-ahead (208 ms, PROTOCOL §10.7) at the DJ, the PA's cone out to the plateau, then relay zones on the PA's shifted cone, at most 1.5 s, so beyond 0.9 km listeners hear the program 1.07–3.83 s after the DJ (10th–90th percentile over the party ground; 2.92–4.07 s before).
+The 400-device countryside, 1.5 km around a centre stage (200 phones on guests' loudspeakers; every microphone timing the PA from its own rendered capture of The Best of Beethoven - (320 Kbps) (15 s from 1200 s) (the oracle for phone pairs and guests' loudspeakers); `offload` over `datagram`): when the program reaches each listener, seconds after the DJ plays it (the energy-weighted first arrival, P2P §56.2), with a contour every 250 ms, where anything is heard above 45 dB. Left, the PA's wavefront followed to the end of the 3 s budget (18 late, 70 wavefront, 22 aligned, 93 excluded, 91 incoherent, 92 infeasible, 12 unmeasured): the delay grows with the distance, 4.4 s at the edge. Right, the relay field (P2P §57: 19 late, 11 wavefront, 112 aligned, 242 relay, 14 excluded): the DJ set's short look-ahead (208 ms, PROTOCOL §10.7) at the DJ, the PA's cone out to the plateau, then relay zones on the PA's shifted cone, at most 1.5 s, so beyond 0.9 km listeners hear the program 1.18–3.75 s after the DJ (10th–90th percentile over the party ground; 3.13–4.54 s before).
 
 ## Countryside: the waving delay
 
@@ -102,31 +108,43 @@ Every phone by planner state (a white ring: lowered in some band by equalization
 
 ![Countryside: echoes](countryside-echo.png)
 
-Echo risk (a copy more than 50 ms after the first, within 20 dB; red within 10 dB) where anything is heard above 45 dB. On the party ground (within 150 m of a phone) strong echoes cover 36% before and 58% with the relay field: far more speakers play, and between relay zones, or between groups that no microphone hears together, their copies arrive up to their distance over c apart. Timing cannot remove those (only one source's cone is consistent everywhere); level targets between zones (P2P §19–§22) are the next step. The hamlets' facades add their own reflections.
+Echo risk (a copy more than 50 ms after the first, within 20 dB; red within 10 dB) where anything is heard above 45 dB. On the party ground (within 150 m of a phone) strong echoes cover 65% following the PA's wavefront and 64% with the relay field (of them, strong pre-echoes 20% and 28%: see the next map). Following the wavefront, the few loud far speakers that play are in step downstream and late upstream of themselves, over most of the party; with the relay field far more speakers play, and between relay zones, or between groups that no microphone hears together, their copies arrive up to their distance over c apart. Timing cannot remove those: around any loop of speakers that hear each other the lateness is fixed by geometry (P2P §59.4). Level, dominance between zones, is the next step. The hamlets' facades add their own reflections.
+
+## Countryside: pre-echoes
+
+![Countryside: pre-echoes](countryside-preecho.png)
+
+Early copies: a copy within 20 dB of the loudest arrival that comes more than 20 ms before it (magenta within 10 dB), so the louder sound comes second and the earlier one is heard on its own (P2P §59), where anything is heard above 45 dB. On the party ground strong pre-echoes cover 20% following the PA's wavefront and 28% with the relay field, from opposite sides of the same conserved lateness (P2P §59.4). Following the wavefront, 74% of them are the PA heard first and a louder speaker's late copy second: a loud speaker heard upstream of itself, where it is in step only downstream. With the relay field, 65% are a speaker heard first and the PA, still the louder sound, second (speakers stopped at the 1.5 s ceiling or the 0.6 s plateau play before its front reaches them), and 35% one speaker before a louder one (neighbouring zones shifted by different amounts: where the PA turns faint the delay falls 0.9 s in a few hundred metres, faster than sound travels it).
 
 ## Countryside: what every microphone heard
 
 ![Countryside: what every microphone heard](countryside-microphones.png)
 
-Every phone's microphone (399 of them, those playing through guests' loudspeakers included) records 3.1 s of The Best of Beethoven - (320 Kbps) (15 s from 1200 s) as the plan plays, and correlates it with the program it knows (300 Hz–5 kHz, the `appx-dsp` matched filter): green one arrival, yellow an echo within 20 dB, red a strong echo within 10 dB (a copy over 50 ms after the first), grey nothing above the correlation's floor. A white ring: the model predicts the other answer there. Before: 306 of 396 agree with the model on a strong echo, first arrivals within 0.04 ms (median; 95th percentile 45.2 ms). With the relay field: 256 of 399 agree with the model on a strong echo, first arrivals within 0.11 ms (median; 95th percentile 234.0 ms). Peaks the program's own sidelobes explain are discounted (a classical excerpt's reach about −12 dB beyond 50 ms over 3 s), so an echo much weaker than that can be missed; where many relayed speakers arrive within 10 dB of each other, which one is "first" differs between the microphone and the model, hence the long tail of first-arrival differences.
+Every phone's microphone (399 of them, those playing through guests' loudspeakers included) records 3.1 s of The Best of Beethoven - (320 Kbps) (15 s from 1200 s) as the plan plays, and correlates it with the program it knows (300 Hz–5 kHz, the `appx-dsp` matched filter): green one arrival, yellow an echo within 20 dB, red a strong echo within 10 dB (a copy over 50 ms after the first), grey nothing above the correlation's floor. A white ring: the model predicts the other answer there. Before: 282 of 363 agree with the model on a strong echo, first arrivals within 0.05 ms (median; 95th percentile 62.9 ms). With the relay field: 257 of 399 agree with the model on a strong echo, first arrivals within 0.11 ms (median; 95th percentile 238.1 ms). Peaks the program's own sidelobes explain are discounted (a classical excerpt's reach about −12 dB beyond 50 ms over 3 s), so an echo much weaker than that can be missed; where many relayed speakers arrive within 10 dB of each other, which one is "first" differs between the microphone and the model, hence the long tail of first-arrival differences.
 
 ## Countryside: sound fronts over 1.5 km, until they fade
 
 ![Countryside: sound fronts over 1.5 km, until they fade](countryside-fronts.gif)
 
-From the DJ's beat until the last copy that still matters has passed (4.2 s): the PA's front (amber) leaving the centre stage, every speaker's (cyan) starting at its planned delay, and their echoes off the hamlets and the farm (red), wherever each is within 20 dB of the loudest arrival and anything is heard above 45 dB. A front stops glowing where it is masked or too quiet to matter. Following the PA's wavefront, speakers start as its front reaches them and nothing plays past the budget; with the relay field the far party starts around 0.6 s, zone by zone, long before the PA's front (4.4 s to the edge) could get there. Each phone flashes white when its own microphone's capture of The Best of Beethoven - (320 Kbps) (15 s from 1200 s) measures the first arrival, then shows what it measured (green one arrival, yellow an echo, red a strong echo).
+From the DJ's beat until the last copy that still matters has passed (5.7 s): the PA's front (amber) leaving the centre stage, every speaker's (cyan) starting at its planned delay and fading out at its reach in each direction (its power, volume, plan and aim), and their echoes off the hamlets and the farm (red), wherever each is within 20 dB of the loudest arrival and anything is heard above 45 dB. A front stops glowing where it is masked or too quiet to matter. Following the PA's wavefront, speakers start as its front reaches them and nothing plays past the budget; with the relay field the far party starts around 0.6 s, zone by zone, long before the PA's front (4.4 s to the edge) could get there. Each phone flashes white when its own microphone's capture of The Best of Beethoven - (320 Kbps) (15 s from 1200 s) measures the first arrival, then shows what it measured (green one arrival, yellow an echo, red a strong echo).
 
 ## Plain: level, without and with level regulation
 
 ![Plain: level, without and with level regulation](plain-level.png)
 
-The 502-device plain (500 speakers within 1 km of the DJ set's 100 dB monitors, 220 of them on guests' loudspeakers at their owners' volumes; oracle calibration with band levels; the relay field): the mid-band level (300 Hz–2 kHz) a listener hears, where it is above 40 dB. Without level regulation 0% of the heard plain is over 80 dB and the median is 54.4 dB (90th percentile 65.4); with it (the party level 61.0 dB at each speaker's zone edge, PROTOCOL §9.4 step 10) 0%, median 52.2 dB (90th percentile 61.0). The loud islands around PA tops, boomboxes and columns shrink; quiet phones keep their level, so the plain does not get louder anywhere.
+The 502-device plain (500 speakers within 1 km of the DJ set's 100 dB monitors, 220 of them on guests' loudspeakers at their owners' volumes; oracle calibration with band levels; the relay field): the mid-band level (300 Hz–2 kHz) a listener hears, where it is above 40 dB. Without level regulation 0% of the heard plain is over 80 dB and the median is 55.2 dB (90th percentile 64.3); with it (the party level 61.0 dB at each speaker's zone edge, PROTOCOL §9.4 step 10) 0%, median 52.3 dB (90th percentile 60.2). The loud islands around PA tops, boomboxes and columns shrink; quiet phones keep their level, so the plain does not get louder anywhere.
 
 ## Plain: the six bands, without and with level regulation
 
 ![Plain: the six bands, without and with level regulation](plain-bands.png)
 
-The spread of the band levels a listener hears over §9 bands 1–5 (120 Hz–16 kHz; 0 dB is the program's own balance; phones play nothing in band 0), where the music is above 40 dB. Regulation is a six-band EQ: a band that sticks out over the party level comes down most (a subwoofer's bass, a PA top's mids), tied to its neighbours (P2P §20), so the median spread goes from 18.9 to 15.7 dB and the 90th percentile from 32.3 to 25.3 dB. Cuts only: a band a speaker cannot play (a phone's bass) stays missing.
+The spread of the band levels a listener hears over §9 bands 1–5 (120 Hz–16 kHz; 0 dB is the program's own balance; phones play nothing in band 0), where the music is above 40 dB. Regulation is a six-band EQ: a band that sticks out over the party level comes down most (a subwoofer's bass, a PA top's mids), tied to its neighbours (P2P §20), so the median spread goes from 24.6 to 17.7 dB and the 90th percentile from 184.6 to 166.3 dB. Cuts only: a band a speaker cannot play (a phone's bass) stays missing.
+
+## Plain: echoes and pre-echoes
+
+![Plain: echoes and pre-echoes](plain-echo.png)
+
+With level regulation, at 1 kHz with reflections, where the music is above 40 dB: late copies (left: more than 50 ms after the first, within 20 dB of the loudest arrival; red within 10 dB) and early ones (right: within 20 dB of the loudest and more than 20 ms before it, so the louder sound comes second, P2P §59; magenta within 10 dB). On the party ground strong echoes cover 85% and strong pre-echoes 43%. Relay zones are anchored one by one on the PA's cone shifted to the plateau, and speakers where the DJ set still carries stop at the 1.5 s ceiling: neighbours a few hundred metres apart can play further apart than sound travels between them, and the earlier one's copy then reaches the later one's listeners first.
 
 ## Plain: who regulation turned down
 
@@ -138,6 +156,6 @@ Every playing speaker at its loudspeaker, coloured by how far level regulation t
 
 ![Plain: sound fronts, without and with level regulation](plain-fronts.gif)
 
-From the DJ's beat until the last front that shows has passed (1.9 s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach: where its level, all its bands together at its owner's volume and under its plan's band gains, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. The relay guard and masking muted the mids (bands 2–3) of 114 of 447 playing speakers, where the DJ set or a louder neighbour already carries them; those fronts are their other bands.
+From the DJ's beat until the last front that shows has passed (2.2 s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach in each direction: where its level, all its bands together at its owner's volume and under its plan's band gains, through its pattern that way, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres along its aim and much less behind it. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. The relay guard and masking muted the mids (bands 2–3) of 114 of 447 playing speakers, where the DJ set or a louder neighbour already carries them; those fronts are their other bands.
 
-The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), every 80 ms shown for 160 ms (countryside), and every 60 ms shown for 120 ms (plain). A speaker's front fades out at its reach, where its level falls to 60 dB.
+The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), every 80 ms shown for 160 ms (countryside), and every 60 ms shown for 120 ms (plain). A speaker's front fades out at its reach in each direction, where its level through its pattern falls to 60 dB (free field: the terrain and buildings shape the PA's front and the echoes, drawn per cell).

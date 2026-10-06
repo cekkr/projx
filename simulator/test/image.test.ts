@@ -120,3 +120,11 @@ test('text is drawn in the 5 × 7 font, six pixels per character', () => {
   for (let row = 2; row <= 6; row++) assert.deepEqual(raster.get(3, row), [255, 255, 255]);
   assert.deepEqual(raster.get(0, 0), [0, 0, 0]);
 });
+
+test('a ring can fade with the angle, and is not drawn where its alpha is zero', () => {
+  const raster = new Raster(21, 21);
+  // Only the eastern half (screen angles within ±90° of east).
+  raster.ring(10, 10, 6, [255, 255, 255], (angle) => (Math.cos(angle) > 0 ? 1 : 0));
+  assert.deepEqual(raster.get(16, 10), [255, 255, 255]);
+  assert.deepEqual(raster.get(4, 10), [0, 0, 0]);
+});

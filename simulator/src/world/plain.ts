@@ -180,8 +180,9 @@ export function plainScene(): Scene {
         backgroundLoad: 0.55, rushes: [],
       },
     ]), transport: 'datagram' },
-    // Guests' loudspeakers carry hundreds of metres; phones farther than this from a point are left out.
-    phoneAudibleRangeM: 250,
+    // A phone's loudspeaker is left out where even its loudest copy stays under the night's noise; a
+    // guest's PA top or subwoofer still counts across the party.
+    skipInaudiblePhones: true,
     estimator: {
       temperatureC: 18, phoneSelfDistanceM: 0.1, paSelfDistanceM: 2, detector: 'matched', gpsSigmaM: 4, altitudeSigmaM: 1.5,
       dopplerSearch: true, velocitySigmaMps: 0.1, maxSpeedMps: 1.5,

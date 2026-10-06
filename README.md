@@ -123,7 +123,11 @@ In the simulation, every phone's microphone recorded 15 s of Beethoven as the pl
 
 ![Countryside: sound fronts over 1.5 km until they fade](docs/graph/countryside-fronts.gif)
 
-There is a price: with more speakers playing, more of the party ground hears echoes between relay zones. Timing cannot remove those, because only one source's cone is consistent everywhere. That remains an open problem.
+There is a price: with more speakers playing, more of the party ground hears echoes between relay zones. Timing cannot remove those. Around any loop of speakers that hear each other, the total delay of each copy behind the next is fixed by geometry, so a plan can only move an echo, never remove it. That remains an open problem.
+
+The relay field also has a flaw the simulator now measures. Its two constants put far speakers at one of two instants (128 of 355 playing phones at exactly 1.5 s), and where the PA turns faint the delay steps down by 0.9 s. Some speakers then play before the PA's sound, or a neighbour's, reaches their listeners. That is a **pre-echo**: the quieter copy arrives first and the louder one second, so the first is heard on its own. Strong pre-echoes cover 28 % of the countryside's party ground. [`P2P_SoundPropagationProtocol.md` §59](docs/P2P_SoundPropagationProtocol.md#causal-field) proposes a fix.
+
+![Countryside: pre-echoes](docs/graph/countryside-preecho.png)
 
 ### 6. Level regulation: everyone at the party level, per band
 
@@ -145,7 +149,7 @@ The plain is the test scene: 500 speakers within 1 km of the DJ set, 220 of them
 
 ![Plain: who regulation turned down](docs/graph/plain-volume.png)
 
-In the GIF below, every speaker's front is a ring that fades out where its level falls to 60 dB. A phone's ring barely leaves it, while a PA top's carries for hundreds of metres. With regulation, the loudest rings shrink to their own zones.
+In the GIF below, every speaker's front is a ring that fades out where its level falls to 60 dB, in each direction through its pattern. A phone's ring barely leaves it, while a PA top's carries for hundreds of metres along its aim (its bass carries all around). With regulation, the loudest rings shrink to their own zones.
 
 ![Plain: sound fronts without and with level regulation](docs/graph/plain-fronts.gif)
 

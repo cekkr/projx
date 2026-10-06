@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../src/world/atmosphere.ts';
-import { toneAt } from '../src/world/field.ts';
-import { axisOf, directivityDb, propagate, responseDb } from '../src/world/propagation.ts';
-import { hillScene, type Scene } from '../src/world/scene.ts';
+import { metricsFor, toneAt, type Arrival } from '../src/world/field.ts';
+import { axisOf, directivityDb, inaudibleAt, loudestPossibleDb, propagate, responseDb, sourceOf, speakerResponseDb } from '../src/world/propagation.ts';
+import { audibleFloorDb, hillScene, phone, type Scene } from '../src/world/scene.ts';
+import { externalSpeaker } from '../src/world/speakers.ts';
 import { aroundPaths, barrierAttenuationDb, convexHull, crossing, wallLossDb, type Structure } from '../src/world/structures.ts';
 import { groundReflection, obstruction, onGround, type TerrainSpec } from '../src/world/terrain.ts';
 
@@ -175,5 +176,55 @@ describe('ground and devices', () => {
     assert.ok(Math.abs(responseDb(250, 250, 20_000) + 3.0103) < 0.01);
     assert.ok(Math.abs(responseDb(2_000, 250, 20_000)) < 0.05);
     assert.ok(responseDb(60, 250, 20_000) < -24);
+  });
+});
+
+describe('what a listener hears', () => {
+  const arrival = (deviceId: string, timeS: number, levelDb: number): Arrival => ({ deviceId, kind: 'direct', timeS, levelDb, azimuthDeg: 0 });
+
+  test('a copy over 20 ms before the loudest is a pre-echo; one after it, or just before, is not', () => {
+    // The loudest at 1.00 s; a copy 8 dB under it 300 ms earlier: the louder sound comes second.
+    const early = metricsFor([arrival('far', 0.7, 62), arrival('near', 1.0, 70)]);
+    assert.equal(early.preEchoDb, -8);
+    // It is an echo too, counted from the earlier copy (the loudest comes 300 ms after it).
+    assert.equal(early.echoDb, 0);
+    // 10 ms early fuses (backward masking), and a late copy is an echo, not a pre-echo.
+    assert.equal(metricsFor([arrival('far', 0.99, 62), arrival('near', 1.0, 70)]).preEchoDb, -Infinity);
+    const late = metricsFor([arrival('near', 1.0, 70), arrival('far', 1.3, 62)]);
+    assert.equal(late.preEchoDb, -Infinity);
+    assert.equal(late.echoDb, -8);
+    // More than 20 dB under the loudest it does not count.
+    assert.equal(metricsFor([arrival('far', 0.7, 45), arrival('near', 1.0, 70)]).preEchoDb, -Infinity);
+  });
+
+  test('no path is louder than loudestPossibleDb, over hills, past buildings, off facades and the ground', () => {
+    const scene = hillScene();
+    for (const device of scene.devices.filter((entry) => entry.kind !== 'reference')) {
+      const source = sourceOf(device);
+      for (const [x, y] of [[-150, 80], [0, 0], [120, -90], [180, 130]] as const) {
+        const point = onGround(scene.terrain, x, y, 1.7);
+        for (const frequency of [125, 1_000, 8_000]) {
+          const bound = loudestPossibleDb(scene, source, point, frequency);
+          for (const path of propagate(scene, source, point, frequency, { ground: true, reflections: true })) {
+            assert.ok(source.programLevelDb + speakerResponseDb(source, frequency) + path.gainDb <= bound + 1e-9, `${device.id} at (${x}, ${y}), ${frequency} Hz, ${path.kind}`);
+          }
+        }
+      }
+    }
+  });
+
+  test('a phone is left out where it stays under the ambient noise; a PA top at the same place is not', () => {
+    const scene: Scene = { ...flatScene(), skipInaudiblePhones: true };
+    const quiet = phone('q', 'Phone', 0, 0, 0);
+    const loud = { ...phone('t', 'PA top', 0, 0, 1), external: externalSpeaker('pa-top', { dx: 0, dy: 0, above: 2.4, aim: 0 }) };
+    const far = onGround(scene.terrain, 0, 1_500, 1.7);
+    const near = onGround(scene.terrain, 0, 30, 1.7);
+    assert.ok(loudestPossibleDb(scene, sourceOf(quiet), far, 1_000) < audibleFloorDb(scene, 1_000));
+    assert.equal(inaudibleAt(scene, quiet, sourceOf(quiet), far, 1_000, 0), true);
+    assert.equal(inaudibleAt(scene, quiet, sourceOf(quiet), near, 1_000, 0), false);
+    assert.equal(inaudibleAt(scene, loud, sourceOf(loud), far, 1_000, 0), false);
+    // Turned down by its plan, the PA top fades under the noise too; without the option nothing is left out.
+    assert.equal(inaudibleAt(scene, loud, sourceOf(loud), far, 1_000, -60), true);
+    assert.equal(inaudibleAt({ ...scene, skipInaudiblePhones: false }, quiet, sourceOf(quiet), far, 1_000, 0), false);
   });
 });

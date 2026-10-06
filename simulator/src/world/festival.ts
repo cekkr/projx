@@ -142,7 +142,9 @@ export function festivalScene(): Scene {
         backgroundLoad: 0.6, rushes: [{ startS: 45, durationS: 20, load: 0.15 }],
       },
     ]), transport: 'datagram' },
-    phoneAudibleRangeM: 150,
+    // A phone's loudspeaker is left out where even its loudest copy stays under the night's noise; a
+    // guest's PA top or subwoofer still counts across the party.
+    skipInaudiblePhones: true,
     estimator: {
       temperatureC: 20, phoneSelfDistanceM: 0.1, paSelfDistanceM: 3.5, detector: 'matched', gpsSigmaM: 4, altitudeSigmaM: 1.5,
       dopplerSearch: true, velocitySigmaMps: 0.1, maxSpeedMps: 1.5,

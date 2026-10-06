@@ -238,10 +238,12 @@ export interface Scene {
   /** Program delivery to the phones (docs/PROTOCOL.md §10): cells, Bluetooth, and the starting mode. */
   network: NetworkSpec;
   /**
-   * Phones farther than this from a listener are left out of the field maps (a large venue's cost).
-   * Absent: every phone counts.
+   * A large venue's cost: a phone's loudspeaker (its own, or the guest's loudspeaker it plays through) is
+   * left out of a listening point when even its loudest possible copy there (`loudestPossibleDb`) stays
+   * under the ambient noise (`audibleFloorDb`), where nobody can hear it. A loud guest's loudspeaker
+   * still counts as far as it carries. Absent: every phone counts everywhere.
    */
-  phoneAudibleRangeM?: number;
+  skipInaudiblePhones?: boolean;
   estimator: EstimatorAssumptions;
   seed: number;
 }
@@ -433,6 +435,17 @@ export function defaultNetwork(mode: NetworkSpec['mode'], cells: NetworkSpec['ce
 /** Band level at `frequencyHz` over `bandwidthHz` for a spectrum given at 1 kHz (1 kHz band) with a slope. */
 export function bandLevelDb(levelAt1k: number, slopeDbPerOctave: number, frequencyHz: number, bandwidthHz: number): number {
   return levelAt1k + slopeDbPerOctave * Math.log2(frequencyHz / 1000) + 10 * Math.log10(bandwidthHz / 1000);
+}
+
+/** A critical band's width as a share of its centre frequency (about a third of an octave). */
+const CRITICAL_BAND = 0.23;
+
+/**
+ * The quietest copy of the program a listener can hear at `frequencyHz`, dB SPL: the scene's ambient
+ * noise in a critical band there. A copy under it is masked by the night itself.
+ */
+export function audibleFloorDb(scene: Pick<Scene, 'ambient'>, frequencyHz: number): number {
+  return bandLevelDb(scene.ambient.levelDb, scene.ambient.slopeDbPerOctave, frequencyHz, CRITICAL_BAND * frequencyHz);
 }
 
 /** Combines levels in dB as powers. */

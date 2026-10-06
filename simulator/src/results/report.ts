@@ -15,7 +15,7 @@ import { arrivalsAt, type Playback } from '../world/field.ts';
 import { festivalScene } from '../world/festival.ts';
 import { isPrimary, micPosition, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, scaleClockSync, type Scene } from '../world/scene.ts';
-import { countrysideSection } from './countryside.ts';
+import { aroundPhones, countrysideSection, PARTY_GROUND_M, partyGround } from './countryside.ts';
 import { plainSection } from './plain.ts';
 import { speakerSections } from './speakers.ts';
 
@@ -138,6 +138,16 @@ function festivalSection(): string[] {
       [...tally].sort(([a], [b]) => a.localeCompare(b)).map(([state, n]) => `${state} ${n}`).join(', ')];
   });
   const outcomes = compareDelivery(scene, report, phones, { modes: DELIVERY_MODES, transports: TRANSPORTS });
+  // Echoes and pre-echoes over the field, with the PA alone and with the plans.
+  const playback = plannedPlayback(scene, report, planned.delays, planned.gains);
+  const paOnly = new Map([...playback].filter(([id]) => scene.devices.find((device) => device.id === id)?.kind === 'pa'));
+  const echoRow = (label: string, heard: ReadonlyMap<string, Playback>) => {
+    const ground = partyGround(scene, heard, 25);
+    const near = aroundPhones(scene, heard, 3);
+    const of = (test: (point: (typeof ground)[number]) => boolean) => percent(ground.filter(test).length / Math.max(1, ground.length));
+    return [label, of((point) => point.echoDb >= -10), of((point) => point.echoDb >= -20), of((point) => point.preEchoDb >= -10), of((point) => point.preEchoDb >= -20),
+      percent(near.strongEchoes), percent(near.strongPreEchoes)];
+  };
   return [
     '## Festival',
     '',
@@ -148,6 +158,15 @@ function festivalSection(): string[] {
     '"Band-limited": playing the lighter program (fewer bands at a lower bitrate) because the full one would arrive too late (PROTOCOL §10.7). "Lowered": playing with a band cut, or muted, by equalization, thinning by level (phones a metre apart cannot be coherent at both microphones, so one of a group of friends is lowered until masked where they conflict), or the relay guard (P2P §57). "Relaying": playing off the PA\'s wavefront, at most 1.5 s (P2P §57), since beyond about 500 m the wavefront would take longer. "Late": the PA\'s sound gets there before the program can, so the phone stays silent and the PA covers it (its screen says so). "Excluded": lowered to the −24 dB floor and still in conflict. "Undelivered": too lossy, and no Bluetooth neighbour to fill in (late). "Over budget": its wavefront is later than 3 s. "Wavefront error": the largest gap between a wavefront phone\'s planned delay and the PA\'s true arrival.',
     '',
     table(['Distance', 'Phones', 'Playing', 'Band-limited', 'Lowered', 'Relaying', 'Late', 'Excluded', 'Undelivered', 'Over budget', 'Planned delays', 'Wavefront error'], bands),
+    '',
+    '### Echoes and pre-echoes over the field',
+    '',
+    `Listeners on a 25 m grid within ${PARTY_GROUND_M} m of a phone, at 1 kHz with reflections, and 8 listeners 3 m from each phone's loudspeaker. "Echo": a copy over 50 ms after the first, within 10 dB of the loudest arrival (strong) or 20 dB. "Pre-echo": a copy within 10 / 20 dB of the loudest arrival that comes more than 20 ms before it, so the louder sound comes second (P2P §59). Phones relaying at the 1.5 s ceiling play ahead of the PA's sound where it still carries.`,
+    '',
+    table(['Playing', 'Strong echoes', 'Echoes within 20 dB', 'Strong pre-echoes', 'Pre-echoes within 20 dB', '3 m from a phone: strong echoes', '3 m from a phone: strong pre-echoes'], [
+      echoRow('The PA alone', paOnly),
+      echoRow('The plans', playback),
+    ]),
     '',
     '### Planner states by area',
     '',

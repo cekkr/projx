@@ -15,6 +15,7 @@ For a guided reading, start with the final sections: they develop the reasoning 
 | [§55 — Guests' loudspeakers](#guests-loudspeakers) | Speakers by power, aperture, and aim against the PA: where they echo, the echo-safe level, stacks, and far components. |
 | [§56 — The appointment field](#appointment-field) | The "waving delay": zero latency at the DJ, every listener's own "now", speakers timed where their sound goes, and per-band equalization by masking. Adopted in PROTOCOL §9. |
 | [§58 — Level regulation](#level-regulation) | Volume and six-band EQ from §19–§23: every speaker brought to the party level at its zone's edge, a hearing ceiling, never unmasking; what 500 speakers on a plain show. Adopted in PROTOCOL §9.4 step 10. |
+| [§59 — The causal field](#causal-field) | The relay field's clamps and the pre-echoes they make; the causal order of two emissions; a speaker's deformation as a quadric; echo conservation around every loop; time on hyperboloids and level on Apollonius spheres; what runs one way (level, wind, the ear's arrow of time); a planner that never pre-echoes. Proposal. |
 
 ## 1. Objective
 
@@ -3191,8 +3192,8 @@ The countryside was then redrawn around a centre stage (400 devices 1.5 km aroun
 
 - **The relay field holds in every direction.** Following the wavefront (4.4 s to the edge), 82 of 398 phones play and 36 of the 200 loudspeakers; with the relay field 313 and 171, at most 1.5 s. The PA carries over most of this party, so far speakers mostly stop at the ceiling with its bands cut rather than relaying at the plateau.
 - **Lowering needs a budget that grows with the component.** The relay zone is one component of about 300 speakers; with 8 exclusions per component 85 of them stayed incoherent, with a tenth of the component none do.
-- **Echoes grow with the speakers.** With 200 loudspeakers, strong echoes cover 56 % of the party ground (24 % following the wavefront).
-- **The PA can be timed from the program at every microphone.** Rendered captures of a Beethoven excerpt, correlated per band, time it at 385 of 399 microphones out to 1.5 km with a median error of 0.06 ms; the bass does not time in seconds of music (its correlation peak is too wide), the mids time to tens of microseconds. Plans from those measurements are close to those from the assumed correlation. Listening back, the microphones confirm the plans where the PA's front leads, but hear more strong echoes than the model in the relay zones (agreeing at 46–72 % of microphones beyond 100 m).
+- **Echoes grow with the speakers.** With 200 loudspeakers, strong echoes cover 63 % of the party ground (58 % following the wavefront), and strong pre-echoes 28 % (21 %, §59). Until 2026-10-06 the simulator left every phone's loudspeaker out of a listener more than 300 m away, guests' PA tops included, and read 56 % and 24 %: the few far loud speakers of the wavefront plan echo upstream over most of the party once they are heard.
+- **The PA can be timed from the program at every microphone.** Rendered captures of a Beethoven excerpt, correlated per band, time it at 385 of 399 microphones out to 1.5 km with a median error of 0.06 ms; the bass does not time in seconds of music (its correlation peak is too wide), the mids time to tens of microseconds. Plans from those measurements are close to those from the assumed correlation. Listening back, the microphones confirm the plans where the PA's front leads, and disagree with the model in the relay zones (agreeing on a strong echo at 45–77 % of microphones beyond 100 m; since 2026-10-06 the model counts every loudspeaker over the night's noise, and only what arrives while the microphone listens).
 
 ### 57.6 Still open
 
@@ -3200,6 +3201,7 @@ The countryside was then redrawn around a centre stage (400 devices 1.5 km aroun
 - **Rhythm across bands.** Relevance is relative per band, so the planner cannot weigh a far PA's bass rumble (seconds late) against a relayed speaker's mids. Reports would need each band's level above the noise.
 - **The ceiling.** 1.5 s keeps delays short but puts the PA's late copy against speakers 0.6–1.5 km out wherever it still carries; a longer ceiling there, or a gentler ramp from the wavefront to the plateau, remains to be compared by ear.
 - **Dense crowds** (§51.5) remain: lowering keeps friends' phones playing but does not align them.
+- **Pre-echoes from the clamps.** The ceiling and the plateau put far speakers at one of two instants, and the step between them plays some speakers before sound from their neighbours (or the host) reaches their listeners: §59.
 
 <a id="level-regulation"></a>
 
@@ -3249,20 +3251,169 @@ Regulation runs once timing is settled (it moves no delay and no state). Lowerin
 
 ### 58.6 An echo guard at zone edges (option)
 
-Evening levels between incoherent neighbours makes them alike, which is what an echo needs (two copies within 10 dB, over 50 ms apart). The option `levelEchoGuard` judges every zone edge: a source farther than $r_k$ arrives anywhere within $\pm r_k/c$ of its arrival at the microphone, the speaker's own loudspeaker $r_k/c$ later; going down from the loudest, one that may land more than 50 ms off a louder one kept there is cut to 10 dB under the loudest, and the loudest yields under the host. It is off by default: on the plain it takes strong echoes over the whole party ground from 76 % to 64 % and at 30 m from the speakers from 70 % to 61 %, but none at 5 m, where most listeners stand.
+Evening levels between incoherent neighbours makes them alike, which is what an echo needs (two copies within 10 dB, over 50 ms apart). The option `levelEchoGuard` judges every zone edge: a source farther than $r_k$ arrives anywhere within $\pm r_k/c$ of its arrival at the microphone, the speaker's own loudspeaker $r_k/c$ later; going down from the loudest, one that may land more than 50 ms off a louder one kept there is cut to 10 dB under the loudest, and the loudest yields under the host. It is off by default: on the plain it takes strong echoes 30 m from the speakers from 78 % to 76 %, but raises them 5 m away, where most listeners stand, from 40 % to 49 %, and leaves the party ground at 85–86 % ([`RESULTS.md`](../simulator/RESULTS.md#plain); with the 112 dB rig and phones beyond 250 m of a listener left out, it took the ground from 76 % to 64 % and 30 m from 70 % to 61 %).
 
 ### 58.7 What the simulator shows
 
 The plain (500 speakers within 1 km of the DJ set, whose modest 100 dB monitors are the reference point of propagation but not the loudest source, 220 on guests' loudspeakers, every owner at their own volume; [`simulator/RESULTS.md`](../simulator/RESULTS.md#plain), [`docs/graph`](graph/README.md)):
 
 - **The loud come down, the typical stay.** The party level is 61.0 dB at a zone's edge. PA tops' own level there falls from 73.1 to 65.2 dB (median volume −11.2 → −16.2 dB), columns' from 58.1 to 51.1 dB, boomboxes' from 65.4 to 58.3 dB, while phones on their own loudspeakers move 2 dB; the loudest phone's zone edge goes from 73.2 to 67.6 dB.
-- **An EQ, not only a volume.** The spread of a speaker's six bands at its zone's edge falls at the 90th percentile from 19.5 to 16.9 dB, and of what listeners 5 m from the speakers hear from 20.7 to 20.0 dB (median).
+- **An EQ, not only a volume.** The spread of a speaker's six bands at its zone's edge falls at the 90th percentile from 19.5 to 16.9 dB. The spread of everything listeners 5 m from the speakers hear rises from 15.1 to 17.2 dB (median), as far loud speakers that fill in a phone's missing bands come down (20.7 → 20.0 dB while phones beyond 250 m of a listener were left out).
 - **A modest DJ set leaves regulation more to do.** With a 112 dB rig (the plain until 2026-10-05) the PA carried within 40 dB out to 1 km and the relay guard muted the mid bands of most far speakers (at 1 kHz 239 of 402 playing speakers silent), so regulation acted on what remained. With the DJ's 100 dB monitors, and the DJ zone playing (PROTOCOL §10.7), 140 of 447 are silent at 1 kHz, and regulation takes 256 playing speakers down 1 dB or more in some band (195 with the rig).
-- **Echoes do not fall.** Strong echoes go from 37 to 36 % of the listeners 5 m from a speaker, but from 70 to 72 % at 30 m and from 76 to 81 % of the party ground (47–49 %, 70 % and 74–76 % with the 112 dB rig): lowering the loud ones evens levels between incoherent neighbours. Only dominance (one speaker 10 dB over the others where they could echo) removes those echoes, which is the echo guard's trade (§58.6) or fewer speakers.
-- **Elsewhere.** In the garden every guest is regulated (the boombox with the flow 6–15 dB down per band) and the hill gains a microphone where the PA and a phone are now aligned (0.27 ms). In the countryside the same 313 phones play, 299 of them lowered in some band (263 before); strong echoes stay at 56 % of the party ground and those within 20 dB fall from 69 % to 65 %.
+- **Echoes barely fall.** Strong echoes go from 46 to 40 % of the listeners 5 m from a speaker and from 79 to 78 % at 30 m, and stay at 85 % of the party ground, with strong pre-echoes on 43–46 % of it (§59). Until 2026-10-06, with phones beyond 250 m of a listener left out, they read 37 → 36 %, 70 → 72 % and 76 → 81 % (47–49 %, 70 % and 74–76 % with the 112 dB rig). Lowering the loud ones evens levels between incoherent neighbours. Only dominance (one speaker 10 dB over the others where they could echo) removes those echoes, which is the echo guard's trade (§58.6) or fewer speakers.
+- **Elsewhere.** In the garden every guest is regulated (the boombox with the flow 6–15 dB down per band) and the hill gains a microphone where the PA and a phone are now aligned (0.27 ms). In the countryside the same 313 phones play, 299 of them lowered in some band (263 before); strong echoes stay at 56 % of the party ground and those within 20 dB fall from 69 % to 65 % (measured with the 300 m cutoff of §59.8; 63 % with every loudspeaker heard).
 
 ### 58.8 Still open
 
-- **Dominance as a target.** The echoes between zones need one speaker per area 10 dB over the others; the echo guard does it greedily at zone edges and costs echoes near speakers. A target that elects leaders per area (§51) and caps followers under them is the next step.
+- **Dominance as a target.** The echoes between zones need one speaker per area 10 dB over the others; the echo guard does it greedily at zone edges and costs echoes near speakers. A target that elects leaders per area (§51) and caps followers under them is the next step. §59.4 shows why no timing can replace it: around every loop of speakers that hear each other, the lateness is fixed by geometry.
 - **Levels above the noise** in reports (a far listener's party level is bounded by the ambient), and tone targets other than the program's own balance (a dance floor wants more bass).
 - **Measured zones.** The zone radius comes from the nearest speaker; where people stand is not known. Listening microphones between zones (§57.6) would replace the model's spreading with measurements.
+
+<a id="causal-field"></a>
+
+## 59. The causal field: sound cones, echo conservation, and one-way audibility
+
+**Status: proposal.** Nothing here changes PROTOCOL §9–§10 yet. §56 and §57 borrow the cones of relativity: every emission spreads on its own sound cone, and every listener has its own "now". This section takes the rest of that picture seriously, the causal order between emissions, and adds what relativity has no counterpart for: relations that run one way only (power, aim, height, band, wind, and the ear's own arrow of time). It records a flaw of the relay field that the simulator now measures (§59.1), proves why some echoes cannot be timed away by any plan (§59.4), and proposes a planner that is computable from today's reports (§59.7).
+
+### 59.1 What the relay field does far from the DJ
+
+The relay field (§57) has two constants: the **ceiling** (1.5 s), where the host still carries, and the **plateau** (0.6 s), where it is faint. Each relay zone is anchored to one of them on its own, and most zones are one to three friends. So a large share of the far speakers sits at exactly one of two instants, whatever their place, power or aim, and the sound-front animations show the far party starting at once ([`docs/graph`](graph/README.md)):
+
+| Playing phones, countryside ([`RESULTS.md`](../simulator/RESULTS.md#countryside)) | 300–600 m | 600–900 m | 900–1 200 m | over 1 200 m |
+| --- | --- | --- | --- | --- |
+| At the 1.5 s ceiling | 17 | 55 | 38 | 18 |
+| At the 0.6 s plateau | 1 | 6 | 16 | 13 |
+| Median planned delay | 1.44 s | 1.50 s | 1.08 s | 1.00 s |
+
+That is 128 of the 355 playing phones at one instant and 36 at another; on the plain 62 of 447 sit at the ceiling.
+
+Two consequences follow:
+
+- **The delay surface is not monotone.** It rises on the host's cone to the ceiling around 500 m, stays there where the host still carries, and drops to the plateau where the host turns faint: 0.9 s within a few hundred metres, faster than sound crosses that distance. Beyond about 600 m a farther speaker often plays earlier.
+- **Pre-echoes.** A copy of the program that arrives more than 20 ms before the loudest sound at a listener is heard on its own. Backward masking covers only a few to about twenty milliseconds, and the louder sound comes second. With every loudspeaker heard ([`RESULTS.md`](../simulator/RESULTS.md)), strong pre-echoes (a copy within 10 dB of the loudest) cover 9 % of the festival's field (2 % with the PA alone), 28 % of the countryside's party ground with the relay field (21 % following the PA's wavefront), and 43 % of the plain's, with level regulation. Their causes sit on the two sides of §59.4's conserved lateness ([`docs/graph`](graph/README.md), "Countryside: pre-echoes"). Following the host's wavefront, most are the host heard first and a louder speaker's late copy second: a loud speaker heard upstream of itself (§59.3's upstream branch). With the relay field, most are a speaker heard first and the host, still the louder sound, second (speakers stopped at the ceiling or the plateau, ahead of its front), and the rest one speaker before a louder one (neighbouring relay zones shifted by different amounts). The relay guard (§57.3) cuts such a speaker to 13 dB under the host at the microphone. That threshold is the comb-filter rule for copies that arrive together (§51.2), not one for copies a second apart.
+
+The scenes' randomness is not the cause. Aims, powers and volumes are drawn per speaker and reach the planner through the measured relevances. The clamps are what ignore them.
+
+### 59.2 The causal order of two emissions
+
+Let speaker $i$ emit an event at $E_i$ and speaker $j$ at $E_j$, and let $\tau_{ij}$ be the travel time of $i$'s sound to $j$'s listeners (measured at $j$'s microphone). In the language of light cones the pair is one of three kinds:
+
+| Class | Condition | What listeners hear |
+| --- | --- | --- |
+| Timelike | $E_j-E_i>\tau_{ij}$ | $i$'s copy reaches $j$'s listeners before $j$ plays: a **pre-echo** there, if $i$ is audible there. |
+| Null | $E_j-E_i=\tau_{ij}$ | In step at $j$ (the follower of §51.3, the wavefront of §56.3); $j$'s copy arrives $\tau_{ij}+\tau_{ji}$ late at $i$. |
+| Spacelike | $\lvert E_j-E_i\rvert<\tau_{ij}$ | Each copy arrives late at the other's listeners, by $\tau_{ij}-(E_j-E_i)$ at $j$ and $\tau_{ji}+(E_j-E_i)$ at $i$. |
+
+The host's cone is null along every ray. A flat plateau is spacelike between any two speakers. The relay field's step from the ceiling to the plateau is timelike across it. Physics forbids none of these. The ear forbids one of them: a timelike pair in an audible direction is a pre-echo.
+
+### 59.3 The "hole" a speaker makes is a quadric
+
+Put the host at the origin and a speaker at distance $D$, playing on the host's front with a lead $\lambda\ge0$ (§56.3: $E_i=D/c-\lambda$). At a listener $\mathbf{x}$, its arrival minus the host's is
+
+$$
+z(\mathbf{x})=-\lambda+\frac{D+\|\mathbf{x}-\mathbf{s}_i\|-\|\mathbf{x}\|}{c}=-\lambda+\frac{D}{c}\,(1-\cos\nu),
+$$
+
+where $\nu$ is the hyperbolic coordinate of the prolate spheroidal coordinates whose foci are the host and the speaker ($\|\mathbf{x}\|-\|\mathbf{x}-\mathbf{s}_i\|=D\cos\nu$). The deformation is constant on confocal hyperboloids (§6), and it has two branches:
+
+- **Downstream** (distance $u>0$ past the speaker along the ray, offset $v$ across it):
+  $$z\simeq-\lambda+\frac{v^2D}{2c\,u\,(u+D)}.$$
+  This is a parabolic channel: quadratic in $v$, in step (or $\lambda$ ahead) along the ray, late beside it. The channel where $z\le\varepsilon$ is $\lvert v\rvert\le\sqrt{2c(\varepsilon+\lambda)\,u(u+D)/D}$ wide: 3.8 m on each side 20 m past a speaker 500 m out at $\varepsilon=1$ ms, and 21 m at the 30 ms of fusion.
+- **Upstream** ($u<0$): $z\simeq-\lambda+2\lvert u\rvert/c$. This is a straight ramp, the late copy of §51.3 and §55.
+
+So the "hole" is neither a dip nor symmetric. It is a channel down the ray and a cone rising behind the speaker. It carries the speaker's energy share (§51.1), which falls off on other surfaces (§59.5). The waves of the appointment field (§56.2, §57.1) are energy-weighted sums of these quadrics.
+
+### 59.4 Echo conservation
+
+Write the **lateness** of $i$ at $j$'s listeners as $\ell_{i\to j}=E_i+\tau_{ij}-E_j$: positive for a late copy, negative for an early one. Around any closed walk of audible arrivals $i_1\to i_2\to\cdots\to i_m\to i_1$, the emissions cancel:
+
+$$
+\boxed{\sum_{k=1}^{m}\ell_{i_k\to i_{k+1}}=\sum_{k=1}^{m}\tau_{i_ki_{k+1}}},
+$$
+
+whatever the plan. In particular, for two speakers that hear each other:
+
+$$
+\boxed{\ell_{i\to j}+\ell_{j\to i}=\tau_{ij}+\tau_{ji}}\qquad(=2d_{ij}/c\ \text{in still air}).
+$$
+
+The emissions are a potential, the latenesses are its differences plus a fixed term, and loop sums do not depend on the potential. This is the flux of a gauge field through a loop: a plan chooses where the lateness goes, never how much there is. The "hole" goes up and down: what a speaker gains in step downstream it pays upstream. Three consequences:
+
+1. **Speakers that hear each other both ways, more than about 17 m apart, echo on one side.** With an echo threshold of 50 ms on both sides, $2d/c\le0.1$ s, so $d\le17$ m; for 1 ms alignment, 34 cm. Beyond that, one direction must be made inaudible there (masked by level, per band), or one of them must be silent. No timing does it. This is why the echoes between relay zones and on the plain do not fall (§57.6, §58.7). Dominance is not one option among several: it is the only control that acts on the invariant.
+2. **Causality is free; alignment is not.** Forbidding pre-echoes means $\ell_{i\to j}\ge-\lambda$ for every audible arrival, that is $E_j-E_i\le\tau_{ij}+\lambda$. This is a system of difference constraints whose loops all have non-negative sums ($\sum\tau+m\lambda\ge0$), so it is always feasible: equal emissions satisfy it. With the host's emission fixed and delivery windows, it fails only for speakers whose program cannot arrive before the host's sound (`late`, as today). Forbidding late echoes ($\ell\le\varepsilon$) is infeasible on any loop longer than $m\,c\,\varepsilon$.
+3. **The latest causal schedule is the host's cone through the audible graph:** $E_j\le\min_{\text{paths }h\to j}\sum(\tau+\lambda)$. Following the wavefront is the null limit. Anything earlier is allowed, as long as no audible arrival becomes timelike.
+
+### 59.5 Two geometries on one pair
+
+For speakers $i$ and $j$ and a listener at distances $r_i$ and $r_j$:
+
+$$
+\Delta t_{ij}=E_i-E_j+\frac{r_i-r_j}{c},\qquad
+\Delta L_{ij,b}=P_{ib}-P_{jb}+D_{ib}-D_{jb}-20\log_{10}\frac{r_i}{r_j}-\alpha_b\,(r_i-r_j),
+$$
+
+with $P$ the levels at 1 m, $D$ the patterns towards the listener and $\alpha_b$ the air's absorption in band $b$.
+
+- **Timing** is constant on hyperboloids: a difference of distances, the prolate spheroidal $\nu$.
+- **Level**, in free field, is constant on **Apollonius spheres**: a ratio of distances, the bipolar coordinate $\ln(r_i/r_j)$.
+- **A delay slides the first family and a gain the second.** The two families cross everywhere except on the line through the two speakers.
+
+So a pair's coherent region (a slab between two hyperboloids, §46.6) and its masked region (outside an Apollonius sphere around the quieter speaker) can each be moved, but not made to coincide. The region where the two are comparable and out of step is an Apollonius shell minus a hyperbolic slab.
+
+**Air absorption** adds a term of the timing family, $\alpha_b(r_i-r_j)$. At the countryside's 16 °C and 65 % humidity (ISO 9613-1, as the simulator computes it), $\alpha$ is 0.4 dB/km at 125 Hz, 4.2 dB/km at 1 kHz and 97 dB/km at 8 kHz. A copy with 300 m more path therefore loses 0.1, 1.3 and 29 dB.
+
+- **In the treble** the air itself masks long echoes, and dominance lines up with timing.
+- **In the bass and the low mids** dominance stays Apollonian and crosses timing.
+- **Each band has its own audibility graph:** dense and long-range in bands 0–2, sparse in band 5.
+- **Patterns and height make the graph directed.** $D_{ib}$ towards $j$ differs from $D_{jb}$ towards $i$, which bends each speaker's spheres differently, so "audible at" is a directed relation.
+
+### 59.6 What runs one way
+
+- **Level, always.** Power, aim, height and band make $i\to j$ audible while $j\to i$ is not. The planner's input is a directed graph per band; §56.4's intruder rule already looks at one direction at a time.
+- **Time, with wind.** In still air, travel times are reciprocal ($\tau_{ij}=\tau_{ji}$, the acoustic reciprocity theorem), temperature gradients included. Wind breaks this.
+  - Travel time becomes a Randers (Finsler) metric, as in Zermelo's navigation problem: $dt\simeq ds/c-\mathbf{w}\cdot d\mathbf{s}/c^2$, so $\tau_{ij}-\tau_{ji}\simeq-2\int\mathbf{w}\cdot d\mathbf{s}/c^2$. In a 5 m/s wind that is 86 ms over 1 km.
+  - Two-way ranging (§50) assumes reciprocity, and the clock offset it derives absorbs half the difference: $d\,w_\parallel/c^2$, 4.3 ms between phones 100 m apart in that wind, four times the 1 ms tolerance.
+  - One-way times measured against a synchronized clock carry no such bias, and the planner's rows are already one-way.
+  - Wind also refracts sound (louder downwind, a shadow upwind), which measured relevances include.
+  - The simulator has no wind yet.
+- **Perception: the precedence effect is an arrow of time.** A copy 1–30 ms after the first fuses with it even at nearly the same level, while a copy more than a few milliseconds before a louder sound is heard on its own.
+  - The planner's single symmetric tolerance $\varepsilon_t$ and fixed 12 dB masking threshold (§56.4) describe copies that arrive together.
+  - Copies further apart need a **masking kernel** $K(\Delta t)$: how loud a copy may be, against the loudest arrival, at lateness $\Delta t$ and still go unheard. It is asymmetric in sign.
+  - Proposed starting values, to be set by ear: −12 dB within ±1 ms (the comb ripple, §51.2); 0 dB from 1 to 30 ms late (fusion); −10 dB at 50–100 ms late; −20 dB beyond 300 ms late; −20 dB for any copy more than 5 ms early.
+- **Echoes off structures.** An image source leaves at its speaker's emission, so it is a parallel edge $i\to j$ with a longer $\tau$ and a level of its own. It can be aimed away from or attenuated, never retimed, and it enters echo conservation like any other edge.
+
+### 59.7 A planner on the causal field (proposal)
+
+Everything below uses only what reports carry today (one-way times, uncertainties, relevances, `bandLevelDb`). It costs about one shortest-path search per band: $O(E\log V)$, with $E\approx NK$ (§17).
+
+1. **A directed graph per band.** Add an edge $i\to j$ in band $b$ when $i$'s arrival at $j$'s microphone is within 20 dB of the loudest arrival there (the widest that $K$ lets matter).
+2. **The flow order.** Run a shortest-path search (Dijkstra) from the host over these edges with lengths $\tau_{ij}$. It gives each speaker its acoustic distance $T_j$ from the host: upstream and downstream without coordinates.
+3. **Cut against the flow, by level.**
+   - An edge $i\to j$ with $T_i>T_j$ runs upstream and carries the large lateness of §59.4's pair. It must be masked under $K$ at that lateness: $i$'s band $b$ is cut until masked at $j$ (§56.4's cut, judged with $K$ instead of 12 dB). If cutting $j$'s edge the other way costs less, that one is cut instead and the order is swapped locally.
+   - The cost is the decibels a speaker loses at its own listeners, weighted by its share there (§51.1).
+   - Longer loops are broken the same way: every backward edge relative to the flow order is cut. This is the usual heuristic for a minimum feedback arc set, with local swaps of the order to lower its cost.
+4. **Time what remains.** Use today's energy-weighted least squares (§56.2), plus a hard row $E_j\le E_i+\tau_{ij}+\lambda$ for every audible edge, so nothing plays timelike after something it can hear.
+   - On the directed acyclic graph left after step 3, one sweep in flow order suffices: $E_j=\operatorname{clamp}\big(\text{energy-weighted mean of }E_i+\tau_{ij}\text{ over its parents};\ m_j,\ \min_i(E_i+\tau_{ij}+\lambda)\big)$. This is the follower of §51.3 with many leaders.
+5. **Keep the budget without flat clamps.**
+   - **Precedence compression.** Let each downstream edge carry up to $W$ of lateness ($0\le\ell_{i\to j}\le W$, $W\approx20$–$30$ ms, where $K$ is 0 dB): $E_j=E_i+\tau_{ij}-W$ along the flow, never below $E_i-\tau_{ji}-\lambda$. The program's front then moves faster than sound, at $c/(1-cW/d)$ for hops $d$ apart: about twice $c$ for speakers 20 m apart, a quarter faster for 50 m. The field stays monotone outwards and never becomes timelike. By §59.4 the upstream edge's lateness grows by the same $W$, so the upstream copies must still be masked. Compression moves lateness into the window the ear forgives; it creates none.
+   - **Horizons**, where compression cannot meet the budget (speakers too sparse). A horizon is a closed band where the emission field steps down by $\Delta$: a double layer in the emission potential, allowed only where both of its sides are masked. Inner arrivals at outer listeners must be under $K(+\Delta)$ (late copies), and outer arrivals at inner listeners under $K(-\Delta)$ (early copies). Place it where the host and the inner speakers are faint in every band they would carry across. In the bass, where they rarely are, cut the outer speakers' bass and let the host's carry (the relay guard's rule, judged with $K$).
+   - **The relay field is the degenerate case:** infinite compression inside each zone, and a horizon wherever the host turns faint, with only the host's side of the step checked, at 13 dB.
+6. **Level regulation** (§58) runs afterwards, unchanged. Its "never unmask" check is then judged with $K$.
+
+### 59.8 What the simulator measures now
+
+Since 2026-10-06 the simulator measures what this section is about ([`simulator/AGENTS.md`](../simulator/AGENTS.md)):
+
+- **Pre-echoes.** At every listener, the loudest copy more than 20 ms before the loudest arrival, against it (`preEchoDb`). These appear in [`RESULTS.md`](../simulator/RESULTS.md) (the festival's field, the countryside's party ground and its groups, the plain's rings and ground) and in the maps (the festival, the countryside and the plain; the hill's and the garden's captions count them).
+- **No distance cutoff.** A phone's loudspeaker is left out of a listening point only when even its loudest possible copy there stays under the ambient noise in a critical band. Before, every phone beyond 150–300 m was left out of the maps and figures, guests' PA tops and subwoofers included, and with them most of their echoes. With every loudspeaker heard, strong echoes in the countryside following the PA's wavefront cover 58 % of the party ground instead of 25 %, and on the plain 85 % instead of 76–81 %.
+- **Fronts with their aim.** The sound-front animations draw each speaker's front fading out at its reach in each direction, through its pattern and the air. Speakers playing only their mids and treble (phones, and every speaker the relay guard cut in the bass) show their aim; a PA top's bass carries all around.
+- **The clamps.** `RESULTS.md` counts, per distance band, the speakers held at the ceiling and at the plateau.
+
+### 59.9 Still open
+
+- **$K$'s values,** set by ear with music. Dance music fuses differently from a classical excerpt, and a beat repeats.
+- **Wind in the simulator** (a Randers metric on paths, and refraction), to measure what two-way ranging and the planner's reciprocal assumptions cost.
+- **The planner itself:** a prototype of §59.7 behind an option in `node/src/spatial`, compared with the relay field on the festival, the countryside and the plain (pre-echoes, strong echoes, speakers playing, longest delay).
+- **Where a horizon may run** when the host's bass carries everywhere (the countryside's 124 dB PA): cut far speakers' bass, or accept a longer budget there.
+- **What the planner knows.** It cannot mask what no microphone hears. Calibration ranges guests' loudspeakers to about 150 m (the simulator's oracle), while a PA top carries a kilometre. Timing them from the program, as the PA is timed (§57.5), would extend the graph.
+- **Groups of friends** (§51.5) are loops shorter than the fusion window. Under $K$ they do not echo; they comb, so the group decision stays a matter of level.

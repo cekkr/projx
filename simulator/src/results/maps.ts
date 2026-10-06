@@ -14,7 +14,8 @@ import { capabilitiesOf } from '../party/alignment.ts';
 import { arrivalsAt, metricsFor, playbackGainDb, PROGRAM_FREQUENCY_HZ, toneAt, type Playback } from '../world/field.ts';
 import { festivalScene } from '../world/festival.ts';
 import { gardenScene } from '../world/garden.ts';
-import { isPrimary, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';
+import { devicePosition, directivityDb, isPrimary, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';
+import { airAbsorptionDbPerMeter } from '../world/atmosphere.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, LISTENER_HEIGHT_M, hillScene, scaleClockSync, sumDb, type Device, type Scene } from '../world/scene.ts';
 import { PLAIN_PHONES, PLAIN_RANGE_M } from '../world/plain.ts';
 import { PLAIN_PLANNERS, plainRound } from './plain.ts';
@@ -71,6 +72,9 @@ function ramp(stops: Stops, value: number): Rgb {
 /** The dashboard's overlays (web/dashboard.js), with the same stops. */
 const SPREAD: Stops = [[0, GREEN], [2, YELLOW], [10, RED]];
 const ECHO: Stops = [[-20, YELLOW], [0, RED]];
+/** A copy more than 20 ms before the loudest arrival, against it (a pre-echo, P2P §59). */
+const MAGENTA: Rgb = [232, 121, 249];
+const PRE_ECHO: Stops = [[-20, [129, 140, 248]], [0, MAGENTA]];
 const LEVEL: Stops = [[50, BLUE], [80, GREEN], [100, YELLOW], [115, RED]];
 const TONE: Stops = [[-30, BLUE], [-12, SLATE], [0, GREEN], [12, YELLOW]];
 /** Level a set of speakers adds over the PA alone, dB. */
@@ -105,41 +109,79 @@ function frontWeight(levelDb: number, loudestDb: number): number {
   return (1 - 10 ** ((FRONT_FLOOR_DB - levelDb) / 20)) * 10 ** ((levelDb - loudestDb) / 40);
 }
 
+/** Directions a speaker's front is measured in around its loudspeaker: 5° apart, clockwise from north. */
+export const FRONT_DIRECTIONS = 72;
+
 /**
- * A playing device's level at 1 m on axis under its plan, all six §9 bands together (each at its centre,
- * after its loudspeaker's response and its plan's band gain), dB SPL; null when every band is muted. A
- * speaker the relay guard silenced in the mids still shows the treble it plays.
+ * How far a playing device's front carries in each direction (FRONT_DIRECTIONS of them), metres: where
+ * its level at a listener's height, all six §9 bands together under its plan (each at its centre, after
+ * its loudspeaker's response and its plan's band gain, its pattern towards that direction, spreading and
+ * air absorption), falls to FRONT_FLOOR_DB. So a horn carries far along its axis and little behind, a
+ * boombox turned back at the stage carries back, and a phone lying face up a little all around. Free
+ * field: the terrain and structures shape only the fronts drawn per cell (the PA's and the echoes).
  */
-function sourceLevelDb(device: Device, play: Playback): number | null {
+export function frontReach(scene: Scene, device: Device, play: Playback): Float64Array {
   const source = sourceOf(device);
+  const from = devicePosition(scene, source);
   const bands = ORACLE_BAND_HZ.flatMap((hz) => {
     const gain = playbackGainDb(play, hz);
-    return gain === null ? [] : [source.programLevelDb + speakerResponseDb(source, hz) + gain];
+    return gain === null ? [] : [{ hz, levelDb: source.programLevelDb + speakerResponseDb(source, hz) + gain, alpha: airAbsorptionDbPerMeter(hz, scene.air.temperatureC, scene.air.humidityPercent) }];
   });
-  return bands.length ? sumDb(bands) : null;
+  const reach = new Float64Array(FRONT_DIRECTIONS);
+  for (let k = 0; k < FRONT_DIRECTIONS; k++) {
+    const azimuth = (2 * Math.PI * k) / FRONT_DIRECTIONS;
+    // A listener 20 m away that way, at a listener's height over the ground under the loudspeaker.
+    const toward = { x: from.x + 20 * Math.sin(azimuth), y: from.y + 20 * Math.cos(azimuth), z: from.z - source.above + LISTENER_HEIGHT_M };
+    const levels = bands.map((band) => ({ ...band, levelDb: band.levelDb + directivityDb(source, from, toward, band.hz) }));
+    const at = (r: number) => sumDb(levels.map((band) => band.levelDb - 20 * Math.log10(r) - band.alpha * r));
+    if (!(at(1) > FRONT_FLOOR_DB)) continue;
+    let hi = 2;
+    while (at(hi) > FRONT_FLOOR_DB && hi < 100_000) hi *= 2;
+    let lo = hi / 2;
+    for (let i = 0; i < 30; i++) {
+      const mid = Math.sqrt(lo * hi);
+      if (at(mid) > FRONT_FLOOR_DB) lo = mid;
+      else hi = mid;
+    }
+    reach[k] = lo;
+  }
+  return reach;
 }
 
-/** How far a source of this level at 1 m carries its front in free field (to FRONT_FLOOR_DB), metres. */
-function frontReachM(levelAt1mDb: number): number {
-  return 10 ** ((levelAt1mDb - FRONT_FLOOR_DB) / 20);
+/** Every playing speaker's front reach per direction (`frontReach`), the PA's excepted. */
+function frontReaches(scene: Scene, playback: ReadonlyMap<string, Playback>): Map<string, Float64Array> {
+  return new Map(scene.devices.flatMap((device) => {
+    const play = playback.get(device.id);
+    return device.kind === 'phone' && play ? [[device.id, frontReach(scene, device, play)] as const] : [];
+  }));
+}
+
+/**
+ * A speaker's front `travelledM` from its loudspeaker at (x, y) on the map: a ring growing at the speed of
+ * sound that fades out at its reach in each direction (`frontReach`), drawn `extraPx` wider.
+ */
+function frontRing(v: View, raster: Raster, x: number, y: number, travelledM: number, reach: Float64Array, extraPx = 0): void {
+  if (!(travelledM >= 0) || !reach.some((carry) => travelledM < carry)) return;
+  raster.ring(x, y, Math.max(1.5, travelledM / v.metresPerPixel + extraPx), CYAN, (angle) => {
+    // The ring's screen angle (0 east, π/2 south) as an azimuth clockwise from north.
+    const azimuth = Math.atan2(Math.cos(angle), -Math.sin(angle));
+    const k = ((Math.round((azimuth / (2 * Math.PI)) * FRONT_DIRECTIONS) % FRONT_DIRECTIONS) + FRONT_DIRECTIONS) % FRONT_DIRECTIONS;
+    const carry = reach[k]!;
+    return travelledM < carry ? FRONT_ALPHA * (1 - travelledM / carry) : 0;
+  }, 1);
 }
 
 /**
  * Every playing speaker's front (not the PA's) as a ring around its loudspeaker growing at the speed of
- * sound from when it plays, fading out at its reach: crisp at any map scale, as far as its power, its
- * owner's volume and its plan carry it.
+ * sound from when it plays, fading out at its reach in each direction: crisp at any map scale, as far
+ * as its power, its owner's volume, its plan and its aim carry it.
  */
-function speakerRings(v: View, raster: Raster, playback: ReadonlyMap<string, Playback>, t: number): void {
+function speakerRings(v: View, raster: Raster, playback: ReadonlyMap<string, Playback>, reaches: ReadonlyMap<string, Float64Array>, t: number): void {
   for (const [id, play] of playback) {
-    const device = v.scene.devices.find((entry) => entry.id === id)!;
-    if (device.kind === 'pa') continue;
-    const level = sourceLevelDb(device, play);
-    if (level === null) continue;
-    const reach = frontReachM(level);
-    const travelled = (t - play.delayS - play.timingErrorS) * 343;
-    if (!(travelled >= 0 && travelled < reach)) continue;
-    const source = sourceOf(device);
-    raster.ring(v.toX(source.x), v.toY(source.y), Math.max(1.5, travelled / v.metresPerPixel), CYAN, FRONT_ALPHA * (1 - travelled / reach), 1);
+    const reach = reaches.get(id);
+    if (!reach) continue;
+    const source = sourceOf(v.scene.devices.find((entry) => entry.id === id)!);
+    frontRing(v, raster, v.toX(source.x), v.toY(source.y), (t - play.delayS - play.timingErrorS) * 343, reach);
   }
 }
 
@@ -196,7 +238,7 @@ interface Grid {
   values: Float64Array;
 }
 
-type Metric = 'spreadMs' | 'echoDb' | 'levelDb' | 'toneDb';
+type Metric = 'spreadMs' | 'echoDb' | 'preEchoDb' | 'levelDb' | 'toneDb';
 
 /** Where no late copy arrives: far under the echo overlay's −20 dB, so its edges interpolate. */
 const NO_ECHO_DB = -60;
@@ -216,7 +258,7 @@ function grid(scene: Scene, playback: ReadonlyMap<string, Playback>, metric: Met
         const arrivals = arrivalsAt(scene, playback, point);
         value = arrivals.length ? metricsFor(arrivals)[metric] : NaN;
       }
-      values[j * nx + i] = Number.isFinite(value) ? value : metric === 'echoDb' && !Number.isNaN(value) ? NO_ECHO_DB : NaN;
+      values[j * nx + i] = Number.isFinite(value) ? value : (metric === 'echoDb' || metric === 'preEchoDb') && !Number.isNaN(value) ? NO_ECHO_DB : NaN;
     }
   }
   return { nx, ny, values };
@@ -445,9 +487,8 @@ function figure(heading: string, v: View, panels: readonly PanelSpec[], legend: 
   return raster;
 }
 
-function colorBar(stops: Stops, from: number, to: number, ticks: readonly number[], unit: string, label: string) {
+function colorBar(stops: Stops, from: number, to: number, ticks: readonly number[], unit: string, label: string, width = 260) {
   return (raster: Raster, x: number, y: number) => {
-    const width = 260;
     for (let i = 0; i < width; i++) raster.rect(x + i, y, 1, 12, ramp(stops, from + ((to - from) * i) / (width - 1)));
     for (const tick of ticks) {
       const tx = x + ((tick - from) / (to - from)) * (width - 1);
@@ -490,6 +531,7 @@ function mapPanel(p: Planned, field: Grid, color: (value: number) => [Rgb, numbe
 
 const spreadColor = (value: number): [Rgb, number] => [ramp(SPREAD, value), 0.6];
 const echoColor = (value: number): [Rgb, number] | null => (value < -20 ? null : [ramp(ECHO, value), (60 + (140 * (value + 20)) / 20) / 255]);
+const preEchoColor = (value: number): [Rgb, number] | null => (value < -20 ? null : [ramp(PRE_ECHO, value), (60 + (140 * (value + 20)) / 20) / 255]);
 const levelColor = (value: number): [Rgb, number] => [ramp(LEVEL, value), 0.55];
 const toneColor = (value: number): [Rgb, number] => [ramp(TONE, value), 0.6];
 const addedColor = (value: number): [Rgb, number] | null => (value < 0.5 ? null : [ramp(ADDED, value), Math.min(0.8, 0.25 + value / 12)]);
@@ -526,6 +568,7 @@ function hillMaps(hill: Planned): MapImage[] {
   const pa = onlyPa(scene, hill.playback);
   const spread = { none: grid(scene, none, 'spreadMs', nx, ny), estimated: grid(scene, estimated, 'spreadMs', nx, ny), planned: grid(scene, hill.playback, 'spreadMs', nx, ny) };
   const echo = { none: grid(scene, none, 'echoDb', nx, ny), planned: grid(scene, hill.playback, 'echoDb', nx, ny), pa: grid(scene, pa, 'echoDb', nx, ny) };
+  const preEcho = { none: grid(scene, none, 'preEchoDb', nx, ny), planned: grid(scene, hill.playback, 'preEchoDb', nx, ny), pa: grid(scene, pa, 'preEchoDb', nx, ny) };
   const level = { pa: grid(scene, pa, 'levelDb', nx, ny), estimated: grid(scene, estimated, 'levelDb', nx, ny), planned: grid(scene, hill.playback, 'levelDb', nx, ny) };
   const added = { estimated: difference(level.estimated, level.pa), planned: difference(level.planned, level.pa) };
   const phonesIn = (playback: ReadonlyMap<string, Playback>) => [...playback.keys()].filter((id) => id !== 'pa').join(', ');
@@ -546,7 +589,7 @@ function hillMaps(hill: Planned): MapImage[] {
     },
     {
       file: 'hill-echo.png', title: 'Hill: echo risk',
-      caption: `A copy of the program more than 50 ms after the first, within 20 dB of the loudest (yellow −20 dB, red 0 dB). Strong echoes (within 10 dB) cover ${echoes(echo.pa)} of the hill with the PA alone, ${echoes(echo.none)} with every phone playing at once, and ${echoes(echo.planned)} with the §9 plans.`,
+      caption: `A copy of the program more than 50 ms after the first, within 20 dB of the loudest (yellow −20 dB, red 0 dB). Strong echoes (within 10 dB) cover ${echoes(echo.pa)} of the hill with the PA alone, ${echoes(echo.none)} with every phone playing at once, and ${echoes(echo.planned)} with the §9 plans. Strong pre-echoes (a copy within 10 dB more than 20 ms before the loudest, so the louder sound comes second, P2P §59): ${echoes(preEcho.pa)}, ${echoes(preEcho.none)} and ${echoes(preEcho.planned)}.`,
       bytes: encodePng(figure('HILL: ECHO RISK', v, [
         { title: `PA ALONE (STRONG: ${echoes(echo.pa)})`, draw: mapPanel(hill, echo.pa, echoColor) },
         { title: `NO ALIGNMENT (${echoes(echo.none)})`, draw: mapPanel(hill, echo.none, echoColor) },
@@ -643,6 +686,7 @@ function gardenMaps(garden: Planned, delaysOnly: Planned): MapImage[] {
   const [nx, ny] = [90, 78];
   const pa = onlyPa(scene, garden.playback);
   const echo = { pa: grid(scene, pa, 'echoDb', nx, ny), delaysOnly: grid(scene, delaysOnly.playback, 'echoDb', nx, ny), planned: grid(scene, garden.playback, 'echoDb', nx, ny) };
+  const preEcho = { pa: grid(scene, pa, 'preEchoDb', nx, ny), delaysOnly: grid(scene, delaysOnly.playback, 'preEchoDb', nx, ny), planned: grid(scene, garden.playback, 'preEchoDb', nx, ny) };
   const level = { pa: grid(scene, pa, 'levelDb', nx, ny), planned: grid(scene, garden.playback, 'levelDb', nx, ny) };
   const echoes = (field: Grid) => pct(share(field, (value) => value >= -10));
   const playing = (p: Planned) => [...p.playback.keys()].filter((id) => id !== 'pa');
@@ -650,7 +694,7 @@ function gardenMaps(garden: Planned, delaysOnly: Planned): MapImage[] {
   const images: MapImage[] = [
     {
       file: 'garden-echo.png', title: 'Garden: guests\' loudspeakers and echoes',
-      caption: `Strong echoes (a copy over 50 ms late within 10 dB) with the PA alone (${echoes(echo.pa)} of the garden), with the planner's delays only (\`equalize: false\`: ${playing(delaysOnly).join(', ') || 'no guest'} playing, ${echoes(echo.delaysOnly)}), and with the appointment field and per-band equalization (${playing(garden).join(', ') || 'no guest'} playing, band cuts on ${cuts.join(', ') || 'none'}: ${echoes(echo.planned)}). The first §9 slice, with neither the echo guard nor equalization, planned six guests and left strong echoes on about 69 % (see simulator/AGENTS.md).`,
+      caption: `Strong echoes (a copy over 50 ms late within 10 dB) with the PA alone (${echoes(echo.pa)} of the garden), with the planner's delays only (\`equalize: false\`: ${playing(delaysOnly).join(', ') || 'no guest'} playing, ${echoes(echo.delaysOnly)}), and with the appointment field and per-band equalization (${playing(garden).join(', ') || 'no guest'} playing, band cuts on ${cuts.join(', ') || 'none'}: ${echoes(echo.planned)}). Strong pre-echoes (a copy within 10 dB more than 20 ms before the loudest, P2P §59): ${echoes(preEcho.pa)}, ${echoes(preEcho.delaysOnly)} and ${echoes(preEcho.planned)}. The first §9 slice, with neither the echo guard nor equalization, planned six guests and left strong echoes on about 69 % (see simulator/AGENTS.md).`,
       bytes: encodePng(figure('GARDEN: ECHO RISK', v, [
         { title: `PA ALONE (STRONG: ${echoes(echo.pa)})`, draw: mapPanel(garden, echo.pa, echoColor) },
         { title: `DELAYS ONLY (${echoes(echo.delaysOnly)})`, draw: mapPanel(delaysOnly, echo.delaysOnly, echoColor) },
@@ -789,6 +833,57 @@ function surfacePanel(v: View, field: Grid, clampMs: number): Raster {
 
 // ---- the festival --------------------------------------------------------------------------------
 
+// ---- late and early copies ------------------------------------------------------------------------
+
+/**
+ * Late copies (the echo: over 50 ms after the first) and early ones (the pre-echo: over 20 ms before the
+ * loudest, P2P §59) at 1 kHz with reflections, against the loudest arrival, on an nx × ny grid, where the
+ * loudest reaches `audibleDb`; NaN elsewhere.
+ */
+function copyGrids(scene: Scene, playback: ReadonlyMap<string, Playback>, nx: number, ny: number, audibleDb: number): { echo: Grid; pre: Grid } {
+  const { bounds } = scene.terrain;
+  const echo = new Float64Array(nx * ny).fill(NaN);
+  const pre = new Float64Array(nx * ny).fill(NaN);
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const point = onGround(scene.terrain, bounds.minX + ((i + 0.5) / nx) * (bounds.maxX - bounds.minX), bounds.minY + ((j + 0.5) / ny) * (bounds.maxY - bounds.minY), LISTENER_HEIGHT_M);
+      const metrics = metricsFor(arrivalsAt(scene, playback, point));
+      if (!(metrics.levelDb >= audibleDb)) continue;
+      echo[j * nx + i] = Number.isFinite(metrics.echoDb) ? metrics.echoDb : NO_ECHO_DB;
+      pre[j * nx + i] = Number.isFinite(metrics.preEchoDb) ? metrics.preEchoDb : NO_ECHO_DB;
+    }
+  }
+  return { echo: { nx, ny, values: echo }, pre: { nx, ny, values: pre } };
+}
+
+/** `field` on the party ground only (cells within PARTY_GROUND_M of a phone), NaN elsewhere. */
+function partyGroundOf(scene: Scene, field: Grid): Grid {
+  const { bounds } = scene.terrain;
+  const phones = scene.devices.filter((device) => device.kind === 'phone');
+  return { ...field, values: field.values.map((value, k) => {
+    const x = bounds.minX + ((k % field.nx) + 0.5) / field.nx * (bounds.maxX - bounds.minX);
+    const y = bounds.minY + (Math.floor(k / field.nx) + 0.5) / field.ny * (bounds.maxY - bounds.minY);
+    return phones.some((device) => Math.hypot(device.x - x, device.y - y) <= PARTY_GROUND_M) ? value : NaN;
+  }) };
+}
+
+/** A late- or early-copy overlay, with every device coloured by its planner state. */
+const copiesPanel = (states: ReadonlyMap<string, string>, field: Grid, color: (value: number) => [Rgb, number] | null, scaleM: number) => (w: View) => {
+  const raster = terrain(w);
+  overlay(w, raster, field, color);
+  structures(w, raster);
+  devices(w, raster, { color: (id) => STATE_COLORS[states.get(id) ?? 'unmeasured'] ?? MUTED, labels: false, radius: 1.5 });
+  scaleBar(w, raster, scaleM);
+  return raster;
+};
+
+/** Both copy colour bars side by side, each under its panel of a figure of two panels `width` wide. */
+const copiesLegend = (width: number) => (raster: Raster, x: number, y: number) => {
+  const bar = (label: string) => Math.min(260, width - textWidth(`DB  ${label}`) - 16);
+  colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY', bar('LATE COPY'))(raster, x, y);
+  colorBar(PRE_ECHO, -20, 0, [-20, -10, 0], 'DB', 'EARLY COPY', bar('EARLY COPY'))(raster, x + width + MARGIN, y);
+};
+
 function festivalMaps(festival: Planned): MapImage[] {
   const { scene } = festival;
   const v = view(scene, 480);
@@ -824,6 +919,19 @@ function festivalMaps(festival: Planned): MapImage[] {
       },
     }], legend, 'OFFLOAD OVER DATAGRAMS, 3 S BUDGET.')),
   }];
+  // Late and early copies over the field, with the plans and with the PA alone.
+  const copiesView = view(scene, 300);
+  const copies = copyGrids(scene, festival.playback, 90, 120, AUDIBLE_DB);
+  const paCopies = copyGrids(scene, onlyPa(scene, festival.playback), 90, 120, AUDIBLE_DB);
+  const strongOn = (field: Grid) => pct(share(partyGroundOf(scene, field), (value) => value >= -10));
+  images.push({
+    file: 'festival-echo.png', title: 'Festival: echoes and pre-echoes',
+    caption: `Late copies (left: a copy more than 50 ms after the first, within 20 dB of the loudest arrival; red within 10 dB) and early ones (right: a copy within 20 dB of the loudest that comes more than 20 ms before it, so the louder sound comes second, P2P §59; magenta within 10 dB) under the plans, at 1 kHz with reflections, where anything is heard above ${AUDIBLE_DB} dB. On the party ground (within ${PARTY_GROUND_M} m of a phone) strong echoes cover ${strongOn(copies.echo)} (${strongOn(paCopies.echo)} with the PA alone) and strong pre-echoes ${strongOn(copies.pre)} (${strongOn(paCopies.pre)}). Phones relaying at the 1.5 s ceiling play before the PA's front reaches them; where the PA is still the louder sound around them, its listeners hear the phone first and the PA second.`,
+    bytes: encodePng(figure('FESTIVAL: ECHOES AND PRE-ECHOES', copiesView, [
+      { title: `LATE COPIES (STRONG: ${strongOn(copies.echo)})`, draw: copiesPanel(festival.states, copies.echo, echoColor, 200) },
+      { title: `EARLY COPIES (STRONG: ${strongOn(copies.pre)})`, draw: copiesPanel(festival.states, copies.pre, preEchoColor, 200) },
+    ], copiesLegend(copiesView.width), 'AT 1 KHZ, WITH REFLECTIONS. DOTS: PLANNER STATE.')),
+  });
   // The PA's first arrival on a grid, then its front and every phone starting when it passes.
   const [nx, ny] = [160, 200];
   const arrival = paArrivalGrid(scene, pa.id, nx, ny);
@@ -832,12 +940,8 @@ function festivalMaps(festival: Planned): MapImage[] {
   const background = base(v);
   devices({ ...v, scene: { ...scene, devices: [pa] } }, background);
   const start = new Map([...festival.plan.delays].map(([id, delay]) => [id, delay + (festival.playback.get(id)?.timingErrorS ?? 0)]));
-  // How far each phone's front carries: its level at 1 m in every band it plays, after its plan's gains.
-  const reach = new Map(phones.map((phone) => {
-    const play = festival.playback.get(phone.id);
-    const level = play ? sourceLevelDb(phone, play) : null;
-    return [phone.id, level === null ? 0 : frontReachM(level)] as const;
-  }));
+  // How far each phone's front carries in each direction: every band it plays, after its plan's gains, and its aim.
+  const reach = frontReaches(scene, festival.playback);
   for (let t = 0; t <= 3.0001; t += step) {
     const raster = background.clone();
     frontLayer(v, raster, arrival, t, Math.max(FRONT_TRAIL_S, (0.9 * v.metresPerPixel * 2.5) / 343), AMBER);
@@ -848,9 +952,8 @@ function festivalMaps(festival: Planned): MapImage[] {
       const begin = start.get(phone.id);
       if (begin !== undefined && t >= begin) {
         // The front grows at the speed of sound and fades out where its level reaches the floor.
-        const travelled = (t - begin) * 343;
-        const carry = reach.get(phone.id) ?? 0;
-        if (travelled < carry) raster.ring(x, y, travelled / v.metresPerPixel + 2, CYAN, FRONT_ALPHA * (1 - travelled / carry), 1);
+        const carry = reach.get(phone.id);
+        if (carry) frontRing(v, raster, x, y, (t - begin) * 343, carry, 2);
         raster.disc(x, y, 3, CYAN);
       } else {
         raster.disc(x, y, 2.5, STATE_COLORS[state] ?? MUTED, state === 'late' || state === 'infeasible' || state === 'excluded' ? 1 : 0.45);
@@ -861,7 +964,7 @@ function festivalMaps(festival: Planned): MapImage[] {
   }
   images.push({
     file: 'festival-wavefront.gif', title: 'Festival: playing on the wavefront',
-    caption: "The PA\'s sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan), its own front growing at the speed of sound and fading out where its level (its loudspeaker, its owner\'s volume, its plan\'s band gains) falls to 60 dB. Near the stage phones start as the front passes them; beyond about 500 m they start at 1.5 s at the latest (the relay field, P2P §57), ahead of the front, with the bands the PA still carries there cut, and the parking lot relays at 0.6 s. Phones in the live zone stay orange (late: the PA covers them).",
+    caption: "The PA\'s sound front leaving the stage (amber) and each phone starting to play at its planned delay (cyan), its own front growing at the speed of sound and fading out where its level (its loudspeaker, its owner\'s volume, its plan\'s band gains, and its aim and pattern in each direction) falls to 60 dB. Near the stage phones start as the front passes them; beyond about 500 m they start at 1.5 s at the latest (the relay field, P2P §57), ahead of the front, with the bands the PA still carries there cut, and the parking lot relays at 0.6 s. Phones in the live zone stay orange (late: the PA covers them).",
     bytes: encodeGif(frames, 10, 250),
   });
   return images;
@@ -971,11 +1074,28 @@ const heardOf = (echoDb: number | undefined): Heard =>
   echoDb === undefined ? 'none' : echoDb >= -10 ? 'strong' : echoDb >= -20 ? 'echo' : 'clean';
 
 /** The local now (s), the echo (dB), and the level (dB) on an nx × ny grid; NaN where nothing is audible. */
-function countryGrids(scene: Scene, playback: ReadonlyMap<string, Playback>, nx: number, ny: number): { now: Grid; echo: Grid; level: Grid } {
+/**
+ * Where a strong pre-echo is heard, what comes first: 0 the PA before a louder speaker's copy (a speaker
+ * heard upstream of itself, over the PA), 1 a speaker before the PA, still the louder sound (a speaker
+ * ahead of its front), 2 a speaker before a louder speaker.
+ */
+function preEchoKind(arrivals: ReturnType<typeof arrivalsAt>, paId: string): number {
+  let loudest = arrivals[0]!;
+  for (const arrival of arrivals) if (arrival.levelDb > loudest.levelDb) loudest = arrival;
+  let early = loudest;
+  for (const arrival of arrivals) {
+    if (loudest.timeS - arrival.timeS > 0.02 && arrival.levelDb >= loudest.levelDb - 10 && (early === loudest || arrival.levelDb > early.levelDb)) early = arrival;
+  }
+  return early.deviceId === paId ? 0 : loudest.deviceId === paId ? 1 : 2;
+}
+
+function countryGrids(scene: Scene, playback: ReadonlyMap<string, Playback>, nx: number, ny: number): { now: Grid; echo: Grid; pre: Grid; preKind: Grid; level: Grid } {
   const { bounds } = scene.terrain;
   const pa = scene.devices.find((device) => device.kind === 'pa')!;
   const now = new Float64Array(nx * ny).fill(NaN);
   const echo = new Float64Array(nx * ny).fill(NaN);
+  const pre = new Float64Array(nx * ny).fill(NaN);
+  const preKind = new Float64Array(nx * ny).fill(NaN);
   const level = new Float64Array(nx * ny).fill(NaN);
   for (let j = 0; j < ny; j++) {
     for (let i = 0; i < nx; i++) {
@@ -986,10 +1106,12 @@ function countryGrids(scene: Scene, playback: ReadonlyMap<string, Playback>, nx:
       const k = j * nx + i;
       level[k] = metrics.levelDb;
       echo[k] = Number.isFinite(metrics.echoDb) ? metrics.echoDb : NO_ECHO_DB;
+      pre[k] = Number.isFinite(metrics.preEchoDb) ? metrics.preEchoDb : NO_ECHO_DB;
+      if (metrics.preEchoDb >= -10) preKind[k] = preEchoKind(arrivals, pa.id);
       now[k] = localNow(arrivals, pa.id, playback.get(pa.id)?.timingErrorS ?? 0)?.nowS ?? NaN;
     }
   }
-  return { now: { nx, ny, values: now }, echo: { nx, ny, values: echo }, level: { nx, ny, values: level } };
+  return { now: { nx, ny, values: now }, echo: { nx, ny, values: echo }, pre: { nx, ny, values: pre }, preKind: { nx, ny, values: preKind }, level: { nx, ny, values: level } };
 }
 
 /** Faint rings every `stepM` around the PA, labelled in km. */
@@ -1192,6 +1314,7 @@ function frontsGif(
     return raster;
   });
   const phones = scene.devices.filter((device) => device.kind === 'phone' || device.kind === 'reference');
+  const reaches = plans.map((p) => frontReaches(scene, p.playback));
   const frames: Raster[] = [];
   for (let t = 0; t <= durationS + 1e-9; t += stepS) {
     frames.push(figure(heading, v, plans.map((p, m) => ({
@@ -1203,7 +1326,7 @@ function frontsGif(
             glow(raster, i, j, cells[m]![Math.min(ny - 1, Math.floor(((v.height - 1 - j) / v.height) * ny)) * nx + Math.min(nx - 1, Math.floor((i / v.width) * nx))]!, t, trailS);
           }
         }
-        speakerRings(v, raster, p.playback, t);
+        speakerRings(v, raster, p.playback, reaches[m]!, t);
         const heard = listens[m];
         devices(v, raster, {
           labels: false, radius: 1.5,
@@ -1273,6 +1396,8 @@ function countrysideMaps(program?: Program): MapImage[] {
     return `${quantile(values, 0.1).toFixed(2)}–${quantile(values, 0.9).toFixed(2)} s`;
   };
   const strong = (grid: Grid) => pct(share(ground(grid), (value) => value >= -10));
+  /** Of the party ground's strong pre-echoes, the share of one kind (`preEchoKind`). */
+  const kindShare = (grid: Grid, kind: number) => pct(share(ground(grid), (value) => value === kind));
   const [before, relay] = plans as [CountrysidePlan, CountrysidePlan];
   const [beforeGrid, relayGrid] = grids as [ReturnType<typeof countryGrids>, ReturnType<typeof countryGrids>];
   const nowBar = colorBar(NOW, 0, 4.5, [0, 0.6, 1, 1.5, 3, 4.5], 'S', 'WHEN THE PROGRAM REACHES A LISTENER');
@@ -1298,7 +1423,7 @@ function countrysideMaps(program?: Program): MapImage[] {
     },
     {
       file: 'countryside-echo.png', title: 'Countryside: echoes',
-      caption: `Echo risk (a copy more than 50 ms after the first, within 20 dB; red within 10 dB) where anything is heard above ${AUDIBLE_DB} dB. On the party ground (within ${PARTY_GROUND_M} m of a phone) strong echoes cover ${strong(beforeGrid.echo)} before and ${strong(relayGrid.echo)} with the relay field: far more speakers play, and between relay zones, or between groups that no microphone hears together, their copies arrive up to their distance over c apart. Timing cannot remove those (only one source's cone is consistent everywhere); level targets between zones (P2P §19–§22) are the next step. The hamlets' facades add their own reflections.`,
+      caption: `Echo risk (a copy more than 50 ms after the first, within 20 dB; red within 10 dB) where anything is heard above ${AUDIBLE_DB} dB. On the party ground (within ${PARTY_GROUND_M} m of a phone) strong echoes cover ${strong(beforeGrid.echo)} following the PA's wavefront and ${strong(relayGrid.echo)} with the relay field (of them, strong pre-echoes ${strong(beforeGrid.pre)} and ${strong(relayGrid.pre)}: see the next map). Following the wavefront, the few loud far speakers that play are in step downstream and late upstream of themselves, over most of the party; with the relay field far more speakers play, and between relay zones, or between groups that no microphone hears together, their copies arrive up to their distance over c apart. Timing cannot remove those: around any loop of speakers that hear each other the lateness is fixed by geometry (P2P §59.4). Level, dominance between zones, is the next step. The hamlets' facades add their own reflections.`,
       bytes: encodePng(figure('COUNTRYSIDE: ECHO RISK', v, plans.map((p, m) => ({
         title: p.label.toUpperCase(),
         draw: (w: View) => {
@@ -1310,6 +1435,14 @@ function countrysideMaps(program?: Program): MapImage[] {
           return raster;
         },
       })), colorBar(ECHO, -20, 0, [-20, -10, 0], 'DB', 'LATE COPY AGAINST THE LOUDEST ARRIVAL'), 'AT 1 KHZ, WITH REFLECTIONS.')),
+    },
+    {
+      file: 'countryside-preecho.png', title: 'Countryside: pre-echoes',
+      caption: `Early copies: a copy within 20 dB of the loudest arrival that comes more than 20 ms before it (magenta within 10 dB), so the louder sound comes second and the earlier one is heard on its own (P2P §59), where anything is heard above ${AUDIBLE_DB} dB. On the party ground strong pre-echoes cover ${strong(beforeGrid.pre)} following the PA's wavefront and ${strong(relayGrid.pre)} with the relay field, from opposite sides of the same conserved lateness (P2P §59.4). Following the wavefront, ${kindShare(beforeGrid.preKind, 0)} of them are the PA heard first and a louder speaker's late copy second: a loud speaker heard upstream of itself, where it is in step only downstream. With the relay field, ${kindShare(relayGrid.preKind, 1)} are a speaker heard first and the PA, still the louder sound, second (speakers stopped at the 1.5 s ceiling or the 0.6 s plateau play before its front reaches them), and ${kindShare(relayGrid.preKind, 2)} one speaker before a louder one (neighbouring zones shifted by different amounts: where the PA turns faint the delay falls 0.9 s in a few hundred metres, faster than sound travels it).`,
+      bytes: encodePng(figure('COUNTRYSIDE: PRE-ECHOES', v, plans.map((p, m) => ({
+        title: p.label.toUpperCase(),
+        draw: copiesPanel(p.states, grids[m]!.pre, preEchoColor, 500),
+      })), colorBar(PRE_ECHO, -20, 0, [-20, -10, 0], 'DB', 'EARLY COPY AGAINST THE LOUDEST ARRIVAL'), 'AT 1 KHZ, WITH REFLECTIONS. DOTS: PLANNER STATE.')),
     },
   ];
   if (listens.every(Boolean)) {
@@ -1332,7 +1465,7 @@ function countrysideMaps(program?: Program): MapImage[] {
   }
   images.push({
     file: 'countryside-fronts.gif', title: `Countryside: sound fronts over ${COUNTRYSIDE_RANGE_M / 1000} km, until they fade`,
-    caption: `From the DJ's beat until the last copy that still matters has passed (${fronts.durationS.toFixed(1)} s): the PA's front (amber) leaving the centre stage, every speaker's (cyan) starting at its planned delay, and their echoes off the hamlets and the farm (red), wherever each is within 20 dB of the loudest arrival and anything is heard above ${AUDIBLE_DB} dB. A front stops glowing where it is masked or too quiet to matter. Following the PA's wavefront, speakers start as its front reaches them and nothing plays past the budget; with the relay field the far party starts around 0.6 s, zone by zone, long before the PA's front (4.4 s to the edge) could get there.${listens.every(Boolean) ? ` Each phone flashes white when its own microphone's capture of ${round.program} measures the first arrival, then shows what it measured (green one arrival, yellow an echo, red a strong echo).` : ''}`,
+    caption: `From the DJ's beat until the last copy that still matters has passed (${fronts.durationS.toFixed(1)} s): the PA's front (amber) leaving the centre stage, every speaker's (cyan) starting at its planned delay and fading out at its reach in each direction (its power, volume, plan and aim), and their echoes off the hamlets and the farm (red), wherever each is within 20 dB of the loudest arrival and anything is heard above ${AUDIBLE_DB} dB. A front stops glowing where it is masked or too quiet to matter. Following the PA's wavefront, speakers start as its front reaches them and nothing plays past the budget; with the relay field the far party starts around 0.6 s, zone by zone, long before the PA's front (4.4 s to the edge) could get there.${listens.every(Boolean) ? ` Each phone flashes white when its own microphone's capture of ${round.program} measures the first arrival, then shows what it measured (green one arrival, yellow an echo, red a strong echo).` : ''}`,
     bytes: fronts.bytes,
   });
   return images;
@@ -1426,6 +1559,8 @@ function plainMaps(): MapImage[] {
     return raster;
   };
   const fronts = frontsGif(plans, [undefined, undefined], 360, 0.06, `PLAIN: ${PLAIN_PHONES} SPEAKERS WITHIN ${PLAIN_RANGE_M / 1000} KM`, PLAIN_RANGE_M);
+  const copies = copyGrids(scene, regulated.playback, 110, 110, 40);
+  const strongOn = (field: Grid) => pct(share(partyGroundOf(scene, field), (value) => value >= -10));
   const party = regulated.plan.partyLevelDb;
   return [
     {
@@ -1439,13 +1574,21 @@ function plainMaps(): MapImage[] {
       bytes: encodePng(figure('PLAIN: SPREAD OF THE SIX BANDS', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: spreadPanel(p, grids[m]!.spread) })), colorBar(SPREAD_DB, 0, 30, [0, 10, 20, 30], 'DB', 'LOUDEST BAND MINUS QUIETEST, 120 HZ - 16 KHZ'), 'WHERE THE MUSIC IS ABOVE 40 DB.')),
     },
     {
+      file: 'plain-echo.png', title: 'Plain: echoes and pre-echoes',
+      caption: `With level regulation, at 1 kHz with reflections, where the music is above 40 dB: late copies (left: more than 50 ms after the first, within 20 dB of the loudest arrival; red within 10 dB) and early ones (right: within 20 dB of the loudest and more than 20 ms before it, so the louder sound comes second, P2P §59; magenta within 10 dB). On the party ground strong echoes cover ${strongOn(copies.echo)} and strong pre-echoes ${strongOn(copies.pre)}. Relay zones are anchored one by one on the PA's cone shifted to the plateau, and speakers where the DJ set still carries stop at the 1.5 s ceiling: neighbours a few hundred metres apart can play further apart than sound travels between them, and the earlier one's copy then reaches the later one's listeners first.`,
+      bytes: encodePng(figure('PLAIN: ECHOES AND PRE-ECHOES', v, [
+        { title: `LATE COPIES (STRONG: ${strongOn(copies.echo)})`, draw: copiesPanel(regulated.states, copies.echo, echoColor, 200) },
+        { title: `EARLY COPIES (STRONG: ${strongOn(copies.pre)})`, draw: copiesPanel(regulated.states, copies.pre, preEchoColor, 200) },
+      ], copiesLegend(v.width), 'LEVEL REGULATION ON. AT 1 KHZ, WITH REFLECTIONS. DOTS: PLANNER STATE.')),
+    },
+    {
       file: 'plain-volume.png', title: 'Plain: who regulation turned down',
       caption: `Every playing speaker at its loudspeaker, coloured by how far level regulation took its volume down (P2P §23: the mean of its band gains, against the same plan without regulation), and drawn bigger the louder it is at 1 m at its owner's volume (a phone at 80 dB to a PA top at 124). ${cutBy(0, -1)} speakers moved less than 1 dB, ${cutBy(-1, -6)} 1–6 dB, ${cutBy(-6, -12)} 6–12 dB and ${cutBy(-12, -25)} more than 12 dB; grey dots are silent (late near the stage, excluded). The loud ones come down most, and so do speakers where the PA already carries the party level: per band, so a phone near the stage keeps the treble the PA lost to the air.`,
       bytes: encodePng(figure('PLAIN: WHO REGULATION TURNED DOWN', view(scene, 480), [{ title: 'EACH PLAYING SPEAKER, BY ITS VOLUME CUT', draw: volumePanel }], colorBar(CUT, -24, 0, [-24, -12, -6, 0], 'DB', 'VOLUME CUT'), 'DOT SIZE: THE LOUDSPEAKER\'S LEVEL AT 1 M (80-124 DB).')),
     },
     {
       file: 'plain-fronts.gif', title: 'Plain: sound fronts, without and with level regulation',
-      caption: `From the DJ's beat until the last front that shows has passed (${fronts.durationS.toFixed(1)} s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach: where its level, all its bands together at its owner's volume and under its plan's band gains, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. The relay guard and masking muted the mids (bands 2–3) of ${midsMuted} of ${playingGains.length} playing speakers, where the DJ set or a louder neighbour already carries them; those fronts are their other bands.`,
+      caption: `From the DJ's beat until the last front that shows has passed (${fronts.durationS.toFixed(1)} s). Every speaker's front (cyan) is a ring around its loudspeaker from its planned delay, growing at the speed of sound and fading out at its reach in each direction: where its level, all its bands together at its owner's volume and under its plan's band gains, through its pattern that way, falls to 60 dB. A phone's front barely leaves it (about 10–20 m), a boombox's or a PA top's goes on for tens to hundreds of metres along its aim and much less behind it. The PA's front (amber, shaped by the ground) and the echoes off the farm (red) glow at 1 kHz where they are within 20 dB of the loudest arrival. With level regulation the loudest speakers' rings are smaller: they carry to their zone's edge at the party level, not across their neighbours'. The relay guard and masking muted the mids (bands 2–3) of ${midsMuted} of ${playingGains.length} playing speakers, where the DJ set or a louder neighbour already carries them; those fronts are their other bands.`,
       bytes: fronts.bytes,
     },
   ];
@@ -1471,7 +1614,7 @@ export function mapsIndex(images: readonly MapImage[], program?: string): string
     `Generated by \`${MAPS_COMMAND}${program ? ' -- --music <file>' : ''}\` from the simulator's seeded scenes (hill, garden, festival, countryside, plain), calibrated and planned in process exactly as [\`simulator/RESULTS.md\`](../../simulator/RESULTS.md), with clock sync at ${DEFAULT_CLOCK_SYNC_SCALE} × each scene's residuals.${program ? ` The countryside's microphones captured a local track, ${program}: every phone timed the PA from its own recording and listened to the plans (RESULTS.md uses the oracle there).` : ''} Do not edit by hand. The acoustic model is first order (see [\`simulator/AGENTS.md\`](../../simulator/AGENTS.md)); the maps guide design, they do not certify a venue. Colours follow the simulator dashboard. North is up.`,
     '',
     ...images.flatMap((image) => [`## ${image.title}`, '', `![${image.title}](${image.file})`, '', image.caption, '']),
-    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), every 80 ms shown for 160 ms (countryside), and every 60 ms shown for 120 ms (plain). A speaker\'s front fades out at its reach, where its level falls to 60 dB.',
+    'The GIFs slow time down: a frame every 20 ms of sound shown for 80 ms (hill), every 50 ms shown for 100 ms (festival), every 80 ms shown for 160 ms (countryside), and every 60 ms shown for 120 ms (plain). A speaker\'s front fades out at its reach in each direction, where its level through its pattern falls to 60 dB (free field: the terrain and buildings shape the PA\'s front and the echoes, drawn per cell).',
     '',
   ].join('\n');
 }
