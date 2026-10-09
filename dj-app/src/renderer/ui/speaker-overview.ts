@@ -2,6 +2,7 @@ import type { PartyStatus } from '../../shared/ipc.ts';
 
 export const SPEAKER_GROUPS = [
   { key: 'ready', label: 'Ready to play', tone: 'live' },
+  { key: 'equalized', label: 'Ready · equalized', tone: 'live' },
   { key: 'covered', label: 'PA covers them', tone: 'quiet' },
   { key: 'excluded', label: 'Excluded', tone: 'busy' },
   { key: 'cannotAlign', label: 'Cannot align', tone: 'busy' },
@@ -15,7 +16,7 @@ export function summarizeSpeakers(status: PartyStatus): {
   counts: Record<(typeof SPEAKER_GROUPS)[number]['key'], number>;
   longestDelayNanos: number | null;
 } {
-  const counts = { ready: 0, covered: 0, excluded: 0, cannotAlign: 0, waiting: 0, outOfSync: 0, rejected: 0 };
+  const counts = { ready: 0, equalized: 0, covered: 0, excluded: 0, cannotAlign: 0, waiting: 0, outOfSync: 0, rejected: 0 };
   let longestDelayNanos: number | null = null;
   if (status.state !== 'live') return { counts, longestDelayNanos };
   const byId = new Map(status.alignment?.speakers.map((speaker) => [speaker.peerId, speaker]));
@@ -26,7 +27,7 @@ export function summarizeSpeakers(status: PartyStatus): {
       case 'aligned':
       case 'wavefront':
       case 'relay':
-        if (alignment.ackedVersion >= alignment.planVersion) counts.ready++;
+        if (alignment.ackedVersion >= alignment.planVersion) counts[alignment.equalized === true ? 'equalized' : 'ready']++;
         else counts.waiting++;
         // Excluded and stale members' old delays are not active plans for this overview.
         if (alignment.delayNanos !== null && Number.isFinite(alignment.delayNanos)) {

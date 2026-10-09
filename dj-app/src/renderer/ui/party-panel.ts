@@ -36,7 +36,8 @@ function describeAlignment(alignment: SpeakerAlignment | undefined): { text: str
       // far from the PA, speakers relay at the plateau (P2P §57).
       const ms = (alignment.delayNanos ?? 0) / 1e6;
       const delay = ms >= 1_000 ? `+${(ms / 1_000).toFixed(2)} s` : `+${ms.toFixed(1)} ms`;
-      const text = alignment.state === 'aligned' ? delay : `${delay} ${alignment.state}`;
+      const timing = alignment.state === 'aligned' ? delay : `${delay} ${alignment.state}`;
+      const text = `${timing}${alignment.equalized === true ? ' · equalized' : ''}`;
       return alignment.ackedVersion >= alignment.planVersion ? { text, tone: 'live' } : { text: `→ ${text}`, tone: 'busy' };
     }
     case 'late':

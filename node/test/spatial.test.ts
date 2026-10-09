@@ -289,6 +289,20 @@ describe('messages', () => {
       assert.equal(parseAcousticStatus(bad).ok, false, JSON.stringify(speaker));
     }
     assert.equal(parseAcousticStatus({ ...status, maxArrivalSpreadNanos: -1 }).ok, false);
+    const gains = [null, -24, -3.1, 0, 0, 0];
+    const withGains = { ...status, speakers: [{ ...status.speakers[0]!, bandGainDb: gains, equalized: true }] };
+    const parsed = parseAcousticStatus(withGains);
+    assert.deepEqual(parsed, { ok: true, value: withGains });
+    if (parsed.ok) {
+      parsed.value.speakers[0]!.bandGainDb![1] = 0;
+      assert.equal(gains[1], -24, 'parsed gain arrays are detached');
+    }
+    for (const bandGainDb of [null, [], [0], [0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, -24.1],
+      [0, 0, 0, 0, 0, NaN], [0, 0, 0, 0, 0, Infinity], [0, 0, 0, 0, 0, '0'], new Array(6)]) {
+      assert.equal(parseAcousticStatus({ ...withGains, speakers: [{ ...withGains.speakers[0], bandGainDb }] }).ok, false);
+    }
+    assert.equal(parseAcousticStatus({ ...withGains, speakers: [{ ...withGains.speakers[0], equalized: 'yes' }] }).ok, false);
+
   });
 
   test('acceptance checks version, window, then band controls', () => {
@@ -406,6 +420,12 @@ describe('AcousticPlanner', () => {
     // at R2. Its masked observations still time it, with 1/20 of the energy, so A − C stays within 0.5 ms.
     const cut = Math.floor(20 * Math.log10(0.25 * 10 ** (-1 / 20)) * 10) / 10;
     assert.deepEqual(plans.get('B')!.bandGainDb, [0, 0, 0, cut, 0, 0]);
+    const bandStatus = planner.status().speakers.find((entry) => entry.peerId === 'B')!;
+    assert.equal(bandStatus.equalized, true);
+    assert.deepEqual(bandStatus.bandGainDb, plans.get('B')!.bandGainDb);
+    bandStatus.bandGainDb![3] = 0;
+    assert.equal(planner.status().speakers.find((entry) => entry.peerId === 'B')!.bandGainDb![3], cut);
+
     assert.deepEqual(plans.get('A')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
     assert.ok(Math.abs(plans.get('A')!.delayNanos - plans.get('C')!.delayNanos - 50 * MS) < 0.5 * MS);
     assert.deepEqual(states(planner), { A: 'aligned', B: 'aligned', C: 'aligned', R1: 'unmeasured', R2: 'unmeasured', R3: 'unmeasured' });
@@ -531,6 +551,8 @@ describe('AcousticPlanner', () => {
     assert.deepEqual(states(planner), { dj: 'aligned', near: 'aligned', slow: 'late', lone: 'wavefront' });
     const limited = Object.fromEntries(planner.status().speakers.map((s) => [s.peerId, s.bandLimited === true]));
     assert.deepEqual(limited, { dj: false, near: true, slow: false, lone: true });
+    assert.equal(planner.status().speakers.find((s) => s.peerId === 'near')!.equalized, false);
+    assert.equal(planner.status().speakers.find((s) => s.peerId === 'slow')!.bandGainDb, undefined);
     // The phone accepts it: below its full window, with the bands its lighter program lacks muted.
     const capabilities = { delayWindow: window(3_000, 400), bands: ALL_BANDS, maxBandSpreadNanos: 0, bandLimited: { bands: mids, minNanos: 20 * MS } };
     assert.equal(acceptPlan(plans.get('near')!, 0, capabilities), undefined);
@@ -591,6 +613,7 @@ describe('AcousticPlanner', () => {
     // Beyond 1.5 s the host (−26 dB) still reaches it, 0.5 s later: the band is cut until masked (muted,
     // since it keeps others). The faint host's late copy is harmless: far and shadow keep every band.
     assert.deepEqual(plans.get('beyond')!.bandGainDb, [0, 0, 0, null, 0, 0]);
+    assert.equal(planner.status().speakers.find((s) => s.peerId === 'beyond')!.equalized, true);
     assert.deepEqual(plans.get('far')!.bandGainDb, [0, 0, 0, 0, 0, 0]);
     assert.equal(planner.status().coherent, true);
   });
@@ -927,7 +950,7 @@ describe('AcousticPlanner', () => {
     assert.equal(planner.ack('B', { version: 7, accepted: true }), false);
     assert.equal(planner.ack('B', { version: 1, accepted: false, reason: 'out_of_window' }), true);
     const b = planner.status().speakers.find((speaker) => speaker.peerId === 'B')!;
-    assert.deepEqual(b, { peerId: 'B', state: 'rejected', delayNanos: 28_851_143, planVersion: 1, ackedVersion: 0, reason: 'out_of_window' });
+    assert.deepEqual(b, { peerId: 'B', state: 'rejected', delayNanos: 28_851_143, bandGainDb: [0, 0, 0, 0, 0, 0], equalized: false, planVersion: 1, ackedVersion: 0, reason: 'out_of_window' });
     assert.equal(planner.status().coherent, false);
   });
 

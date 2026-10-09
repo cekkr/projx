@@ -2,7 +2,7 @@
 // throw and copy only known fields, so a forwarded message cannot smuggle extra data. Mirrors
 // AcousticReport, SpeakerPlan and PlanAcceptance in the Swift and Kotlin cores.
 
-import { BAND_COUNT, bandControlsViolation, MAXIMUM_BAND_SPREAD_NANOS, type PlanRejection } from './bands.ts';
+import { BAND_COUNT, MINIMUM_BAND_GAIN_DB, MAXIMUM_BAND_GAIN_DB, bandControlsViolation, MAXIMUM_BAND_SPREAD_NANOS, type PlanRejection } from './bands.ts';
 import type { AcousticStatus, AlignmentState, SpeakerAlignment } from './planner.ts';
 
 export const MAX_OBSERVATIONS = 32;
@@ -261,7 +261,11 @@ export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
       !isInteger(item.planVersion, 0, Number.MAX_SAFE_INTEGER) ||
       !isInteger(item.ackedVersion, 0, Number.MAX_SAFE_INTEGER) ||
       !(item.reason === null || (typeof item.reason === 'string' && item.reason.length <= MAX_REASON_LENGTH)) ||
-      !(item.bandLimited === undefined || typeof item.bandLimited === 'boolean')
+      !(item.bandLimited === undefined || typeof item.bandLimited === 'boolean') ||
+      !(item.equalized === undefined || typeof item.equalized === 'boolean') ||
+      !(item.bandGainDb === undefined || (Array.isArray(item.bandGainDb) && item.bandGainDb.length === BAND_COUNT &&
+        Array.from(item.bandGainDb).every((gain) => gain === null || (typeof gain === 'number' && Number.isFinite(gain) &&
+          gain >= MINIMUM_BAND_GAIN_DB && gain <= MAXIMUM_BAND_GAIN_DB))))
     ) {
       return fail('speakers entries must be { peerId, state, delayNanos, planVersion, ackedVersion, reason }');
     }
@@ -272,6 +276,8 @@ export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
       planVersion: item.planVersion as number,
       ackedVersion: item.ackedVersion as number,
       reason: item.reason as string | null,
+      ...(item.bandGainDb !== undefined ? { bandGainDb: [...item.bandGainDb as Array<number | null>] } : {}),
+      ...(typeof item.equalized === 'boolean' ? { equalized: item.equalized } : {}),
       ...(item.bandLimited === true ? { bandLimited: true } : {}),
     });
   }

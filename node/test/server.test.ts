@@ -262,6 +262,8 @@ describe('spatial alignment planning', () => {
     let status = (await host.next('acoustic.status')) as Message;
     while (status.planVersion !== 1) status = (await host.next('acoustic.status')) as Message;
     assert.equal(status.coherent, true);
+    assert.deepEqual(status.speakers[1].bandGainDb, speakerPlan.bandGainDb);
+    assert.equal(status.speakers[1].equalized, false);
     assert.deepEqual(status.speakers.map((entry: Message) => [entry.state, entry.delayNanos]), [['aligned', 0], ['aligned', 15 * MS]]);
 
     speaker.send({ type: 'acoustic.ack', version: 1, accepted: true });

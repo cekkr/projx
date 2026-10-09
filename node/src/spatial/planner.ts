@@ -46,6 +46,10 @@ export interface SpeakerAlignment {
   state: AlignmentState;
   /** Last planned common delay, or null before the first plan. */
   delayNanos: number | null;
+  /** Last plan's six gains; absent before a plan or with an older helper. */
+  bandGainDb?: Array<number | null>;
+  /** Planner cuts beyond the selected program's supported bands; absent means unknown. */
+  equalized?: boolean;
   /** Version of the last plan entry sent to this member (0 = none). */
   planVersion: number;
   ackedVersion: number;
@@ -258,6 +262,7 @@ interface Member {
   limited: boolean;
   reportedAt: number;
   plan: SpeakerPlan | undefined;
+  equalized?: boolean;
   holdUntil: number;
   ackedVersion: number;
   rejection: { version: number; reason: string } | undefined;
@@ -700,6 +705,7 @@ export class AcousticPlanner {
         // The host already plays before its first plan, at its window minimum (§10.7): it ramps from there.
         const previousDelay = member.plan?.delayNanos ?? (member.role === 'host' ? member.report!.delayWindow.minNanos : undefined);
         member.plan = { version: this.#version, ...entry };
+        member.equalized = entry.bandGainDb.some((gain, band) => member.report!.bands[band] && (gain === null || gain < 0));
         member.rejection = undefined;
         member.holdUntil =
           nowNanos +
@@ -718,6 +724,7 @@ export class AcousticPlanner {
         peerId: member.peerId,
         state: rejected ? 'rejected' : member.reported ? member.state : 'waiting',
         delayNanos: member.plan?.delayNanos ?? null,
+        ...(member.plan ? { bandGainDb: [...member.plan.bandGainDb], equalized: member.equalized ?? false } : {}),
         planVersion: member.plan?.version ?? 0,
         ackedVersion: member.ackedVersion,
         reason: rejected ? member.rejection!.reason : null,

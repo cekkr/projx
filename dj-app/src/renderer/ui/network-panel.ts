@@ -55,8 +55,11 @@ export function renderNetwork() {
     caption.textContent = `${count} ${count === 1 ? 'speaker' : 'speakers'} connected · all peers shown`;
     const peer = status.peers.find((entry) => `peer:${entry.peerId}` === selected);
     const alignment = status.alignment?.speakers.find((entry) => entry.peerId === peer?.peerId);
+    const gains = alignment?.bandGainDb;
+    const bandLabels = ['40–120 Hz', '120–300 Hz', '300–800 Hz', '800 Hz–2 kHz', '2–5 kHz', '5–16 kHz'];
+    const equalization = gains ? `\nLast planned band gains${alignment.equalized ? ' · equalized' : ''}:\n${gains.map((gain, band) => `${bandLabels[band]}: ${gain === null ? 'muted' : `${gain.toFixed(1)} dB`}`).join('\n')}` : '';
     details.textContent = peer
-      ? `${peer.name || peer.role}\n${peer.peerId}\nConnected through the helper\nAlignment: ${alignment?.state === 'aligned' && alignment.ackedVersion < alignment.planVersion ? 'plan awaiting acknowledgement' : alignment?.state ?? 'waiting for measurement'}${alignment?.reason ? ` (${alignment.reason.replaceAll('_', ' ')})` : ''}`
+      ? `${peer.name || peer.role}\n${peer.peerId}\nConnected through the helper\nAlignment: ${alignment && ['aligned', 'wavefront', 'relay'].includes(alignment.state) && alignment.ackedVersion < alignment.planVersion ? 'plan awaiting acknowledgement' : alignment?.state ?? 'waiting for measurement'}${alignment?.reason ? ` (${alignment.reason.replaceAll('_', ' ')})` : ''}${equalization}`
       : `${status.mode?.kind === 'remote' ? 'Remote helper' : 'Embedded LAN helper'}\n${status.helperUrl ?? ''}\nPlanner: ${status.alignment?.planner === 'host' ? 'this computer' : 'helper'}`;
   }
   return { element, update };

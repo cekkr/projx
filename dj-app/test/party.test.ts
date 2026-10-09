@@ -158,7 +158,9 @@ test('by default the helper plans: the PA accepts 0 ms, the speaker is told to w
 
   const aligned = await waitFor(service, (s) => alignmentOf(s, speaker.peerId)?.ackedVersion === plan.version && alignmentOf(s, hostId)?.ackedVersion === plan.version);
   assert.equal(aligned.alignment?.coherent, true);
-  assert.deepEqual(alignmentOf(aligned, hostId), { peerId: hostId, state: 'aligned', delayNanos: 0, planVersion: 1, ackedVersion: 1, reason: null });
+  assert.deepEqual(alignmentOf(aligned, speaker.peerId)?.bandGainDb, plan.bandGainDb);
+  assert.equal(alignmentOf(aligned, speaker.peerId)?.equalized, false);
+  assert.deepEqual(alignmentOf(aligned, hostId), { peerId: hostId, state: 'aligned', delayNanos: 0, planVersion: 1, ackedVersion: 1, reason: null, bandGainDb: [0, 0, 0, 0, 0, 0], equalized: false });
   speaker.socket.close();
   await service.stop();
 });
@@ -177,6 +179,8 @@ test('host-planner sessions: this app solves the forwarded reports and sends the
   speaker.send({ type: 'acoustic.ack', version: 1, accepted: false, reason: 'out_of_window' });
   const rejected = await waitFor(service, (s) => alignmentOf(s, speaker.peerId)?.state === 'rejected');
   assert.equal(alignmentOf(rejected, speaker.peerId)?.reason, 'out_of_window');
+  assert.deepEqual(alignmentOf(rejected, speaker.peerId)?.bandGainDb, plan.bandGainDb);
+  assert.equal(alignmentOf(rejected, speaker.peerId)?.equalized, false);
   assert.equal(alignmentOf(rejected, hostId)?.ackedVersion, 1);
 
   speaker.socket.close();

@@ -52,6 +52,10 @@ export interface SpeakerAlignment {
   state: AlignmentState;
   /** Last planned common delay, or null before the first plan. */
   delayNanos: number | null;
+  /** Last plan's six gains; absent before a plan or with an older helper. */
+  bandGainDb?: Array<number | null>;
+  /** Planner cuts beyond the selected program's supported bands; absent means unknown. */
+  equalized?: boolean;
   planVersion: number;
   ackedVersion: number;
   reason: string | null;

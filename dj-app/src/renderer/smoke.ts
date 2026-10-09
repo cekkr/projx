@@ -3,7 +3,7 @@
 
 import { Dsp } from 'appx-dsp';
 import { FaftGpu } from 'appx-dsp/gpu';
-import type { DjApi, SmokeReport } from '../shared/ipc.ts';
+import type { DjApi, SmokeReport, PartyStatus } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
 import { createNetworkGraph } from 'appx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
@@ -80,7 +80,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
   }
 
   try {
-    let current = { ...idleStatus(), state: 'live' as const, peers: Array.from({ length: 130 }, (_, i) => ({
+    let current: PartyStatus = { ...idleStatus(), state: 'live' as const, peers: Array.from({ length: 130 }, (_, i) => ({
       peerId: `p${i}`, role: 'speaker' as const, name: `Phone ${i}`,
     })) };
     let push!: (status: typeof current) => void;
@@ -96,6 +96,23 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     details.open = true;
     details.dispatchEvent(new Event('toggle'));
     check(view.speakers.querySelectorAll('.speaker-list li').length === 130, 'expanding the speaker list keeps every member');
+    current = { ...current, alignment: { planner: 'helper', planVersion: 1, coherent: true, maxArrivalSpreadNanos: 0,
+      speakers: [{ peerId: 'p1', state: 'relay', delayNanos: 600_000_000, planVersion: 1, ackedVersion: 1,
+        reason: null, bandGainDb: [0, -3, 0, null, 0, 0], equalized: true }] } };
+    push(current);
+    check(view.speakers.querySelector('.speaker-overview')!.textContent!.includes('1Ready · equalized') &&
+      view.speakers.querySelector('.speaker-list')!.textContent!.includes('relay · equalized'), 'equalization appears in ready counts and speaker chips');
+    const picker = view.speakers.querySelector<HTMLSelectElement>('[aria-label="Inspect network member"]')!;
+    picker.value = 'peer:p1';
+    picker.dispatchEvent(new Event('change'));
+    check(view.speakers.querySelector('.network-detail')!.textContent!.includes('120–300 Hz: -3.0 dB') &&
+      view.speakers.querySelector('.network-detail')!.textContent!.includes('800 Hz–2 kHz: muted'), 'inspector shows the last planned gains and muted bands');
+    current.alignment!.speakers[0]!.ackedVersion = 0;
+    push(current);
+    check(!view.speakers.querySelector('.speaker-overview')!.textContent!.includes('Ready · equalized') &&
+      view.speakers.querySelector('.network-detail')!.textContent!.includes('plan awaiting acknowledgement'), 'pending relay equalization is not shown as ready');
+
+
     current = { ...current, peers: current.peers.slice(1) };
     push(current);
     check(details.open && view.speakers.querySelectorAll('.speaker-list li').length === 129,

@@ -18,7 +18,7 @@ function fixture(): PartyStatus {
 
 test('overview accounts for every current speaker and requires plan acknowledgement for readiness', () => {
   assert.deepEqual(summarizeSpeakers(fixture()), { counts: {
-    ready: 3, covered: 1, excluded: 1, cannotAlign: 1, waiting: 4, outOfSync: 1, rejected: 1,
+    ready: 3, equalized: 0, covered: 1, excluded: 1, cannotAlign: 1, waiting: 4, outOfSync: 1, rejected: 1,
   }, longestDelayNanos: 2_880_000_000 });
 });
 
@@ -48,4 +48,17 @@ test('festival scale preserves total counts as members join and leave', () => {
   assert.equal(Object.values(summarizeSpeakers(status).counts).reduce((a, b) => a + b, 0), 130);
   status.peers.pop();
   assert.equal(Object.values(summarizeSpeakers(status).counts).reduce((a, b) => a + b, 0), 129);
+});
+
+
+test('equalized readiness requires an acknowledged playing plan and ignores silent, departed and host entries', () => {
+  const status = fixture();
+  for (const entry of status.alignment!.speakers) entry.equalized = true;
+  const summary = summarizeSpeakers(status);
+  assert.equal(summary.counts.equalized, 3);
+  assert.equal(summary.counts.ready, 0);
+  assert.equal(summary.counts.waiting, 4);
+  assert.equal(Object.values(summary.counts).reduce((a, b) => a + b, 0), 12);
+  status.alignment!.speakers[0]!.equalized = false;
+  assert.equal(summarizeSpeakers(status).counts.ready, 1);
 });
