@@ -23,7 +23,8 @@
     "maps": "npm run build -w appx-dsp && node src/results/maps-main.ts",
     "test": "npm run build -w appx-dsp && node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "experiment:optimization": "npm run build -w appx-dsp && node src/experiments/optimization.ts"
   },
   "dependencies": {
     "appx-dsp": "^0.1.0",

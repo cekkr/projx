@@ -712,6 +712,7 @@ npm run maps -w appx-simulator      # regenerate the reference maps in docs/grap
 npm run experiment:pcm -w appx-simulator -- --scene garden --pcm <mono f32> --sample-rate 44100 --out <dir>   # simulator/PCM_EXPERIMENTS.md
 npm run experiment:codec -w appx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate 44100] [--opus]       # simulator/CODEC_EXPERIMENTS.md
 npm run experiment:phones -w appx-simulator   # simulator/PHONE_EXPERIMENTS.md: speakers heard, room noise, the program as data (about 25 s)
+npm run experiment:optimization -w appx-simulator # simulator/OPTIMIZATION_EXPERIMENTS.md: joint delay, level, stream and transport comparisons
 npm run experiment:eq-codec -w appx-simulator -- --out <dir> --track ~/Music/track.mp3 [--rust <swl2-reference>]   # simulator/EQ_CODEC_EXPERIMENTS.md (about 6 min)
 CARGO_TARGET_DIR="$TMPDIR/swl2-reference" cargo build --release --offline --manifest-path simulator/src/experiments/swl2-reference/Cargo.toml   # sinwhisky.rs's reference tool (needs ../sinwhisky.rs)
 
@@ -724,6 +725,8 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ```
 
 Verification record:
+
+- **Joint sound/delivery optimization (2026-10-10):** added a reproducible 49-case simulator sweep of delay/level settings, stream size and transport on the festival/countryside/plain, with two extra festival network seeds, and four dense festival checks (520 points on each listener ring, 841 ground points). Real Wasm SWC and Electron WebCodecs Opus encode/decode measured on the four-second dance loop. Findings and limitations: [`OPTIMIZATION_NOTES.md`](simulator/OPTIMIZATION_NOTES.md); generated reports alongside it. Simulator typecheck and full suite pass (146 tests), and all five focused experiment tests pass after final changes, including lighter-stream selection. Default scenes, planner and `RESULTS.md` are unchanged. No physical devices, listening by ear, native apps or other workspace test suites were run.
 
 - **Delayed Bluetooth have-maps (2026-10-10):** opt-in simulator forwarding uses receipt knowledge at send time and counts admitted duplicate payloads. Simulator typecheck and full suite pass (141 tests), plus the new live-helper festival/Sound check test separately (1 test); the three focused forwarding tests pass after final edits. `experiment:phones` regenerated the 16 paired comparisons in `PHONE_EXPERIMENTS.md` §4; default `RESULTS.md` remains unchanged. Inventory overhead and a capacity-enforcing packet scheduler remain unmodelled. Native apps, physical radios and other workspace suites were not rerun (no product implementation changed).
 
