@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
 import { compareDelivery, distanceFromPa, planInProcess } from '../src/transport/compare.ts';
-import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, freezeIntervals, playbackStats, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
+import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, forwardMeshFrame, freezeIntervals, playbackStats, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
 import { FESTIVAL_PHONES, festivalScene } from '../src/world/festival.ts';
 
 // The cell and the mesh alone, with the DJ set playing at once (§10.2's live zone): no booth link, no
@@ -227,4 +227,51 @@ test('with the booth link and a look-ahead, the DJ set waits a little and the DJ
   assert.ok(playingWithin(zone, 50) >= (3 * near) / 4, `${playingWithin(zone, 50)} of ${near} playing within 50 m (${playingWithin(baseline, 50)} without)`);
   // Every speaker's delay stays after the DJ set's, and within the budget.
   for (const [id, delay] of zone.delays) if (id !== pa.id) assert.ok(delay >= hostDelay - 0.02 && delay <= 3, `${id}: ${delay}`);
+});
+
+test('have-maps suppress only known receipts, never a future or in-flight copy', () => {
+  // Two receivers already on the cell. Phone 1 waits until 20 ms to forward to phone 2.
+  const neighbours = [[], [2], [1]];
+  const run = (arrival: number, inventory: number | null) => forwardMeshFrame(neighbours,
+    new Float64Array([0, 0, arrival]), new Float64Array([128, 64, 128]), [0, 0.02, 1], inventory, () => 0.03);
+  assert.equal(run(0.01, 0.005).sends[1], 0, 'receipt is known before transmission');
+  assert.equal(run(0.01, 0.02).sends[1], 1, 'stale inventory cannot suppress it');
+  assert.equal(run(0.04, 0).sends[1], 1, 'a future cell arrival cannot suppress it');
+  assert.equal(run(0.01, null).sends[1], 1, 'paired baseline sends without an inventory');
+  // Two simultaneous senders race: both must transmit before either copy reaches receiver 3.
+  const race = forwardMeshFrame([[], [3], [3], []], new Float64Array([0, 0, 0, Infinity]),
+    new Float64Array([128, 64, 64, 0]), [0, 0, 0, 0], 0, () => 0.01);
+  assert.equal(race.sends[1]! + race.sends[2]!, 2);
+  assert.equal(race.time[3], 0.01);
+});
+
+test('mesh forwarding preserves frame causality, source bitrate, and alternate routes after a drop', () => {
+  const neighbours = [[1, 2], [0, 3], [0, 3], [1, 2], []];
+  const input = new Float64Array([0.02, Infinity, Infinity, Infinity, Infinity]);
+  const result = forwardMeshFrame(neighbours, input, new Float64Array([64, 0, 0, 0, 0]),
+    [0, 0.01, 0.01, 0.01, 0], 0.02, (from, to) => from === 0 && to === 1 ? null : 0.025);
+  assert.equal(result.time[2], 0.045);
+  assert.ok(Math.abs(result.time[3]! - 0.08) < 1e-12);
+  assert.equal(result.kbps[3], 64);
+  assert.equal(result.time[4], Infinity);
+  assert.equal(result.sends[0], 1, 'capacity drops do not consume transmitted payload air time');
+  assert.equal(input[3], Infinity, 'inputs remain unchanged');
+});
+
+test('have-map delivery is opt-in, deterministic, and rejects invalid inventory delays', () => {
+  const network = { ...scene.network, measureS: 1, playS: 2,
+    bluetooth: { ...scene.network.bluetooth, haveMapDelayS: 0.02 } };
+  const options = { deviceIds: phones, mode: 'offload' as const, transport: 'datagram' as const };
+  const a = simulateDelivery(scene, network, options);
+  const b = simulateDelivery(scene, network, options);
+  assert.deepEqual(a.devices, b.devices);
+  assert.deepEqual(a.bluetoothSends, b.bluetoothSends);
+  assert.deepEqual(a.availability, b.availability);
+  assert.ok([...a.bluetoothSends.values()].some((sent) => sent > 0));
+  const baseline = simulateDelivery(scene, { ...network, bluetooth: { ...network.bluetooth, haveMapDelayS: null } }, options);
+  const total = (run: DeliveryRun) => [...run.bluetoothSends.values()].reduce((sum, sent) => sum + sent, 0);
+  assert.ok(total(a) < total(baseline), 'delayed inventories reduce payload sends against the paired baseline');
+  for (const haveMapDelayS of [-1, NaN, Infinity]) {
+    assert.throws(() => simulateDelivery(scene, { ...network, bluetooth: { ...network.bluetooth, haveMapDelayS } }, options), RangeError);
+  }
 });

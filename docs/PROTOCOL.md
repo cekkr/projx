@@ -301,6 +301,8 @@ Every speaker takes the program over two networks at once.
 - **Open design:** the Bluetooth link layer (BLE L2CAP channels or classic RFCOMM), feeder election on the devices, and the helper's datagram transport and frame format (sequence, presentation timestamp on the reference clock) are not designed yet. Bluetooth needs its own permission and purpose string on both platforms.
 - **Privacy:** mesh links use random per-session identifiers, and have-maps carry frame numbers only. No location crosses the mesh.
 
+The simulator has an **opt-in have-map experiment**, not a wire contract: forwarding is scheduled after receipt plus queue/repair wait, and a copy is suppressed only after the neighbour's receipt plus an inventory delay. In-flight copies still count as transmissions. The paired no-inventory and 0/20/60 ms runs, at two radio capacities and stream sizes, are in [`PHONE_EXPERIMENTS.md` §4](../simulator/PHONE_EXPERIMENTS.md#4-delayed-have-maps-avoiding-redundant-bluetooth-payloads). Inventory bytes, loss and contention remain unmodelled, so the reported payload savings do not establish net capacity. Default simulator scenes retain the previous model.
+
 ### 10.5 The relay field: a plateau and waves beyond the PA's reach (P2P §57)
 
 The wavefront of §10.3 makes every delay grow with the distance from the PA: 2.9 s at 1 km, 8.7 s at 3 km. A party spread over kilometres cannot follow it, and far from the PA its sound no longer rules what listeners hear: the speakers next to them do. The relay field keeps zero latency at the DJ, follows the PA's cone out to a **plateau** (the "right average delay"), and beyond it lets the delay **wave** around the plateau instead of growing. Planner option `relay` (default on).

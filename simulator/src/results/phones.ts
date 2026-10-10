@@ -43,6 +43,7 @@ export function buildPhoneExperiments(dsp: Dsp): string {
     ...hillSection(dsp),
     ...streamSection(dsp),
     ...adaptiveSection(),
+    ...haveMapSection(),
   ].join('\n');
 }
 
@@ -235,5 +236,51 @@ function adaptiveSection(): string[] {
     '',
     markdownTable(['Stream', 'Delivery', 'Playing', 'Frozen s a minute (mean)', 'Missed frames (mean)', 'Mean kbit/s received', 'Rung (phones)', 'Rung changes a minute', 'Mesh rung', 'Busiest cell, peak load'], rows),
     '',
+  ];
+}
+
+
+// ---- 4. delayed have-maps (opt-in transport experiment) --------------------------------------------
+function haveMapSection(): string[] {
+  const festival = scaleClockSync(festivalScene(), DEFAULT_CLOCK_SYNC_SCALE);
+  const report = oracleCalibration(festival);
+  const phones = phonesOf(festival);
+  const pa = festival.devices.find((device) => device.kind === 'pa')!;
+  const rows: string[][] = [];
+  for (const capacityKbps of [700, 200]) {
+    for (const [bitrateKbps, frameS] of [[128, 0.02], [64, 0.01]] as const) {
+      for (const haveMapDelayS of [null, 0, 0.02, 0.06]) {
+        const network: NetworkSpec = { ...festival.network, bitrateKbps, frameS, adaptive: null,
+          bluetooth: { ...festival.network.bluetooth, capacityKbps, haveMapDelayS } };
+        const scene = { ...festival, network };
+        const { run, delays, status } = planInProcess(scene, report, phones, 'offload', 'datagram');
+        const playing = status.speakers.filter((entry) => phones.includes(entry.peerId) && delays.has(entry.peerId)
+          && ['aligned', 'wavefront', 'relay'].includes(entry.state));
+        let frozen = 0, missed = 0;
+        for (const entry of playing) {
+          const device = scene.devices.find((item) => item.id === entry.peerId)!;
+          const stats = playbackStats(run, network, device, delays.get(entry.peerId)!, pa.outputLatencyS);
+          frozen += stats.frozenFraction * 60;
+          missed += stats.stalledFraction * 100;
+        }
+        const n = Math.max(1, playing.length);
+        const sends = [...run.bluetoothSends.values()];
+        const perSendKbps = (bitrateKbps * frameS * 1000 + BLUETOOTH_HEADER_BYTES * 8) / ((network.measureS + network.playS) * 1000);
+        rows.push([String(capacityKbps), `${bitrateKbps} / ${frameS * 1000} ms`,
+          haveMapDelayS === null ? 'No inventory' : `${haveMapDelayS * 1000} ms`,
+          (sends.reduce((a, b) => a + b, 0) * perSendKbps).toFixed(0),
+          (Math.max(0, ...sends) * perSendKbps).toFixed(0),
+          String([...run.bluetoothLoad.values()].filter((load) => load > 1).length),
+          String(playing.length), fixed(median(run.devices.map((device) => device.boundS === null ? NaN : device.boundS * 1000)), 0),
+          (missed / n).toFixed(2), (frozen / n).toFixed(2)]);
+      }
+    }
+  }
+  return [
+    '## 4. Delayed have-maps: avoiding redundant Bluetooth payloads', '',
+    'An opt-in event model of the festival, offload over datagrams. Each first receipt schedules forwarding after the radio queue (or the repair wait). At transmission time a neighbour is skipped only if its receipt plus the have-map delay is already in the past; a copy still in flight does not suppress a send. The immediate sender and the origin never need a copy back. All admitted transmissions count, including duplicates. Edge/frame random draws are paired across policies. The first idle-radio pass estimates offered load, and the second applies queueing and capacity drops, as in the default model.', '',
+    'No inventory is the paired event-model baseline, not the legacy eager-push accounting used in sections 2–3 and the default scenes. Zero milliseconds is an ideal information bound; 20 and 60 ms expose stale information. These are payload-only savings: have-map bytes, loss, contention and scheduling are not modelled, so this is not a net radio-capacity claim or a proposed wire format. Encoding and the booth link keep the scene defaults. Plans use the real helper planner in process; missed frames and freezes are measured at each playing phone’s planned deadline.', '',
+    'The queue/drop parameters are frozen from the first pass, not iterated to equilibrium or enforced by a packet scheduler. Forwarding changes in the second pass can therefore exceed the assumed radio capacity; “Overloaded radios” counts the first-pass offered loads. The low-capacity rows expose this approximation and must not be read as achievable radio throughput.', '',
+    markdownTable(['Radio kbit/s', 'Stream kbit/s / frame', 'Inventory delay', 'Payload kbit/s, mesh total', 'Busiest radio kbit/s', 'Overloaded radios', 'Playing', 'Median bound ms', 'Missed %', 'Frozen s/min'], rows), '',
   ];
 }

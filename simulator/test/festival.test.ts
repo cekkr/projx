@@ -149,3 +149,31 @@ test('switching to TCP to every phone freezes more; the comparison covers every 
   assert.ok(distanceFromPa(simulation.scene, 'pa') === 0);
   simulation.updateSettings({ delivery: 'offload', transport: 'datagram' });
 });
+
+test('delayed have-maps feed real helper plans and the simulated phone Sound check', async () => {
+  const scene = festivalScene();
+  scene.network.bluetooth.haveMapDelayS = 0.02;
+  const experimental = await startSimulator({ port: 0, helperPort: 0, scene,
+    calibrationDebounceMs: 300, plannerOptions: { debounceNanos: 0, minIntervalNanos: 0 } });
+  try {
+    const simulation = experimental.simulation;
+    const status = await eventually(() => simulation.alignment().planner, (planner) =>
+      Boolean(planner && planner.speakers.length === 132 && simulation.report?.deviceIds.length === 132 &&
+        planner.speakers.every((speaker) => speaker.state !== 'waiting' &&
+          (!['aligned', 'wavefront', 'relay'].includes(speaker.state) || speaker.ackedVersion === speaker.planVersion))));
+    assert.equal(simulation.parties().find((party) => party.booth)!.phoneIds.length, 130);
+    const delivery = simulation.delivery()!;
+    assert.ok(delivery.summary.playing >= 100, JSON.stringify(delivery.summary));
+    for (const speaker of status!.speakers.filter((entry) => ['aligned', 'wavefront', 'relay'].includes(entry.state))) {
+      assert.equal(speaker.bandGainDb?.length, 6);
+      assert.ok(speaker.bandGainDb!.every((gain) => gain === null || gain >= -24 && gain <= 0));
+    }
+    const playing = Object.values(delivery.devices).find((entry) => entry.plannedMs !== null)!;
+    assert.ok(playing.plannedMs! >= playing.minDelayS! * 1000 - 0.001);
+    await eventually(() => simulation.nearby(playing.deviceId), (nearby) =>
+      (nearby.joined as { sync: string } | null)?.sync === 'in_sync');
+    assert.equal(simulation.details(playing.deviceId)!.delivery!.latencyMs, Math.round(playing.boundS! * 1000));
+  } finally {
+    await experimental.close();
+  }
+});

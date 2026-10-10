@@ -81,3 +81,30 @@ The festival with one stream for everyone against the adaptive ladder of [`PROTO
 | One stream, 64 kbit/s | internet, tcp | 110 | 3.16 | 5.35 % | 64 | — | — | — | 0.985 |
 | Adaptive, 128/96/64/48/32 kbit/s | internet, tcp | 108 | 1.99 | 3.34 % | 62 | 128: 21, 96: 1, 64: 2, 32: 84 | 1.60 | — | 0.990 |
 
+## 4. Delayed have-maps: avoiding redundant Bluetooth payloads
+
+An opt-in event model of the festival, offload over datagrams. Each first receipt schedules forwarding after the radio queue (or the repair wait). At transmission time a neighbour is skipped only if its receipt plus the have-map delay is already in the past; a copy still in flight does not suppress a send. The immediate sender and the origin never need a copy back. All admitted transmissions count, including duplicates. Edge/frame random draws are paired across policies. The first idle-radio pass estimates offered load, and the second applies queueing and capacity drops, as in the default model.
+
+No inventory is the paired event-model baseline, not the legacy eager-push accounting used in sections 2–3 and the default scenes. Zero milliseconds is an ideal information bound; 20 and 60 ms expose stale information. These are payload-only savings: have-map bytes, loss, contention and scheduling are not modelled, so this is not a net radio-capacity claim or a proposed wire format. Encoding and the booth link keep the scene defaults. Plans use the real helper planner in process; missed frames and freezes are measured at each playing phone’s planned deadline.
+
+The queue/drop parameters are frozen from the first pass, not iterated to equilibrium or enforced by a packet scheduler. Forwarding changes in the second pass can therefore exceed the assumed radio capacity; “Overloaded radios” counts the first-pass offered loads. The low-capacity rows expose this approximation and must not be read as achievable radio throughput.
+
+| Radio kbit/s | Stream kbit/s / frame | Inventory delay | Payload kbit/s, mesh total | Busiest radio kbit/s | Overloaded radios | Playing | Median bound ms | Missed % | Frozen s/min |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 700 | 128 / 20 ms | No inventory | 38518 | 771 | 7 | 123 | 191 | 1.02 | 0.42 |
+| 700 | 128 / 20 ms | 0 ms | 20540 | 531 | 1 | 121 | 187 | 0.65 | 0.26 |
+| 700 | 128 / 20 ms | 20 ms | 30503 | 633 | 5 | 122 | 188 | 0.63 | 0.25 |
+| 700 | 128 / 20 ms | 60 ms | 37359 | 701 | 7 | 123 | 191 | 1.02 | 0.42 |
+| 700 | 64 / 10 ms | No inventory | 21715 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | 0 ms | 12582 | 405 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | 20 ms | 19532 | 450 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | 60 ms | 21708 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 200 | 128 / 20 ms | No inventory | 18772 | 258 | 88 | 105 | 213 | 12.78 | 4.87 |
+| 200 | 128 / 20 ms | 0 ms | 8904 | 403 | 48 | 118 | 227 | 7.02 | 2.72 |
+| 200 | 128 / 20 ms | 20 ms | 8131 | 251 | 86 | 108 | 217 | 11.55 | 4.38 |
+| 200 | 128 / 20 ms | 60 ms | 8214 | 198 | 88 | 105 | 213 | 12.78 | 4.86 |
+| 200 | 64 / 10 ms | No inventory | 17407 | 252 | 60 | 121 | 200 | 1.10 | 0.16 |
+| 200 | 64 / 10 ms | 0 ms | 8743 | 235 | 15 | 124 | 190 | 0.52 | 0.20 |
+| 200 | 64 / 10 ms | 20 ms | 9562 | 240 | 52 | 120 | 200 | 1.18 | 0.19 |
+| 200 | 64 / 10 ms | 60 ms | 14756 | 237 | 60 | 121 | 200 | 1.10 | 0.16 |
+

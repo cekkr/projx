@@ -88,6 +88,9 @@ export interface BluetoothSpec {
    * BLE 2M PHY between phones carries about 0.7–1.4 Mbit/s of L2CAP data on quiet air, less in a crowd).
    */
   capacityKbps: number;
+  /** Experiment: delayed inventory suppresses sends at transmission time. Null uses the same event
+   * model without inventories; absent preserves the legacy model. Control traffic is not modelled. */
+  haveMapDelayS?: number | null;
 }
 
 /** Bytes a Bluetooth packet adds to a frame: L2CAP and ATT headers, a sequence number. */
@@ -268,6 +271,8 @@ export interface DeliveryRun {
    * node pushes each frame to every neighbour that did not have it yet when it got it; a repairing node
    * sends it only where its repair is the neighbour's first copy. Air time, not latency: the model's hop
    * time grows with the load it offers (`bluetoothLoad`), and an overloaded radio drops what it cannot send.
+   * With `haveMapDelayS` present, counts actual admitted payload sends, including duplicates;
+   * inventories suppress only receipts known by transmission time. Control traffic is excluded.
    */
   bluetoothSends: Map<string, number>;
   /** Each mesh node's offered load (see `DeliveryDevice.bluetoothLoad`), by id (`host` for the DJ laptop). */
@@ -335,6 +340,10 @@ function simulateProgram(
   options: { deviceIds: readonly string[]; mode: DeliveryMode; transport?: Transport; meshKbps?: number },
 ): DeliveryRun {
   const started = performance.now();
+  const haveMapDelayS = network.bluetooth.haveMapDelayS;
+  if (haveMapDelayS !== undefined && haveMapDelayS !== null && (!Number.isFinite(haveMapDelayS) || haveMapDelayS < 0)) {
+    throw new RangeError('haveMapDelayS must be a finite non-negative delay, null, or absent');
+  }
   const adaptive = options.mode === 'ideal' ? null : network.adaptive ?? null;
   const usesMesh = options.mode === 'hybrid' || options.mode === 'offload';
   if (adaptive && usesMesh && options.meshKbps === undefined) {
@@ -612,6 +621,25 @@ function simulateProgram(
             heap.push(arrival, index + 1);
           }
         });
+        if (haveMapDelayS !== undefined) {
+          // The same edge/frame draw in both event-model policies makes the comparison paired.
+          const frame = forwardMeshFrame(neighbours, time, copyKbps, eager.map((push, node) =>
+            (push ? 0 : bt.repairAfterS) + wait[node]!), haveMapDelayS, (node, next) => {
+            const draw = mulberry32(hashSeed(`mesh:${n}:${node}:${next}`, scene.seed));
+            let hop = bt.hopS + bt.hopJitterS * draw();
+            if (draw() < bt.lossPerHop) hop += bt.hopS;
+            return draw() < drop[node]! ? null : hop;
+          });
+          for (let node = 0; node < nodes.length; node++) sent[node]! += frame.sends[node]!;
+          links.forEach((_, index) => {
+            first[index]![n] = frame.time[index + 1]!;
+            copies[index]![n] = frame.kbps[index + 1]!;
+            if (n >= measureFrames && frame.from[index + 1]! >= 0) via[index]! += 1;
+          });
+          // The legacy heap was seeded above but is not used by the experiment.
+          while (heap.size > 0) heap.pop();
+          continue;
+        }
         while (heap.size > 0) {
           const [t, node] = heap.pop();
           if (t > time[node]!) continue;
@@ -882,6 +910,50 @@ function quantile(values: Float64Array, q: number): number | null {
 function round(value: number, digits: number): number {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
+}
+
+/**
+ * One experimental mesh frame, in event order. Receipt schedules one forwarding event after its
+ * queue/repair wait; a have-map may cancel only after the neighbour received the frame plus the
+ * inventory delay. Copies still in flight never suppress a send. Null means no inventories.
+ * Node 0 is the origin and never needs a copy back. The immediate sender is also known to hold it.
+ * `hop` returns null for a capacity drop before transmission; admitted duplicates count as sends.
+ * Times are relative seconds in this deterministic network model, not device clock instants.
+ */
+export function forwardMeshFrame(
+  neighbours: readonly (readonly number[])[], direct: Float64Array, directKbps: Float64Array,
+  waitS: readonly number[], haveMapDelayS: number | null, hop: (from: number, to: number) => number | null,
+): { time: Float64Array; kbps: Float64Array; from: Int32Array; sends: Float64Array } {
+  const count = neighbours.length;
+  const time = direct.slice();
+  const kbps = directKbps.slice();
+  const from = new Int32Array(count).fill(-1);
+  const sends = new Float64Array(count);
+  const heap = new MinHeap();
+  for (let node = 0; node < count; node++) if (Number.isFinite(time[node]!)) heap.push(time[node]!, node);
+  while (heap.size) {
+    const [t, event] = heap.pop();
+    if (event < count) {
+      if (t !== time[event]) continue;
+      heap.push(t + waitS[event]!, event + count);
+      continue;
+    }
+    const node = event - count;
+    for (const next of neighbours[node]!) {
+      if (next === 0 || next === from[node]) continue;
+      if (haveMapDelayS !== null && time[next]! + haveMapDelayS <= t) continue;
+      const duration = hop(node, next);
+      if (duration === null) continue;
+      sends[node]!++;
+      const arrival = t + duration;
+      if (arrival >= time[next]!) continue;
+      time[next] = arrival;
+      kbps[next] = kbps[node]!;
+      from[next] = node;
+      heap.push(arrival, next);
+    }
+  }
+  return { time, kbps, from, sends };
 }
 
 /** Binary min-heap of (time, node). */
