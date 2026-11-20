@@ -77,6 +77,8 @@ export interface PartyStatus {
   mode: PartyMode | null;
   /** URL this app's host connection uses. */
   helperUrl: string | null;
+  /** Best recent round trip to the remote helper, or null when unmeasured. */
+  helperRoundTripNanos: number | null;
   /** URLs speakers can use to reach the helper (LAN addresses in `lan` mode). */
   joinUrls: string[];
   sessionCode: string | null;
@@ -122,5 +124,5 @@ export interface DjApi {
 }
 
 export function idleStatus(): PartyStatus {
-  return { state: 'idle', mode: null, helperUrl: null, joinUrls: [], sessionCode: null, peers: [], alignment: null, djSet: null, error: null };
+  return { state: 'idle', mode: null, helperUrl: null, helperRoundTripNanos: null, joinUrls: [], sessionCode: null, peers: [], alignment: null, djSet: null, error: null };
 }

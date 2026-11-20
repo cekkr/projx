@@ -53,6 +53,7 @@ export class AudioEngine {
   readonly #listeners = new Set<(frame: AnalysisFrame) => void>();
   #nextToneId = 1;
   #djSet: DjSetOutput | undefined;
+  #requestedDjSetDelayS: number | null = null;
 
   static async listInputDevices(): Promise<MediaDeviceInfo[]> {
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -143,6 +144,7 @@ export class AudioEngine {
   }
 
   async close(): Promise<void> {
+    await this.setDjSet(null);
     for (const id of [...this.#sources.keys()]) {
       this.removeSource(id);
     }
@@ -156,14 +158,20 @@ export class AudioEngine {
    * or stops it (null). `maxDelayS` is its look-ahead: the delay line's length.
    */
   async setDjSet(maxDelayS: number | null): Promise<void> {
+    this.#requestedDjSetDelayS = maxDelayS;
     if (maxDelayS === null) {
-      this.#djSet?.mix.disconnect();
-      this.#djSet?.delay.disconnect();
-      this.#djSet = undefined;
+      if (this.#djSet) {
+        const { mix, delay } = this.#djSet;
+        for (const source of this.#sources.values()) source.output.disconnect(mix);
+        mix.disconnect();
+        delay.disconnect();
+        this.#djSet = undefined;
+      }
       return;
     }
     if (this.#djSet) return;
     const context = await this.ensureStarted();
+    if (this.#djSet || this.#requestedDjSetDelayS !== maxDelayS) return;
     const mix = new GainNode(context, { gain: 1 });
     const delay = new DelayNode(context, { maxDelayTime: Math.max(0.05, maxDelayS + 0.05), delayTime: 0 });
     mix.connect(delay).connect(context.destination);

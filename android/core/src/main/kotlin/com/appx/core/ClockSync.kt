@@ -14,11 +14,29 @@ data class ClockSample(
 ) {
     /** Host clock minus local clock, assuming symmetric network paths. */
     val offsetNanos: Long
-        get() = ((hostReceive - clientSend) + (hostSend - clientReceive)) / 2
+        get() {
+            val outbound = hostReceive - clientSend
+            val inbound = hostSend - clientReceive
+            if ((outbound < 0) != (inbound < 0)) return (outbound + inbound) / 2
+            return outbound / 2 + inbound / 2 + (outbound % 2 + inbound % 2) / 2
+        }
 
     /** Network time spent in flight, excluding the host's processing time. */
     val roundTripNanos: Long
         get() = (clientReceive - clientSend) - (hostSend - hostReceive)
+
+    internal fun isValid(): Boolean {
+        if (clientReceive < clientSend || hostSend < hostReceive) return false
+        return try {
+            val elapsed = Math.subtractExact(clientReceive, clientSend)
+            val processing = Math.subtractExact(hostSend, hostReceive)
+            Math.subtractExact(hostReceive, clientSend)
+            Math.subtractExact(hostSend, clientReceive)
+            elapsed >= processing
+        } catch (_: ArithmeticException) {
+            false
+        }
+    }
 }
 
 /** Offset between the host clock and the local clock, with its error bound. */
@@ -55,12 +73,7 @@ class ClockSyncEstimator(val windowSize: Int = DEFAULT_WINDOW_SIZE) {
      * physically impossible.
      */
     fun add(sample: ClockSample): Boolean {
-        if (sample.clientReceive < sample.clientSend ||
-            sample.hostSend < sample.hostReceive ||
-            sample.roundTripNanos < 0
-        ) {
-            return false
-        }
+        if (!sample.isValid()) return false
         window.addLast(sample)
         while (window.size > windowSize) {
             window.removeFirst()

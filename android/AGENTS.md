@@ -157,7 +157,7 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/AppXCore/So
 
 `ClockSample`, `ClockEstimate`, and `ClockSyncEstimator`. The estimator is backed by an `ArrayDeque`, uses `minByOrNull` (first minimum wins), and is **not thread-safe**.
 
-- **Tests:** [`ClockSyncTest.kt`](core/src/test/kotlin/com/appx/core/ClockSyncTest.kt).
+- **Tests:** [`ClockSyncTest.kt`](core/src/test/kotlin/com/appx/core/ClockSyncTest.kt) runs the [shared signed 64-bit vectors](../docs/clock-sync-vectors.tsv), including rejection of overflowing differences, as well as window eviction and tie handling.
 
 ### [`core/src/main/kotlin/com/appx/core/AcousticModel.kt`](core/src/main/kotlin/com/appx/core/AcousticModel.kt)
 

@@ -17,12 +17,26 @@ public struct ClockSample: Sendable, Equatable {
 
     /// Host clock minus local clock, assuming symmetric network paths.
     public var offsetNanos: Int64 {
-        ((hostReceive - clientSend) + (hostSend - clientReceive)) / 2
+        let outbound = hostReceive - clientSend
+        let inbound = hostSend - clientReceive
+        if (outbound < 0) != (inbound < 0) {
+            return (outbound + inbound) / 2
+        }
+        return outbound / 2 + inbound / 2 + (outbound % 2 + inbound % 2) / 2
     }
 
     /// Network time spent in flight, excluding the host's processing time.
     public var roundTripNanos: Int64 {
         (clientReceive - clientSend) - (hostSend - hostReceive)
+    }
+
+    fileprivate var isValid: Bool {
+        guard clientReceive >= clientSend, hostSend >= hostReceive else { return false }
+        let (elapsed, elapsedOverflow) = clientReceive.subtractingReportingOverflow(clientSend)
+        let (processing, processingOverflow) = hostSend.subtractingReportingOverflow(hostReceive)
+        return !elapsedOverflow && !processingOverflow && elapsed >= processing
+            && !hostReceive.subtractingReportingOverflow(clientSend).overflow
+            && !hostSend.subtractingReportingOverflow(clientReceive).overflow
     }
 }
 
@@ -66,10 +80,7 @@ public struct ClockSyncEstimator: Sendable {
     /// physically impossible.
     @discardableResult
     public mutating func add(_ sample: ClockSample) -> Bool {
-        guard sample.clientReceive >= sample.clientSend,
-              sample.hostSend >= sample.hostReceive,
-              sample.roundTripNanos >= 0
-        else { return false }
+        guard sample.isValid else { return false }
 
         samples.append(sample)
         if samples.count > windowSize {

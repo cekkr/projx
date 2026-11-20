@@ -1,0 +1,13 @@
+case	t0	t1	t2	t3	offsetNanos	roundTripNanos
+symmetric	0	1100	1150	250	1000	200
+negative-odd-sum	0	-9	-8	4	-10	3
+mixed-sign-odd-sum	0	2	3	4	0	3
+positive-offset-near-limit	0	9223372036854775807	9223372036854775807	1	9223372036854775806	1
+negative-offset-at-limit	0	-9223372036854775808	-9223372036854775808	0	-9223372036854775808	0
+receive-before-send	100	0	0	50	reject	-
+helper-replies-before-receiving	0	10	5	20	reject	-
+helper-processing-exceeds-elapsed	0	0	100	50	reject	-
+elapsed-outside-int64	-9223372036854775808	0	0	0	reject	-
+processing-outside-int64	0	-9223372036854775808	0	0	reject	-
+outbound-outside-int64	-1	9223372036854775807	9223372036854775807	0	reject	-
+inbound-outside-int64	0	-9223372036854775808	-9223372036854775808	1	reject	-

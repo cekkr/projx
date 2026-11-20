@@ -7,7 +7,7 @@ import { networkInterfaces } from 'node:os';
 import WebSocket from 'ws';
 import { createHelperServer, WEBSOCKET_PATH, type HelperServer } from 'appx-node-helper/app';
 import { DEFAULT_CONFIG } from 'appx-node-helper/config';
-import { PROTOCOL_VERSION } from 'appx-node-helper/protocol';
+import { isSessionCode, PROTOCOL_VERSION } from 'appx-node-helper/protocol';
 import {
   acceptPlan,
   AcousticPlanner,
@@ -29,6 +29,7 @@ import {
   type PartyStatus,
   type PlannerChoice,
 } from '../shared/ipc.ts';
+import { ClockSyncEstimator } from './clock-sync.ts';
 
 export interface PartyServiceOptions {
   /** Display name announced in `session.create`. */
@@ -60,10 +61,18 @@ export function paReport(lookaheadMs: number): AcousticReport {
 }
 
 const clockOrigin = process.hrtime.bigint();
+const CLOCK_PROBE_INTERVAL_MS = 2_000;
+const CLOCK_PROBE_INTERVAL_NANOS = BigInt(CLOCK_PROBE_INTERVAL_MS) * 1_000_000n;
+const CLOCK_MEASUREMENT_MAX_AGE = 3n * CLOCK_PROBE_INTERVAL_NANOS;
 
-/** Monotonic nanoseconds for the planner (never wall-clock time). */
+/** The DJ main-process clock and the reference for its embedded LAN helper. */
+export function djNowNanos(): bigint {
+  return process.hrtime.bigint() - clockOrigin;
+}
+
+/** The existing planner and helper v0 wire use numeric nanoseconds. */
 function nowNanos(): number {
-  return Number(process.hrtime.bigint() - clockOrigin);
+  return Number(djNowNanos());
 }
 
 /** Validates an untrusted IPC argument. Throws with a user-readable message. */
@@ -126,6 +135,12 @@ export class PartyService {
   #status: PartyStatus = idleStatus();
   #helper: HelperServer | undefined;
   #socket: WebSocket | undefined;
+  #startAbort: AbortController | undefined;
+  #startTask: Promise<void> | undefined;
+  #stopTask: Promise<void> | undefined;
+  #closing: Promise<void> | undefined;
+  #stopClockProbes: (() => void) | undefined;
+  #receiveClockReply: ((reply: Record<string, unknown>, received: bigint) => void) | undefined;
   /** This app's peer id in the session. */
   #selfId: string | undefined;
   /** Host-planner sessions only. */
@@ -150,20 +165,37 @@ export class PartyService {
   }
 
   async start(mode: PartyMode): Promise<PartyStatus> {
-    if (this.#status.state !== 'idle' && this.#status.state !== 'error') {
+    if (this.#startTask || this.#stopTask || (this.#status.state !== 'idle' && this.#status.state !== 'error')) {
       throw new Error(`cannot start a party while ${this.#status.state}`);
     }
+    const controller = new AbortController();
+    this.#startAbort = controller;
+    // Register startup before notifying listeners, which can call stop immediately.
+    this.#startTask = Promise.resolve().then(() => this.#start(mode, controller.signal));
     const lookaheadMs = mode.djSetLookaheadMs ?? 0;
     this.#paReport = paReport(lookaheadMs);
     this.#update({ ...idleStatus(), state: 'starting', mode, djSet: lookaheadMs > 0 ? { lookaheadMs, delayMs: null } : null });
     try {
+      await this.#startTask;
+    } finally {
+      this.#startTask = undefined;
+      this.#startAbort = undefined;
+    }
+    return this.#status;
+  }
+
+  async #start(mode: PartyMode, signal: AbortSignal): Promise<void> {
+    try {
+      await this.#closing;
+      signal.throwIfAborted();
       let helperUrl: string;
       let joinUrls: string[];
       if (mode.kind === 'lan') {
         const bind = this.#options.lanBindAddress;
         const plannerOptions = this.#options.plannerOptions;
-        this.#helper = createHelperServer({ ...DEFAULT_CONFIG, host: bind, port: mode.port, ...(plannerOptions ? { plannerOptions } : {}) });
+        this.#helper = createHelperServer({ ...DEFAULT_CONFIG, host: bind, port: mode.port, ...(plannerOptions ? { plannerOptions } : {}) }, nowNanos);
         const { port } = await this.#helper.listen();
+        signal.throwIfAborted();
         helperUrl = `ws://127.0.0.1:${port}${WEBSOCKET_PATH}`;
         const hosts = bind === '0.0.0.0' ? lanIPv4Addresses() : [bind];
         joinUrls = hosts.map((host) => `ws://${host}:${port}${WEBSOCKET_PATH}`);
@@ -171,63 +203,95 @@ export class PartyService {
         helperUrl = mode.url;
         joinUrls = [mode.url];
       }
-      const sessionCode = await this.#openHostConnection(helperUrl, mode.planner ?? 'helper');
+      const { sessionCode, socket } = await this.#openHostConnection(helperUrl, mode.planner ?? 'helper', signal);
+      signal.throwIfAborted();
+      if (socket.readyState !== WebSocket.OPEN) throw new Error('the helper closed the connection during startup');
       this.#update({ ...this.#status, state: 'live', helperUrl, joinUrls, sessionCode });
+      if (mode.kind === 'remote' && !signal.aborted) this.#startClockProbes(socket);
     } catch (error) {
-      await this.#teardown();
-      this.#update({ ...idleStatus(), state: 'error', mode, error: error instanceof Error ? error.message : String(error) });
+      if (!signal.aborted) {
+        await this.#teardown();
+        if (!signal.aborted) this.#update({ ...idleStatus(), state: 'error', mode, error: error instanceof Error ? error.message : String(error) });
+      }
     }
-    return this.#status;
   }
 
   async stop(): Promise<PartyStatus> {
     if (this.#status.state === 'idle') {
       return this.#status;
     }
-    this.#update({ ...this.#status, state: 'stopping' });
-    await this.#teardown();
-    this.#update(idleStatus());
+    if (!this.#stopTask) {
+      this.#stopTask = Promise.resolve().then(async () => {
+        try {
+          await this.#startTask;
+          await this.#teardown();
+        } finally {
+          this.#stopTask = undefined;
+          this.#update(idleStatus());
+        }
+      });
+      this.#startAbort?.abort();
+      this.#update({ ...this.#status, state: 'stopping', helperRoundTripNanos: null });
+    }
+    await this.#stopTask;
     return this.#status;
   }
 
   /** Connects as host, creates the session, and keeps listening for membership and alignment. */
-  #openHostConnection(url: string, planner: PlannerChoice): Promise<string> {
+  #openHostConnection(url: string, planner: PlannerChoice, signal: AbortSignal): Promise<{ sessionCode: string; socket: WebSocket }> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
       this.#socket = socket;
-      let created = false;
-      const timer = setTimeout(() => {
-        reject(new Error(`no answer from helper at ${url}`));
+      let peerId: string | undefined;
+      let sessionCode: string | undefined;
+      const cleanHandshake = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+      };
+      const fail = (error: Error) => {
+        cleanHandshake();
+        reject(error);
         socket.terminate();
-      }, this.#options.connectTimeoutMs);
+      };
+      const abort = () => fail(new Error('party start was cancelled'));
+      const timer = setTimeout(() => fail(new Error('the helper did not answer')), this.#options.connectTimeoutMs);
+      signal.addEventListener('abort', abort, { once: true });
 
       socket.on('message', (data, isBinary) => {
-        if (isBinary) {
+        if (isBinary || this.#socket !== socket || this.#status.state === 'stopping') return;
+        const received = this.#receiveClockReply && djNowNanos();
+        const message = parseFrame(data.toString());
+        if (!message) return;
+        if (message.type === 'welcome' && !peerId && (message.v !== PROTOCOL_VERSION || message.protocolVersion !== PROTOCOL_VERSION)) {
+          fail(new Error('the helper uses an incompatible protocol version'));
           return;
         }
-        let message: Record<string, unknown>;
-        try {
-          message = JSON.parse(data.toString()) as Record<string, unknown>;
-        } catch {
-          return;
-        }
+        if (message.v !== PROTOCOL_VERSION) return;
+        if (!sessionCode && message.type !== 'welcome' && message.type !== 'session.created' && message.type !== 'error') return;
         switch (message.type) {
           case 'welcome':
-            socket.send(encode({ type: 'session.create', name: this.#options.hostName, planner }));
+            if (!peerId && typeof message.peerId === 'string' && message.peerId) {
+              peerId = message.peerId;
+              socket.send(encode({ type: 'session.create', name: this.#options.hostName, planner }));
+            }
             break;
           case 'session.created':
-            created = true;
-            clearTimeout(timer);
+            if (sessionCode || !peerId || message.peerId !== peerId || typeof message.sessionCode !== 'string' || !isSessionCode(message.sessionCode)) return;
+            sessionCode = message.sessionCode;
+            cleanHandshake();
             // A helper that predates planning, or has it turned off, leaves the planning to the host.
-            this.#startAlignment(socket, String(message.peerId), message.planner === 'helper' ? 'helper' : 'host');
-            resolve(String(message.sessionCode));
+            this.#startAlignment(socket, peerId, message.planner === 'helper' ? 'helper' : 'host');
+            resolve({ sessionCode, socket });
             break;
           case 'session.peers':
-            if (Array.isArray(message.peers)) {
+            if (message.sessionCode === sessionCode && Array.isArray(message.peers)) {
               const peers = message.peers.filter(isPeer);
               this.#update({ ...this.#status, peers });
               this.#syncPlannerMembers(socket, peers);
             }
+            break;
+          case 'clock.reply':
+            if (received !== undefined) this.#receiveClockReply?.(message, received);
             break;
           case 'acoustic.plan': {
             const plan = parseSpeakerPlan(message);
@@ -259,26 +323,64 @@ export class PartyService {
             break;
           }
           case 'error':
-            if (!created) {
-              clearTimeout(timer);
-              reject(new Error(`helper refused the session: ${String(message.message)}`));
+            if (!sessionCode && typeof message.message === 'string') {
+              fail(new Error(`helper refused the session: ${message.message}`));
             }
             break;
         }
       });
       socket.on('error', (error) => {
-        if (!created) {
-          clearTimeout(timer);
-          reject(error);
-        }
+        if (!sessionCode) fail(error);
       });
       socket.on('close', () => {
-        if (created && this.#socket === socket && this.#status.state === 'live') {
-          this.#stopPlanning();
-          this.#update({ ...this.#status, state: 'error', peers: [], alignment: null, error: 'connection to the helper was lost' });
+        if (!sessionCode) {
+          cleanHandshake();
+          reject(new Error('the helper closed the connection before creating a session'));
+        } else if (this.#socket === socket && this.#status.state === 'live') {
+          void this.#teardown();
+          this.#update({ ...idleStatus(), mode: this.#status.mode, state: 'error', error: 'connection to the helper was lost' });
         }
       });
     });
+  }
+
+  /** Remote helper diagnostics. Only the embedded LAN clock is a timing reference. */
+  #startClockProbes(socket: WebSocket): void {
+    const estimator = new ClockSyncEstimator();
+    let pending: bigint | undefined;
+    let lastAccepted: bigint | undefined;
+
+    const publish = (helperRoundTripNanos: number | null) => {
+      if (this.#socket === socket && this.#status.state === 'live' && this.#status.helperRoundTripNanos !== helperRoundTripNanos) {
+        this.#update({ ...this.#status, helperRoundTripNanos });
+      }
+    };
+
+    this.#receiveClockReply = (reply, received) => {
+      if (pending === undefined || reply.t0 !== Number(pending) || received - pending >= CLOCK_PROBE_INTERVAL_NANOS) return;
+      if (typeof reply.t1 !== 'number' || typeof reply.t2 !== 'number' || !Number.isSafeInteger(reply.t1) || !Number.isSafeInteger(reply.t2)) return;
+      if (!estimator.add({ clientSend: pending, hostReceive: BigInt(reply.t1), hostSend: BigInt(reply.t2), clientReceive: received })) return;
+      pending = undefined;
+      lastAccepted = received;
+      const estimate = estimator.estimate;
+      if (estimate) publish(Number(estimate.roundTripNanos));
+    };
+
+    const probe = () => {
+      const sent = djNowNanos();
+      if (lastAccepted !== undefined && sent - lastAccepted >= CLOCK_MEASUREMENT_MAX_AGE) {
+        estimator.clear();
+        lastAccepted = undefined;
+        publish(null);
+      }
+      if (socket.readyState !== WebSocket.OPEN || !Number.isSafeInteger(Number(sent))) return;
+      pending = sent;
+      socket.send(encode({ type: 'clock.probe', t0: Number(sent) }));
+    };
+
+    const timer = setInterval(probe, CLOCK_PROBE_INTERVAL_MS).unref();
+    this.#stopClockProbes = () => clearInterval(timer);
+    probe();
   }
 
   /** The PA joins the alignment: reported to the helper planner, or to this app's own planner. */
@@ -366,14 +468,26 @@ export class PartyService {
     this.#selfId = undefined;
   }
 
-  async #teardown(): Promise<void> {
+  #teardown(): Promise<void> | undefined {
+    this.#stopClockProbes?.();
+    this.#stopClockProbes = undefined;
+    this.#receiveClockReply = undefined;
     this.#stopPlanning();
     const socket = this.#socket;
     this.#socket = undefined;
-    socket?.close();
     const helper = this.#helper;
     this.#helper = undefined;
-    await helper?.close();
+    let disconnected: Promise<void> | undefined;
+    if (socket && socket.readyState !== WebSocket.CLOSED) {
+      disconnected = new Promise<void>((resolve) => socket.once('close', resolve));
+      socket.terminate();
+    }
+    if (disconnected || helper) {
+      this.#closing = Promise.all([disconnected, helper?.close()])
+        .then(() => undefined)
+        .finally(() => { this.#closing = undefined; });
+    }
+    return this.#closing;
   }
 
   #update(status: PartyStatus): void {
@@ -386,6 +500,16 @@ export class PartyService {
 
 function encode(message: Record<string, unknown>): string {
   return JSON.stringify({ v: PROTOCOL_VERSION, ...message });
+}
+
+function parseFrame(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch {
+    // Invalid helper frame.
+  }
+  return undefined;
 }
 
 function isPeer(value: unknown): value is PartyPeer {

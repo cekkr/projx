@@ -89,6 +89,12 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       onStatus: (listener) => { push = listener; return () => {}; },
     } });
     await Promise.resolve();
+    push({ ...current, mode: { kind: 'lan', port: 8787 } });
+    check(view.network.textContent!.includes('This computer provides the party clock'), 'LAN clock is shown in Network');
+    push({ ...current, mode: { kind: 'remote', url: 'wss://helper.example/ws' }, helperRoundTripNanos: 12_400_000 });
+    check(view.network.textContent!.includes('Helper round trip 12.4 ms'), 'remote helper round trip is shown in Network');
+    push(current);
+    check(!view.network.textContent!.includes('Helper round trip'), 'an unavailable clock measurement is cleared');
     check(view.speakers.querySelector('.speaker-overview')!.textContent!.includes('130Waiting')
       && view.speakers.querySelectorAll('.speaker-list li').length === 0,
     'festival overview counts all 130 speakers and leaves their individual list collapsed');
@@ -233,6 +239,10 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     check(Math.abs(rampEnd - startedAt - expectedS) < 0.1 && now >= 0 && now < 0.001,
       `DJ set through this computer: ramp to 145 ms over ${(rampEnd - startedAt).toFixed(1)} s (§9.6 limit ${expectedS.toFixed(1)} s), ${(now * 1000).toFixed(4)} ms after 0.2 s`);
     await engine.setDjSet(null);
+    const enabling = engine.setDjSet(0.3);
+    await engine.setDjSet(null);
+    await enabling;
+    check(engine.djSetDelayS === null, 'stopping during output startup keeps the DJ set silent');
     engine.removeSource(tone.id);
   } catch (error) {
     check(false, `audio analysis: ${String(error)}`);

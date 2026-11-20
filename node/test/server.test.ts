@@ -96,6 +96,15 @@ describe('HTTP', () => {
     assert.equal(response.status, 404);
     await response.body?.cancel();
   });
+
+  test('an occupied port rejects startup and the failed helper can close', async () => {
+    const conflicting = createHelperServer({ ...DEFAULT_CONFIG, port: Number(new URL(baseUrl).port) });
+    try {
+      await assert.rejects(conflicting.listen(), { code: 'EADDRINUSE' });
+    } finally {
+      await conflicting.close();
+    }
+  });
 });
 
 describe('sessions over WebSocket', () => {

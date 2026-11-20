@@ -77,11 +77,18 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
     plannerStatus: (code) => stats.plannerStatus(code),
     listen() {
       return new Promise((resolve, reject) => {
-        httpServer.once('error', reject);
-        httpServer.listen(config.port, config.host, () => {
-          httpServer.off('error', reject);
+        const listening = () => {
+          wss.off('error', failed);
           resolve(httpServer.address() as AddressInfo);
-        });
+        };
+        const failed = (error: Error) => {
+          wss.off('listening', listening);
+          reject(error);
+        };
+        // The WebSocket server forwards the underlying HTTP bind error.
+        wss.once('listening', listening);
+        wss.once('error', failed);
+        httpServer.listen(config.port, config.host);
       });
     },
     close() {
@@ -90,7 +97,10 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
       }
       return new Promise((resolve, reject) => {
         wss.close(() => {
-          httpServer.close((error) => (error ? reject(error) : resolve()));
+          httpServer.close((error: NodeJS.ErrnoException | undefined) => {
+            if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
+            else resolve();
+          });
         });
       });
     },

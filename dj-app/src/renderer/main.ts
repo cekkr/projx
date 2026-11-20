@@ -32,12 +32,14 @@ document.getElementById('app')!.append(
 
 // The DJ set through this computer (docs/PROTOCOL.md §10.7): it plays while the party is live and moves
 // to each delay its plans accept, along the §9.6 ramp.
+let djSetUpdate = 0;
 api.party.onStatus((status) => {
+  const update = ++djSetUpdate;
   if (status.state === 'live' && status.djSet) {
     void engine.setDjSet(status.djSet.lookaheadMs / 1000).then(() => {
-      if (status.djSet?.delayMs != null) engine.rampDjSet(status.djSet.delayMs / 1000);
+      if (update === djSetUpdate && status.djSet?.delayMs != null) engine.rampDjSet(status.djSet.delayMs / 1000);
     });
-  } else if (status.state !== 'live') {
+  } else {
     void engine.setDjSet(null);
   }
 });

@@ -117,7 +117,7 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 
 `ClockSample` (t0–t3, `offsetNanos`, `roundTripNanos`), `ClockEstimate` (`hostToLocal`/`localToHost`), and `ClockSyncEstimator` (value type, window of 32, minimum-RTT selection; `add` returns `false` on rejection).
 
-- **Tests:** [`ClockSyncTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/ClockSyncTests.swift).
+- **Tests:** [`ClockSyncTests.swift`](Packages/AppXCore/Tests/AppXCoreTests/ClockSyncTests.swift) runs the [shared signed 64-bit vectors](../docs/clock-sync-vectors.tsv), including rejection of overflowing differences, as well as window eviction and tie handling.
 
 ### [`Packages/AppXCore/Sources/AppXCore/AcousticModel.swift`](Packages/AppXCore/Sources/AppXCore/AcousticModel.swift)
 

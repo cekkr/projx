@@ -97,6 +97,9 @@ Process entry.
 
 `createHelperServer(config, now = helperNowNanos)` returns `{ httpServer, listen(), close(), sessions(), plannerStatus(code) }`.
 
+- The DJ app injects its own process clock for LAN parties (§5). The standalone helper uses `helperNowNanos`.
+- `listen()` rejects bind errors through the WebSocket server, which forwards the HTTP server's bind failure. `close()` also cleans up a helper whose bind failed.
+
 - `sessions()` is an **in-process** snapshot (`SessionSnapshot[]`) for an embedding program; the simulator uses it to place the DJ app's party. It is deliberately never served over HTTP or the WebSocket.
 - `plannerStatus(code)` is likewise **in-process** only: the last `acoustic.status` the helper planner sent that session's host (null for a host-planner session, before the first plan, or an unknown code), from `SignalingStats.plannerStatus`. The simulator uses it so phones in the DJ app's party show their planner states.
 
@@ -202,7 +205,7 @@ Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-p
 
 End-to-end suite. It starts a helper on port 0 with a deterministic clock and drives it with Node's built-in `WebSocket` client.
 
-- **Covers:** `/health`, 404, create/join/peers (and the `sessions()` snapshot), the in-process `plannerStatus` matching the last `acoustic.status`, unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
+- **Covers:** `/health`, 404, an occupied port and cleanup after a failed bind, create/join/peers (and the `sessions()` snapshot), the in-process `plannerStatus` matching the last `acoustic.status`, unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
 
 ### [`test/spatial.test.ts`](test/spatial.test.ts)
 
@@ -229,7 +232,7 @@ Cloud deployment (not yet verified): install production dependencies for this wo
 - No rate limiting or connection caps per IP address.
 - No TLS in-process (use a proxy). No mDNS/Bonjour advertisement for LAN mode.
 - Audio frames are opaque. No codec, sequencing, or presentation timestamps are defined yet (planned in `PROTOCOL.md`).
-- Clock authority for helper sessions is an open decision ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)), so plans cannot yet be activated at a shared instant.
+- Embedded LAN sessions use the DJ clock. Cloud timing authority and scheduling plan activation remain open ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)).
 - The planner's cost grows with members and observations (at most 32 per report). The simulator's countryside (400 members, about 2 400 microphone points) solves in about 4 s over about 300 passes, after three changes made for it: microphone points eliminated before the windows are enforced (the cold solver needed over ten minutes: thousands of cold conjugate-gradient solves of 1 800 unknowns, one per pinned speaker), warm starts, and separate conflicts lowered in parallel. The simulator's plain (502 members within 1 km) takes about 10 s per plan; level regulation adds well under a second (with and without it the countryside plans in about 4 s). There is no per-session CPU budget yet.
 - Sessions do not survive a helper restart, and there is no horizontal scaling: one process holds all sessions.
 - **Planner cases the simulator's garden found** ([`simulator/AGENTS.md`](../simulator/AGENTS.md#what-it-has-shown-so-far), guests' loudspeakers):

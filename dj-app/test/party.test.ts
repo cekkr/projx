@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import WebSocket from 'ws';
+import { once } from 'node:events';
+import { after, test, type TestContext } from 'node:test';
+import WebSocket, { WebSocketServer } from 'ws';
 import { createHelperServer } from 'appx-node-helper/app';
 import { DEFAULT_CONFIG } from 'appx-node-helper/config';
-import { parsePartyMode, PartyService } from '../src/main/party.ts';
+import { djNowNanos, parsePartyMode, PartyService } from '../src/main/party.ts';
 import type { PartyStatus } from '../src/shared/ipc.ts';
 
 const services: PartyService[] = [];
@@ -23,10 +24,13 @@ function newService(): PartyService {
   return service;
 }
 
-function waitFor(service: PartyService, predicate: (status: PartyStatus) => boolean): Promise<PartyStatus> {
+function waitFor(service: PartyService, predicate: (status: PartyStatus) => boolean, timeoutMs = 2_000): Promise<PartyStatus> {
   return new Promise((resolve, reject) => {
     if (predicate(service.status)) return resolve(service.status);
-    const timer = setTimeout(() => reject(new Error(`timeout; last status ${JSON.stringify(service.status)}`)), 2_000);
+    const timer = setTimeout(() => {
+      off();
+      reject(new Error(`timeout; last status ${JSON.stringify(service.status)}`));
+    }, timeoutMs);
     const off = service.onStatus((status) => {
       if (predicate(status)) {
         clearTimeout(timer);
@@ -35,6 +39,18 @@ function waitFor(service: PartyService, predicate: (status: PartyStatus) => bool
       }
     });
   });
+}
+
+async function serveFixture(t: TestContext) {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  t.after(async () => {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return { server, url: `ws://127.0.0.1:${address.port}/ws` };
 }
 
 async function joinAsSpeaker(url: string, sessionCode: string, name: string): Promise<WebSocket> {
@@ -84,11 +100,107 @@ test('remote party uses an existing helper; losing it is reported', async () => 
   const service = newService();
   const live = await service.start({ kind: 'remote', url: `ws://127.0.0.1:${port}/ws` });
   assert.equal(live.state, 'live', live.error ?? '');
+  const measured = await waitFor(service, (s) => s.helperRoundTripNanos !== null);
+  assert.ok(Number.isSafeInteger(measured.helperRoundTripNanos));
+  assert.ok(measured.helperRoundTripNanos! >= 0);
 
   await helper.close();
   const lost = await waitFor(service, (s) => s.state === 'error');
   assert.equal(lost.error, 'connection to the helper was lost');
+  assert.equal(lost.helperRoundTripNanos, null);
+  assert.equal(lost.sessionCode, null);
+  assert.deepEqual(lost.joinUrls, []);
   assert.equal((await service.stop()).state, 'idle');
+});
+
+test('a LAN speaker probes the exact DJ clock, even after a party restart', async () => {
+  const service = newService();
+  for (let party = 0; party < 2; party++) {
+    const live = await service.start({ kind: 'lan', port: 0 });
+    assert.equal(live.helperRoundTripNanos, null);
+    const speaker = await speakerClient(live.joinUrls[0]!, live.sessionCode!);
+    let t3: bigint | undefined;
+    speaker.socket.on('message', (data) => {
+      const received = djNowNanos();
+      if (JSON.parse(data.toString()).type === 'clock.reply') t3 = received;
+    });
+    const t0 = djNowNanos();
+    speaker.send({ type: 'clock.probe', t0: Number(t0) });
+    const reply = await speaker.next('clock.reply');
+    assert.equal(reply.t0, Number(t0));
+    assert.ok(t3 !== undefined && t0 <= BigInt(reply.t1) && reply.t1 <= reply.t2 && BigInt(reply.t2) <= t3);
+    await service.stop();
+  }
+});
+
+test('a remote helper can stop answering clock probes without stopping the party', { timeout: 12_000 }, async (t) => {
+  const { server, url } = await serveFixture(t);
+  let firstProbeReceived = false;
+  let answerProbe: (() => void) | undefined;
+  server.on('connection', (socket) => {
+    const send = (message: Record<string, unknown>) => socket.send(JSON.stringify({ v: 0, ...message }));
+    send({ type: 'welcome', peerId: 'dj', protocolVersion: 0 });
+    socket.on('message', (data) => {
+      const message = JSON.parse(data.toString());
+      if (message.type === 'session.create') send({ type: 'session.created', sessionCode: 'ABCDEF', peerId: 'dj', planner: 'helper' });
+      if (message.type !== 'clock.probe') return;
+      if (!firstProbeReceived) {
+        firstProbeReceived = true;
+        send({ type: 'clock.reply', t0: message.t0 + 1, t1: 1, t2: 1 });
+        send({ type: 'clock.reply', t0: message.t0, t1: null, t2: 1 });
+        send({ type: 'clock.reply', t0: message.t0, t1: 2, t2: 1 });
+        send({ v: 1, type: 'clock.reply', t0: message.t0, t1: 1, t2: 1 });
+        return;
+      }
+      if (answerProbe) {
+        send({ type: 'clock.reply', t0: message.t0, t1: 1, t2: 1 });
+        answerProbe();
+        answerProbe = undefined;
+      }
+    });
+  });
+  const service = newService();
+  assert.equal((await service.start({ kind: 'remote', url })).state, 'live');
+  // Hold the first valid reply until the following probe and record any earlier measurements.
+  const updates: number[] = [];
+  const off = service.onStatus((status) => {
+    if (status.helperRoundTripNanos !== null) updates.push(status.helperRoundTripNanos);
+  });
+  t.after(off);
+  await new Promise<void>((resolve) => { answerProbe = resolve; });
+  assert.deepEqual(updates, []);
+  await waitFor(service, (s) => s.helperRoundTripNanos !== null);
+  await waitFor(service, (s) => s.helperRoundTripNanos === null, 9_000);
+  assert.equal(service.status.state, 'live');
+  await service.stop();
+});
+
+test('an incompatible welcome fails before creating a session', async (t) => {
+  const { server, url } = await serveFixture(t);
+  const received: string[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (data) => received.push(data.toString()));
+    socket.send(JSON.stringify({ v: 1, type: 'welcome', protocolVersion: 1, peerId: 'dj' }));
+  });
+  const result = await newService().start({ kind: 'remote', url });
+  assert.equal(result.state, 'error');
+  assert.match(result.error ?? '', /incompatible protocol version/);
+  assert.deepEqual(received, []);
+});
+
+test('stopping during startup closes a pending connection and allows an immediate restart', async (t) => {
+  const { server, url } = await serveFixture(t);
+  const service = newService();
+  const connection = once(server, 'connection');
+  const start = service.start({ kind: 'remote', url });
+  const [socket] = await connection as [WebSocket]; // This helper never sends welcome.
+  const disconnected = once(socket, 'close');
+  const [stopA, stopB] = await Promise.all([service.stop(), service.stop()]);
+  assert.equal(stopA.state, 'idle');
+  assert.equal(stopB.state, 'idle');
+  assert.notEqual((await start).state, 'live');
+  await disconnected;
+  assert.equal((await service.start({ kind: 'lan', port: 0 })).state, 'live');
 });
 
 test('unreachable helper ends in error, and a new start is allowed afterwards', async () => {
@@ -98,6 +210,17 @@ test('unreachable helper ends in error, and a new start is allowed afterwards', 
   assert.ok(failed.error);
   const retry = await service.start({ kind: 'lan', port: 0 });
   assert.equal(retry.state, 'live');
+});
+
+test('a failed LAN bind leaves the service ready for another port', async (t) => {
+  const occupied = createHelperServer({ ...DEFAULT_CONFIG, port: 0 });
+  t.after(() => occupied.close());
+  const { port } = await occupied.listen();
+  const service = newService();
+  const failed = await service.start({ kind: 'lan', port });
+  assert.equal(failed.state, 'error');
+  assert.match(failed.error ?? '', /EADDRINUSE/);
+  assert.equal((await service.start({ kind: 'lan', port: 0 })).state, 'live');
 });
 
 test('starting twice is refused', async () => {

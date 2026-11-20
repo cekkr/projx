@@ -95,6 +95,7 @@ export function renderParty(api: DjApi): PartyView {
     ...[[0, 'Off: the mixer drives the DJ set, which plays at once'], [100, 'Up to 0.1 s'], [200, 'Up to 0.2 s'], [300, 'Up to 0.3 s'], [500, 'Up to 0.5 s']]
       .map(([value, label]) => h('option', { value: String(value) }, String(label))));
   const joinUrls = h('div');
+  const timing = h('p', { class: 'muted', hidden: true });
   const networkSummary = h('span', { class: 'summary-detail' });
   const network = h('div', {},
     h('div', { class: 'mode' },
@@ -108,7 +109,7 @@ export function renderParty(api: DjApi): PartyView {
       h('label', {}, 'DJ set through this computer ', lookaheadSelect),
       h('span', { class: 'muted' }, 'Connect the mixer\'s master to an input and this computer\'s output to the DJ set; your headphones and booth out stay live. The DJ set then waits only as long as the speakers around it need.')),
     h('p', { class: 'muted' }, 'Change the network before starting the party.'),
-    joinUrls);
+    joinUrls, timing);
   const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio, lookaheadSelect];
 
   let status: PartyStatus | undefined;
@@ -188,6 +189,9 @@ export function renderParty(api: DjApi): PartyView {
     joinUrls.replaceChildren(...(next.joinUrls.length
       ? [h('div', { class: 'muted' }, 'Speakers connect to'), h('ul', { class: 'urls' }, next.joinUrls.map((url) => h('li', {}, url)))]
       : []));
+    timing.textContent = live && next.mode?.kind === 'lan' ? 'This computer provides the party clock'
+      : live && next.helperRoundTripNanos !== null ? `Helper round trip ${(next.helperRoundTripNanos / 1e6).toFixed(1)} ms` : '';
+    timing.hidden = !timing.textContent;
   }
 
   button.addEventListener('click', () => {
