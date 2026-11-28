@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { comparePredictors, compareTiming, danceLoop, FS, runCodec } from '../src/experiments/codec-bench.ts';
 
 let dsp: Dsp;
 
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 test('the dance loop is deterministic and peaks at −3 dBFS', () => {

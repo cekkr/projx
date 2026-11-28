@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { coarseLocation, runCalibration } from '../src/calibration/run.ts';
 import { runSoundings, type SoundingReport } from '../src/calibration/sounding.ts';
 import { hillScene, type Device, type Scene } from '../src/world/scene.ts';
@@ -14,7 +14,7 @@ let dsp: Dsp;
 let hill: { scene: Scene; checks: SoundingReport };
 
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
   const scene = hillScene();
   hill = { scene, checks: runSoundings(scene, dsp, { coarse: coarse(scene) }) };
 });

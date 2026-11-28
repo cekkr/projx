@@ -5,13 +5,13 @@
 // what a lost frame does to the sound are measured rather than assumed.
 //
 // Profiles: Opus (the planned codec) is a transport model only, CBR at its bitrate, because Node has no
-// Opus (the codec experiment runs it in Electron). SWC, the experimental `appx-dsp` codec, is encoded and
+// Opus (the codec experiment runs it in Electron). SWC, the experimental `projx-dsp` codec, is encoded and
 // decoded for real: its packets vary in size, and its decoder conceals a missing frame. Each frame decodes
 // on its own, so a phone's output is compared with the lossless decode of the same packets.
 //
 // Pure and seeded: the delivery run is deterministic, and the codec is deterministic WebAssembly.
 
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import type { CalibrationReport } from '../calibration/run.ts';
 import type { Device, Scene } from '../world/scene.ts';
 import { planInProcess } from './compare.ts';

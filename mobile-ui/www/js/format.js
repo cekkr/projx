@@ -29,7 +29,7 @@ export function formatDistance(meters, locale = undefined) {
 /** Human-readable text for a BridgeError or any other thrown value. */
 export function describeError(error) {
   if (error?.code === 'bridge_unavailable') {
-    return 'Browser preview: values appear only inside the AppX app.';
+    return 'Browser preview: values appear only inside the projX app.';
   }
   // Helper errors reach the screen through party.join (BRIDGE §4); their messages are for developers.
   if (error?.code === 'session_not_found') {

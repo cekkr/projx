@@ -1,6 +1,6 @@
 // Bundles the Electron main process, preload, renderer and AudioWorklet with esbuild into dist/,
-// and copies static renderer files plus the appx-dsp WebAssembly module.
-// Run `npm run build` (which first builds appx-dsp) rather than this script directly.
+// and copies static renderer files plus the projx-dsp WebAssembly module.
+// Run `npm run build` (which first builds projx-dsp) rather than this script directly.
 
 import { build } from 'esbuild';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
@@ -43,10 +43,10 @@ await Promise.all([
 await Promise.all([
   copyFile(`${root}/src/renderer/index.html`, `${root}/dist/renderer/index.html`),
   copyFile(`${root}/src/renderer/styles.css`, `${root}/dist/renderer/styles.css`),
-  copyFile(fileURLToPath(import.meta.resolve('appx-mobile-ui/www/css/network-graph.css')), `${root}/dist/renderer/network-graph.css`),
-  copyFile(fileURLToPath(import.meta.resolve('appx-mobile-ui/www/js/vendor/graph-LICENSE.txt')), `${root}/dist/renderer/graph-LICENSE.txt`),
-  copyFile(fileURLToPath(import.meta.resolve('appx-mobile-ui/www/js/vendor/logger-LICENSE.txt')), `${root}/dist/renderer/logger-LICENSE.txt`),
-  copyFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm')), `${root}/dist/renderer/appx-dsp.wasm`),
+  copyFile(fileURLToPath(import.meta.resolve('projx-mobile-ui/www/css/network-graph.css')), `${root}/dist/renderer/network-graph.css`),
+  copyFile(fileURLToPath(import.meta.resolve('projx-mobile-ui/www/js/vendor/graph-LICENSE.txt')), `${root}/dist/renderer/graph-LICENSE.txt`),
+  copyFile(fileURLToPath(import.meta.resolve('projx-mobile-ui/www/js/vendor/logger-LICENSE.txt')), `${root}/dist/renderer/logger-LICENSE.txt`),
+  copyFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm')), `${root}/dist/renderer/projx-dsp.wasm`),
 ]);
 
 console.log('dj-app: built dist/');

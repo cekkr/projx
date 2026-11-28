@@ -1,5 +1,5 @@
 // Local codec adapter for the development experiment, not product microphone capture or DSP.
-// swift -module-cache-path /tmp/appx-swift-cache decode-macos.swift INPUT OUTPUT.f32 OFFSET_S [DURATION_S]
+// swift -module-cache-path /tmp/projx-swift-cache decode-macos.swift INPUT OUTPUT.f32 OFFSET_S [DURATION_S]
 import AVFoundation
 
 if CommandLine.arguments.count < 4 || CommandLine.arguments.count > 5 {

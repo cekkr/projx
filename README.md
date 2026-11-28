@@ -1,9 +1,9 @@
-# appx
+# projX
 Distributed Destroying of Sound
 
 ![Sound fronts on the hill: every phone at once (left) and with the §9 plans (right)](docs/graph/hill-wavefront.gif)
 
-AppX turns a DJ's computer and the guests' phones into one distributed sound system. The DJ app creates the party and transmits the music, and every phone joins as a speaker. Timing is synchronized, the room is calibrated acoustically and automatically, and levels are aligned.
+projX turns a DJ's computer and the guests' phones into one distributed sound system. The DJ app creates the party and transmits the music, and every phone joins as a speaker. Timing is synchronized, the room is calibrated acoustically and automatically, and levels are aligned.
 
 > **Status:** early scaffold, version 0.1.0, nothing released. Music transmission, phone playback, and automatic calibration in the apps are **not implemented yet**. What exists is listed below:
 > - the timing and acoustics math;
@@ -18,7 +18,7 @@ AppX turns a DJ's computer and the guests' phones into one distributed sound sys
 
 A party has one PA next to the DJ and many small speakers scattered around it: phones, and the guests' Bluetooth boomboxes. If they all play the same music at the same instant, a listener hears each copy arrive at a different time, because sound travels at about 343 m/s. That smears the beat into echoes, and the louder devices drown out the rest.
 
-AppX's answer is to decide, for every speaker:
+projX's answer is to decide, for every speaker:
 
 - **when** it plays;
 - **how loud** it plays, separately in each of six frequency bands.
@@ -44,13 +44,13 @@ Its **Sound check** lists facts, never settings:
 
 | iOS: in sync, relaying the stage | iOS: Sound check | iOS: Settings |
 | --- | --- | --- |
-| <img src="docs/screenshots/ios-joined.png" width="240" alt="iOS app joined to a festival party, in sync"> | <img src="docs/screenshots/ios-soundcheck.png" width="240" alt="iOS Sound check: plays 1.30 s after the stage, relaying, Opus 96 kbit/s"> | <img src="docs/screenshots/ios-settings.png" width="240" alt="iOS settings: join automatically, DJ mode coming later, privacy"> |
+| <img src="docs/screenshots/ios-joined.png" width="240" alt="iOS app joined to a festival party, in sync"> | <img src="docs/screenshots/ios-soundcheck.png" width="240" alt="iOS Sound check: plays 1.15 s after the stage, relaying, Opus 96 kbit/s"> | <img src="docs/screenshots/ios-settings.png" width="240" alt="iOS settings: join automatically, DJ mode coming later, privacy"> |
 
 | Android: picking a party | Android: near the stage, covered by the PA | Android: standing by |
 | --- | --- | --- |
 | <img src="docs/screenshots/android-discovery.png" width="240" alt="Android app picking a nearby party"> | <img src="docs/screenshots/android-covered.png" width="240" alt="Android app near the stage, the PA covers it"> | <img src="docs/screenshots/android-standby.png" width="240" alt="Android app standing by while a nearby speaker plays"> |
 
-These are the real apps (debug builds on the iOS Simulator and the Android emulator), driving phones of the simulator's 130-phone festival through a debug-only link. Parties, plans, delivery, and measurements come from the simulator, with [adaptive bitrate](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype) on. Native discovery and playback are not implemented yet. The map shows nearby speakers by name and groups the others for privacy; positions are schematic, never locations.
+These are the real apps (debug builds on the iOS Simulator and the Android emulator), driving phones of the simulator's 130-phone festival through a debug-only link. Parties, plans, delivery, and measurements come from the simulator. The Sound check examples use [adaptive bitrate](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype). Native discovery and playback are not implemented yet. The map shows nearby speakers by name and groups the others for privacy; positions are schematic, never locations.
 
 ## How it works
 
@@ -68,7 +68,7 @@ In the simulated hill, coded announces in three shared slots ranged devices with
 
 ### 3. A short wait at the DJ set, a waving delay elsewhere
 
-The DJ hears the music at once, in the headphones. The DJ set (it need not be a powerful one; it is the reference every delay starts from) plays at once too, unless it plays through AppX: then it may wait a fraction of a second, only as long as the phones around it need for the music to reach them. Without that wait, every phone within about 100 m of the stage was silent, because the network brings the music in a few hundred milliseconds while the DJ set's sound needs tens. The DJ laptop also serves those nearest phones first over its own Wi-Fi, and a phone that still can't keep up takes a lighter stream with fewer bands. A phone near the stage then plays when the DJ set's sound front passes it, so the two fronts leave together (the right half of the GIF above).
+The DJ hears the music at once, in the headphones. The DJ set (it need not be a powerful one; it is the reference every delay starts from) plays at once too, unless it plays through projX: then it may wait a fraction of a second, only as long as the phones around it need for the music to reach them. Without that wait, every phone within about 100 m of the stage was silent, because the network brings the music in a few hundred milliseconds while the DJ set's sound needs tens. The DJ laptop also serves those nearest phones first over its own Wi-Fi, and a phone that still can't keep up takes a lighter stream with fewer bands. A phone near the stage then plays when the DJ set's sound front passes it, so the two fronts leave together (the right half of the GIF above).
 
 Where the PA rules, the listener's "now" is the PA's own sound cone. Elsewhere, "now" is the energy-weighted arrival of whatever the local speakers carry. This **appointment field** waves over the venue:
 
@@ -77,7 +77,7 @@ Where the PA rules, the listener's "now" is the PA's own sound cone. Elsewhere, 
 
 ![The appointment field on the hill, from above and in relief](docs/graph/hill-appointment.png)
 
-When a speaker can't be put in step at some microphone, AppX handles it in this order:
+When a speaker can't be put in step at some microphone, projX handles it in this order:
 
 1. It cuts the speaker's offending band until another source masks it.
 2. If that isn't enough, it lowers the speaker further.
@@ -171,7 +171,7 @@ The garden's appointment field:
 
 ![Garden: the appointment field](docs/graph/garden-appointment.png)
 
-Every map, with the exact figures it shows, is indexed in [`docs/graph/README.md`](docs/graph/README.md). The maps are regenerated with `npm run maps -w appx-simulator`. The acoustic model is first order: the maps guide the design, they do not certify a venue.
+Every map, with the exact figures it shows, is indexed in [`docs/graph/README.md`](docs/graph/README.md). The maps are regenerated with `npm run maps -w projx-simulator`. The acoustic model is first order: the maps guide the design, they do not certify a venue.
 
 ## Repository
 
@@ -179,7 +179,7 @@ Every map, with the exact figures it shows, is indexed in [`docs/graph/README.md
 - [`dsp/`](dsp): signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps. They cover FFT, metering, probe correlation, resampling, and FAFT (with SIMD and WebGPU) and its jointly fitted tones, plus the experimental SinWhisky interpolator, the SWC codec, a component equalizer, and the SWL2 lossless codec ([measured](simulator/EQ_CODEC_EXPERIMENTS.md)).
 - [`node/`](node): helper server for sessions, peer signaling, audio relay, and the alignment planner (embedded on the LAN or in the cloud).
 - [`mobile-ui/`](mobile-ui): the shared HTML/CSS/JS interface shown by both phone apps.
-- [`ios/`](ios): the iOS speaker app (Swift, WKWebView) and the `AppXCore` Swift package.
+- [`ios/`](ios): the iOS speaker app (Swift, WKWebView) and the `ProjXCore` Swift package.
 - [`android/`](android): the Android speaker app (Kotlin, WebView) and the `:core` module.
 - [`simulator/`](simulator): a development tool. It provides:
   - venues with terrain, buildings, echoes, and noise (the hill, garden, festival, countryside, and plain);
@@ -208,19 +208,19 @@ npm run check
 Start the venue simulator. Its dashboard is at http://127.0.0.1:8790.
 
 ```bash
-npm start -w appx-simulator
+npm start -w projx-simulator
 ```
 
 Start the 500-speaker plain instead:
 
 ```bash
-npm run start:plain -w appx-simulator
+npm run start:plain -w projx-simulator
 ```
 
 Run the DJ app:
 
 ```bash
-npm start -w appx-dj-app
+npm start -w projx-dj-app
 ```
 
 Contributors and AI agents: start with [`AGENTS.md`](AGENTS.md).

@@ -1,4 +1,4 @@
-// Entry point: `npm start -w appx-simulator` (or `npm run start:festival -w appx-simulator`). Reads
+// Entry point: `npm start -w projx-simulator` (or `npm run start:festival -w projx-simulator`). Reads
 // SIM_PORT, SIM_HELPER_PORT, the scene (`--scene <name>` or SIM_SCENE: `hill`, the default,
 // `festival`, `garden`, `booth`, `countryside`, or `plain`), and a local track for the listening panel (`--music <file>` or SIM_MUSIC), starts the simulator on loopback, and prints where to point the browser and the DJ app.
 
@@ -60,7 +60,7 @@ const simulator = await startSimulator({
   ...(local ? { localTrack: local } : {}),
 });
 const firstPhone = scene.devices.find((device) => device.kind === 'phone')?.id ?? 'p1';
-console.log(`AppX simulator (${sceneName}, ${scene.devices.length} devices): ${simulator.url}`);
+console.log(`projX simulator (${sceneName}, ${scene.devices.length} devices): ${simulator.url}`);
 console.log(`Helper for the DJ app (Network → Remote helper): ${simulator.helperUrl}`);
 console.log(`Phone UI: ${simulator.url}phone/?device=${firstPhone}`);
 if (local) console.log(`Listening panel track: ${local.title} (${Math.round(local.size / 1e6)} MB)`);

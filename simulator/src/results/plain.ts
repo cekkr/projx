@@ -4,7 +4,7 @@
 // rings of listeners around every speaker, and at each speaker's own zone edge, per §9 band. Pure and
 // deterministic.
 
-import { DEFAULT_PLANNER_OPTIONS, type PlannerOptions } from 'appx-node-helper/spatial';
+import { DEFAULT_PLANNER_OPTIONS, type PlannerOptions } from 'projx-node-helper/spatial';
 import { ORACLE_BAND_HZ, oracleCalibration } from '../calibration/oracle.ts';
 import type { CalibrationReport } from '../calibration/run.ts';
 import { capabilitiesOf } from '../party/alignment.ts';

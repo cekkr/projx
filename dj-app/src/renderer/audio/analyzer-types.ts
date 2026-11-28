@@ -1,8 +1,8 @@
-// Messages between AudioEngine (renderer) and the appx-analyzer AudioWorklet processor.
+// Messages between AudioEngine (renderer) and the projx-analyzer AudioWorklet processor.
 // Kept separate so the renderer program never includes the worklet file (different globals).
 
 export interface AnalyzerOptions {
-  /** Bytes of appx-dsp.wasm; compiled synchronously in the worklet (allowed off the main thread). */
+  /** Bytes of projx-dsp.wasm; compiled synchronously in the worklet (allowed off the main thread). */
   wasmBytes: ArrayBuffer;
   fftSize: number;
   reportIntervalFrames: number;

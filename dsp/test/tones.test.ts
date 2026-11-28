@@ -12,7 +12,7 @@ import { GAUSS, evaluate, halves, signal } from './curve-reference.ts';
 
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(new URL('../build/appx-dsp.wasm', import.meta.url))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(new URL('../build/projx-dsp.wasm', import.meta.url))));
 });
 
 const hannWeight = (t: number, T: number) => 0.5 - 0.5 * Math.cos((2 * Math.PI * t) / T);

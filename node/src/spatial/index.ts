@@ -1,5 +1,5 @@
 // Spatial alignment (docs/PROTOCOL.md §9): band controls, the delay-graph solver, the session planner,
-// and the message bodies. Pure and I/O-free; exported as `appx-node-helper/spatial`.
+// and the message bodies. Pure and I/O-free; exported as `projx-node-helper/spatial`.
 
 export * from './bands.ts';
 export * from './graph.ts';

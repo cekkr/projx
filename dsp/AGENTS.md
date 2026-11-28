@@ -1,8 +1,8 @@
-# AppX DSP Kernels — Agent Reference
+# projX DSP Kernels — Agent Reference
 
 Scope: everything under `dsp/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-`appx-dsp` holds AppX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/appx-dsp.wasm`, about 83 KB of code and 6.1 MB of static memory, built with WebAssembly SIMD). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it, and [`src/gpu.ts`](src/gpu.ts) runs FAFT on WebGPU where it exists: dense scans, and the component equalizer's tone fits batched over a buffer.
+`projx-dsp` holds projX's **signal-processing kernels**, written once in [AssemblyScript](https://www.assemblyscript.org/) (a TypeScript dialect) and compiled to one small WebAssembly module (`build/projx-dsp.wasm`, about 83 KB of code and 6.1 MB of static memory, built with WebAssembly SIMD). A zero-copy TypeScript wrapper ([`src/index.ts`](src/index.ts)) loads it, and [`src/gpu.ts`](src/gpu.ts) runs FAFT on WebGPU where it exists: dense scans, and the component equalizer's tone fits batched over a buffer.
 
 The same module runs in:
 
@@ -83,15 +83,15 @@ Static memory grew from 1.5 MB (2026-10-02) to 6.1 MB (FAFT's batches and f32 at
 
 ### [`package.json`](package.json)
 
-Workspace `appx-dsp`.
+Workspace `projx-dsp`.
 
-- **Exports:** `.` → `src/index.ts`, `./gpu` → `src/gpu.ts` (FAFT on WebGPU), and `./appx-dsp.wasm` → `build/appx-dsp.wasm`. The DJ app's build resolves the module through this export.
+- **Exports:** `.` → `src/index.ts`, `./gpu` → `src/gpu.ts` (FAFT on WebGPU), and `./projx-dsp.wasm` → `build/projx-dsp.wasm`. The DJ app's build resolves the module through this export.
 - **Scripts:** `build` (`asc … --target release`), `test` (build, then `node --test`), `typecheck`, `check`.
 - **Dev dependencies:** `assemblyscript` 0.28, `typescript`, `@types/node`.
 
 ### [`asconfig.json`](asconfig.json)
 
-AssemblyScript build targets. `release` sets `optimizeLevel 3`, `noAssert`, `outFile build/appx-dsp.wasm`, and `textFile build/appx-dsp.wat`. The shared options set `runtime: "stub"`, `bindings: false` (there is no generated JS glue, because the wrapper is hand-written), and `enable: ["simd"]` (FAFT's two-frequency path).
+AssemblyScript build targets. `release` sets `optimizeLevel 3`, `noAssert`, `outFile build/projx-dsp.wasm`, and `textFile build/projx-dsp.wat`. The shared options set `runtime: "stub"`, `bindings: false` (there is no generated JS glue, because the wrapper is hand-written), and `enable: ["simd"]` (FAFT's two-frequency path).
 
 ### [`assembly/tsconfig.json`](assembly/tsconfig.json)
 
@@ -349,7 +349,7 @@ FAFT on WebGPU (compute tier 3): `FAFT_WGSL` (one invocation per frequency over 
 
 ### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts), [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts), [`test/swc.test.ts`](test/swc.test.ts), [`test/faft.test.ts`](test/faft.test.ts), [`test/tones.test.ts`](test/tones.test.ts), [`test/eq.test.ts`](test/eq.test.ts), [`test/swl2.test.ts`](test/swl2.test.ts)
 
-`node:test` suites that load `build/appx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, SWC, FAFT, the tone fit, the equalizer, and SWL2. [`test/curve-reference.ts`](test/curve-reference.ts) (not a suite) is the independent reference curve, its Gauss–Legendre quadrature, and the deterministic test signal they share.
+`node:test` suites that load `build/projx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, SWC, FAFT, the tone fit, the equalizer, and SWL2. [`test/curve-reference.ts`](test/curve-reference.ts) (not a suite) is the independent reference curve, its Gauss–Legendre quadrature, and the deterministic test signal they share.
 
 ### [`test/fixtures/swl2/`](test/fixtures/swl2)
 
@@ -364,12 +364,12 @@ Type-checks `src` and `test`. `lib` includes `dom` only for the `WebAssembly`/`B
 Run from the repository root (npm workspaces).
 
 ```sh
-npm run build -w appx-dsp   # assembly → build/appx-dsp.wasm (+ .wat)
-npm run check -w appx-dsp   # typecheck + build + tests (verified 2026-10-05: 61 tests)
-npm run smoke -w appx-dj-app   # includes FAFT on WebGPU against the WebAssembly reference, with timings
+npm run build -w projx-dsp   # assembly → build/projx-dsp.wasm (+ .wat)
+npm run check -w projx-dsp   # typecheck + build + tests (verified 2026-10-05: 61 tests)
+npm run smoke -w projx-dj-app   # includes FAFT on WebGPU against the WebAssembly reference, with timings
 ```
 
-Inspect the generated code in `build/appx-dsp.wat` when optimizing.
+Inspect the generated code in `build/projx-dsp.wat` when optimizing.
 
 ## Planned kernels
 

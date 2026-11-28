@@ -1,5 +1,5 @@
 // Simulated native bridge for the real mobile UI in a desktop browser. It plays the part of the
-// Android host (window.AppXNative, string messages, replies on onmessage) and forwards each request
+// Android host (window.ProjXNative, string messages, replies on onmessage) and forwards each request
 // to the simulator, which answers for the device named in ?device=… (docs/BRIDGE.md).
 (() => {
   const device = new URLSearchParams(location.search).get('device') || 'p1';
@@ -18,5 +18,5 @@
         });
     },
   };
-  window.AppXNative = port;
+  window.ProjXNative = port;
 })();

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { after, test, type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
-import { createHelperServer } from 'appx-node-helper/app';
-import { DEFAULT_CONFIG } from 'appx-node-helper/config';
+import { createHelperServer } from 'projx-node-helper/app';
+import { DEFAULT_CONFIG } from 'projx-node-helper/config';
 import { djNowNanos, parsePartyMode, PartyService } from '../src/main/party.ts';
 import type { PartyStatus } from '../src/shared/ipc.ts';
 

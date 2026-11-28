@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { AnnounceDetector } from '../src/calibration/detect.ts';
 import { announceWaveform } from '../src/calibration/announce.ts';
 import { EXPERIMENT_BAND, programKernels, ProgramRenderer, renderSpeakerPcm } from '../src/calibration/program.ts';
@@ -12,7 +12,7 @@ import { spectrumMetrics, waveFile } from '../src/experiments/metrics.ts';
 import { hillScene } from '../src/world/scene.ts';
 import { mulberry32 } from '../src/world/random.ts';
 let dsp: Dsp;
-before(async () => { dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm')))); });
+before(async () => { dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm')))); });
 function scene() {
   const s = hillScene();
   s.terrain = { ...s.terrain, hills: [], slopeX: 0, slopeY: 0 };

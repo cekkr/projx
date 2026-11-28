@@ -1,16 +1,16 @@
 # Equalizer and codec experiment: FAFT, the component equalizer and SWL2
 
-R. Cecchini's sinwhisky.rs (the sibling checkout `../sinwhisky.rs`) added three things after FAFT's first port to `appx-dsp` (2026-10-02): an endpoint-form kernel for FAFT's arcs and the selection of relevant frequencies as a jointly fitted tone model; a band divider and equalizer built on that fit (`bands.rs`, `analog.rs`); and SWL2, a layered lossless and near-lossless codec (`layered/`). This experiment measures their ports to `appx-dsp` ([`dsp/AGENTS.md`](../dsp/AGENTS.md)) for quality, cost and speed, against conventional equalizers and codecs and against sinwhisky.rs itself, natively. Nothing here is transmitted to phones and no contract changes.
+R. Cecchini's sinwhisky.rs (the sibling checkout `../sinwhisky.rs`) added three things after FAFT's first port to `projx-dsp` (2026-10-02): an endpoint-form kernel for FAFT's arcs and the selection of relevant frequencies as a jointly fitted tone model; a band divider and equalizer built on that fit (`bands.rs`, `analog.rs`); and SWL2, a layered lossless and near-lossless codec (`layered/`). This experiment measures their ports to `projx-dsp` ([`dsp/AGENTS.md`](../dsp/AGENTS.md)) for quality, cost and speed, against conventional equalizers and codecs and against sinwhisky.rs itself, natively. Nothing here is transmitted to phones and no contract changes.
 
 ## Reproduce
 
 ```sh
 CARGO_TARGET_DIR="$TMPDIR/swl2-reference" cargo build --release --offline \
   --manifest-path simulator/src/experiments/swl2-reference/Cargo.toml   # needs ../sinwhisky.rs
-npm run experiment:eq-codec -w appx-simulator -- --out "$TMPDIR/eq-codec" \
+npm run experiment:eq-codec -w projx-simulator -- --out "$TMPDIR/eq-codec" \
   --track '/Users/richard/Music/The Best of Beethoven - (320 Kbps).mp3' \
   --rust "$TMPDIR/swl2-reference/release/swl2-reference"
-npm run smoke -w appx-dj-app   # the WebGPU rows
+npm run smoke -w projx-dj-app   # the WebGPU rows
 ```
 
 - **Material:** the synthetic tests always run. With `--track`, FFmpeg decodes the excerpts sinwhisky.rs's SWL2 benchmark used (5 s stereo PCM16 at 60, 180 and 300 s; their FLAC sizes, 328,541, 230,035 and 415,142 bytes, match its published ones, so the inputs are the same) and 10 s mono at 60 s for the equalizer. Never commit them.
@@ -19,7 +19,7 @@ npm run smoke -w appx-dj-app   # the WebGPU rows
 
 ## 1. FAFT
 
-**The endpoint kernel.** Each arc's deviation from its start value obeys f″ = −r²(f + a), so its transform needs only its end values, end slopes and r²a, prepared once: a few real products and one division per arc instead of two complex products and two divisions. Near resonance (|ω ∓ r| below a guard) the old moment form takes over. sinwhisky.rs guards |δ·L| < 0.5 on its longer supports; on appx's unit intervals that band holds most arcs at low frequencies, so the SIMD scan got 28 % slower with it. A guard of 0.05 gave the same values (1.3·10⁻¹⁴ of the strongest against quadrature, at every guard from 0.5 to 0.02) and the same peaks (frequencies within 10⁻¹⁵ rad/sample, curvatures within 1.4·10⁻¹²).
+**The endpoint kernel.** Each arc's deviation from its start value obeys f″ = −r²(f + a), so its transform needs only its end values, end slopes and r²a, prepared once: a few real products and one division per arc instead of two complex products and two divisions. Near resonance (|ω ∓ r| below a guard) the old moment form takes over. sinwhisky.rs guards |δ·L| < 0.5 on its longer supports; on projx's unit intervals that band holds most arcs at low frequencies, so the SIMD scan got 28 % slower with it. A guard of 0.05 gave the same values (1.3·10⁻¹⁴ of the strongest against quadrature, at every guard from 0.5 to 0.02) and the same peaks (frequencies within 10⁻¹⁵ rad/sample, curvatures within 1.4·10⁻¹²).
 
 | On five 2048-sample windows of the track | moment form | endpoint form | |
 | --- | ---: | ---: | ---: |
@@ -44,7 +44,7 @@ npm run smoke -w appx-dj-app   # the WebGPU rows
 
 ## 2. The component equalizer on synthetic signals
 
-The equalizer (`appx-dsp` `eq*`) is sinwhisky.rs's divider as a stream: tones fitted jointly in Hann windows of 2048 samples (hop 1024), each assigned whole to its band and overlap-added; the residual (the source minus the tones) divided by fourth-order Butterworth low-passes applied exactly to its line curve, zero-phase through a backward pass two hops ahead (or causal), as complementary differences, so the bands add back to the source. Controls: the residual filters alone (no tones), the classic causal Linkwitz–Riley 4 crossover (its bands sum to an allpass), spectral masking (Hann 2048 STFT with brick-wall bin masks, exactly complete), and one RBJ peaking section per band.
+The equalizer (`projx-dsp` `eq*`) is sinwhisky.rs's divider as a stream: tones fitted jointly in Hann windows of 2048 samples (hop 1024), each assigned whole to its band and overlap-added; the residual (the source minus the tones) divided by fourth-order Butterworth low-passes applied exactly to its line curve, zero-phase through a backward pass two hops ahead (or causal), as complementary differences, so the bands add back to the source. Controls: the residual filters alone (no tones), the classic causal Linkwitz–Riley 4 crossover (its bands sum to an allpass), spectral masking (Hann 2048 STFT with brick-wall bin masks, exactly complete), and one RBJ peaking section per band.
 
 **Selectivity.** A tone `d` resolutions (21.5 Hz) from a 1 kHz edge, in noise 74 dB down: the level that reaches the other band, relative to its own (dB).
 
@@ -140,7 +140,7 @@ On all three excerpts (kbit/s; SWL2 full search):
 - **The full search is not real time** (1.6–2.7× in Wasm and natively alike: every LPC order sized exactly, the cascade run up to fourteen times a block when lossy). The `fast` effort (two orders sized, the cascade run twice) encodes in 0.34–0.62× lossy and 0.81–0.90× lossless, for 0.3–0.5 % more bytes losslessly and 0.7–3.6 % lossy, 22 % on the quiet excerpt at τ = 128.
 - **Streaming costs little:** 93 ms segments with a key every 1.5 s add 2–4 % at τ = 16 (against one segment, fast effort), and every segment a key (each decodable alone, nothing inherited) 8–13 %. A lost continuation segment, though, loses everything up to the next key: SWL2 has no concealment, unlike SWC's or Opus's 10 ms frames.
 - **A tolerance is not a perceptual measure.** SWL2's error is white (τ is a bound on every sample), so it fills quiet bands: at 84 kbit/s its LSD is 10 dB, where Opus at 64 kbit/s keeps 1.3 dB with a waveform 14 dB worse. At 180–260 kbit/s SWL2 gives a waveform within 16 PCM16 units (34–51 dB of SNR), which no perceptual codec measured here approaches (Opus at 256 kbit/s: 29–30 dB), and SWC at a 48 kHz core reaches 30 dB at about the same rate.
-- **For AppX's program transport** (PROTOCOL §10, 10 ms datagrams), SWL2 fits neither the bitrate (Opus's 64 kbit/s against 180 kbit/s at τ = 16) nor loss (its state crosses segments of at least 93 ms). It fits where the waveform matters and bandwidth is not scarce: archiving a set losslessly in 13–15 % less than FLAC, or carrying the program over the DJ booth's LAN or the Bluetooth seed's first hop near-losslessly.
+- **For projX's program transport** (PROTOCOL §10, 10 ms datagrams), SWL2 fits neither the bitrate (Opus's 64 kbit/s against 180 kbit/s at τ = 16) nor loss (its state crosses segments of at least 93 ms). It fits where the waveform matters and bandwidth is not scarce: archiving a set losslessly in 13–15 % less than FLAC, or carrying the program over the DJ booth's LAN or the Bluetooth seed's first hop near-losslessly.
 
 ## Limits
 

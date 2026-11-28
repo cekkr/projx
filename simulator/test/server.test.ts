@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { PROTOCOL_VERSION } from 'appx-node-helper/protocol';
+import { PROTOCOL_VERSION } from 'projx-node-helper/protocol';
 import { startSimulator, type Simulator } from '../src/server/app.ts';
 import { appleMusicPreviews, audioTypeOf, byteRange, isAppleUrl, type MusicSource } from '../src/server/music.ts';
 
@@ -24,7 +24,7 @@ before(async () => {
     },
     audio: (id) => (id === '42' ? { contentType: 'audio/mp4', data: new Uint8Array([1, 2, 3]) } : null),
   };
-  folder = await mkdtemp(join(tmpdir(), 'appx-simulator-'));
+  folder = await mkdtemp(join(tmpdir(), 'projx-simulator-'));
   const file = join(folder, 'set.mp3');
   await writeFile(file, TRACK);
   simulator = await startSimulator({

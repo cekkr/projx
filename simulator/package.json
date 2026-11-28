@@ -1,35 +1,35 @@
 {
-  "name": "appx-simulator",
+  "name": "projx-simulator",
   "version": "0.1.0",
   "private": true,
-  "description": "AppX venue simulator: a hill with speakers, echoes and noise; simulated phones running the real mobile UI; an embedded helper for the DJ app; and a prototype of inaudible-probe calibration.",
+  "description": "projX venue simulator: a hill with speakers, echoes and noise; simulated phones running the real mobile UI; an embedded helper for the DJ app; and a prototype of inaudible-probe calibration.",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "experiment:pcm": "npm run build -w appx-dsp && node src/experiments/main.ts",
-    "experiment:codec": "npm run build -w appx-dsp && node src/experiments/codec.ts",
-    "experiment:eq-codec": "npm run build -w appx-dsp && node src/experiments/eq-codec.ts",
-    "experiment:countryside": "npm run build -w appx-dsp && node src/experiments/countryside.ts",
-    "experiment:phones": "npm run build -w appx-dsp && node src/experiments/phones.ts",
-    "start": "npm run build -w appx-dsp && node src/main.ts",
-    "start:festival": "npm run build -w appx-dsp && node src/main.ts --scene festival",
-    "start:garden": "npm run build -w appx-dsp && node src/main.ts --scene garden",
-    "start:booth": "npm run build -w appx-dsp && node src/main.ts --scene booth",
-    "start:countryside": "npm run build -w appx-dsp && node src/main.ts --scene countryside",
-    "start:plain": "npm run build -w appx-dsp && node src/main.ts --scene plain",
-    "results": "npm run build -w appx-dsp && node src/results/main.ts",
-    "maps": "npm run build -w appx-dsp && node src/results/maps-main.ts",
-    "test": "npm run build -w appx-dsp && node --test \"test/**/*.test.ts\"",
+    "experiment:pcm": "npm run build -w projx-dsp && node src/experiments/main.ts",
+    "experiment:codec": "npm run build -w projx-dsp && node src/experiments/codec.ts",
+    "experiment:eq-codec": "npm run build -w projx-dsp && node src/experiments/eq-codec.ts",
+    "experiment:countryside": "npm run build -w projx-dsp && node src/experiments/countryside.ts",
+    "experiment:phones": "npm run build -w projx-dsp && node src/experiments/phones.ts",
+    "start": "npm run build -w projx-dsp && node src/main.ts",
+    "start:festival": "npm run build -w projx-dsp && node src/main.ts --scene festival",
+    "start:garden": "npm run build -w projx-dsp && node src/main.ts --scene garden",
+    "start:booth": "npm run build -w projx-dsp && node src/main.ts --scene booth",
+    "start:countryside": "npm run build -w projx-dsp && node src/main.ts --scene countryside",
+    "start:plain": "npm run build -w projx-dsp && node src/main.ts --scene plain",
+    "results": "npm run build -w projx-dsp && node src/results/main.ts",
+    "maps": "npm run build -w projx-dsp && node src/results/maps-main.ts",
+    "test": "npm run build -w projx-dsp && node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
-    "experiment:optimization": "npm run build -w appx-dsp && node src/experiments/optimization.ts"
+    "experiment:optimization": "npm run build -w projx-dsp && node src/experiments/optimization.ts"
   },
   "dependencies": {
-    "appx-dsp": "^0.1.0",
-    "appx-mobile-ui": "^0.1.0",
-    "appx-node-helper": "^0.1.0"
+    "projx-dsp": "^0.1.0",
+    "projx-mobile-ui": "^0.1.0",
+    "projx-node-helper": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",

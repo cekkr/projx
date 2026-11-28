@@ -15,8 +15,8 @@
 // soft jingle under the music. Low bands get little time-bandwidth gain in 0.1 s (8 in band 0), so
 // they are mostly heard by the device itself; that is where they matter.
 
-import type { Dsp } from 'appx-dsp';
-import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
+import { BAND_COUNT, BAND_EDGES_HZ } from 'projx-node-helper/spatial';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../world/atmosphere.ts';
 import { axisOf, BLUETOOTH_DIRECTIVITY, devicePosition, directivityDb, directivityOf, micPosition, micResponseDb, sourceOf, speakerResponseDb } from '../world/propagation.ts';
 import { hashSeed, mulberry32 } from '../world/random.ts';

@@ -1,7 +1,7 @@
 // Owns the AudioContext, the analyzer worklet and every capture source (input devices and test tones).
 // Each source gets its own analyzer node; analysis frames are delivered to subscribers.
 
-import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'appx-node-helper/spatial';
+import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'projx-node-helper/spatial';
 import type { DjClockReply } from '../../shared/ipc.ts';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
 import { captureOutputClock, type OutputClock } from './output-clock.ts';
@@ -92,7 +92,7 @@ export class AudioEngine {
     this.#starting ??= (async () => {
       const context = new AudioContext({ latencyHint: 'interactive' });
       const [wasm] = await Promise.all([
-        fetch('appx-dsp.wasm').then((response) => response.arrayBuffer()),
+        fetch('projx-dsp.wasm').then((response) => response.arrayBuffer()),
         context.audioWorklet.addModule('analyzer-worklet.js'),
       ]);
       this.#wasmBytes = wasm;
@@ -269,7 +269,7 @@ export class AudioEngine {
       reportIntervalFrames: Math.round(context.sampleRate / REPORTS_PER_SECOND),
       channelCount: info.channelCount,
     };
-    const analyzer = new AudioWorkletNode(context, 'appx-analyzer', {
+    const analyzer = new AudioWorkletNode(context, 'projx-analyzer', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [1],

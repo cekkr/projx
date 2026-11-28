@@ -33,7 +33,7 @@ describe('createBridge', () => {
     const env = {
       webkit: {
         messageHandlers: {
-          appx: {
+          projx: {
             async postMessage(message) {
               sent.push(message);
               return { ok: true, result: { platform: 'ios' } };
@@ -49,13 +49,13 @@ describe('createBridge', () => {
   });
 
   test('iOS handler rejection becomes invalid_response', async () => {
-    const env = { webkit: { messageHandlers: { appx: { postMessage: async () => { throw new Error('boom'); } } } } };
+    const env = { webkit: { messageHandlers: { projx: { postMessage: async () => { throw new Error('boom'); } } } } };
     await assert.rejects(createBridge(env).call('app.info'), (error) => error.code === 'invalid_response');
   });
 
   test('Android correlates out-of-order replies by id', async () => {
     const port = { sent: [], postMessage(json) { this.sent.push(JSON.parse(json)); } };
-    const bridge = createBridge({ AppXNative: port });
+    const bridge = createBridge({ ProjXNative: port });
     assert.equal(bridge.platform, 'android');
 
     const first = bridge.call('a', { n: 1 });
@@ -74,7 +74,7 @@ describe('createBridge', () => {
 
   test('Android ignores unparseable and unknown replies, then times out', async () => {
     const port = { postMessage() {} };
-    const bridge = createBridge({ AppXNative: port }, { timeoutMs: 20 });
+    const bridge = createBridge({ ProjXNative: port }, { timeoutMs: 20 });
     const call = bridge.call('slow');
     port.onmessage({ data: 'not json' });
     port.onmessage({ data: JSON.stringify({ id: 99, ok: true, result: {} }) });

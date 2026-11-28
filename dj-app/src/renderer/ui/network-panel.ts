@@ -1,4 +1,4 @@
-import { createNetworkGraph } from 'appx-mobile-ui/network-graph';
+import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import type { PartyStatus } from '../../shared/ipc.ts';
 import { h } from './dom.ts';
 import { partyNetwork } from './network-model.ts';

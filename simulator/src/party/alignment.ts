@@ -12,7 +12,7 @@ import {
   type ArrivalObservation,
   type SpeakerCapabilities,
   type SpeakerPlan,
-} from 'appx-node-helper/spatial';
+} from 'projx-node-helper/spatial';
 import type { Observation } from '../calibration/run.ts';
 import { speakerResponseDb } from '../world/propagation.ts';
 import type { Device } from '../world/scene.ts';

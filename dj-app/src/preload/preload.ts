@@ -1,4 +1,4 @@
-// Sandboxed preload: exposes the typed DjApi as window.appxDj. No Node APIs reach the renderer.
+// Sandboxed preload: exposes the typed DjApi as window.projxDj. No Node APIs reach the renderer.
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC, type DjApi, type PartyStatus } from '../shared/ipc.ts';
@@ -25,4 +25,4 @@ const api: DjApi = {
   },
 };
 
-contextBridge.exposeInMainWorld('appxDj', api);
+contextBridge.exposeInMainWorld('projxDj', api);

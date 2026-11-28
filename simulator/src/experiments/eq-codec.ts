@@ -1,9 +1,9 @@
 // The equalizer and codec experiment (EQ_CODEC_EXPERIMENTS.md): R. Cecchini's sinwhisky.rs FAFT, its
-// component equalizer and its SWL2 codec as ported to appx-dsp, measured for quality, cost and speed
+// component equalizer and its SWL2 codec as ported to projx-dsp, measured for quality, cost and speed
 // against conventional equalizers (Linkwitz–Riley, spectral masking, RBJ peaking), codecs (FLAC, Opus,
 // SWC) and sinwhisky.rs itself, natively. Files and processes belong to this entry point.
 //
-//   npm run experiment:eq-codec -w appx-simulator -- --out <dir> [--track <music file>] [--rust <swl2-reference>] [--ffmpeg <path>] [--sections 1,2,3,4]
+//   npm run experiment:eq-codec -w projx-simulator -- --out <dir> [--track <music file>] [--rust <swl2-reference>] [--ffmpeg <path>] [--sections 1,2,3,4]
 //
 // --track decodes the excerpts sinwhisky.rs's SWL2 benchmark used (5 s stereo PCM16 at 60, 180 and 300 s,
 // and 10 s mono at 60 s for the equalizer) with FFmpeg; without it only the synthetic tests run. --rust
@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { db, edgeLeakage, gainAccuracy, linkwitzRiley, logSpectralDistance, relativeError, rms, snr, spectralMask, transient } from './eq-codec-bench.ts';
 
 function argument(name: string, fallback?: string): string | undefined {
@@ -28,9 +28,9 @@ const track = argument('--track');
 const rust = argument('--rust');
 const ffmpeg = argument('--ffmpeg', 'ffmpeg')!;
 const sections = new Set((argument('--sections', '1,2,3,4')!).split(',').map(Number));
-const scratch = join(tmpdir(), `appx-eq-codec-${process.pid}`);
+const scratch = join(tmpdir(), `projx-eq-codec-${process.pid}`);
 await mkdir(scratch, { recursive: true });
-const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 
 const lines: string[] = [];
 const say = (line = '') => {

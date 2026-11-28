@@ -20,7 +20,7 @@
 //   band, the microphone's own loudspeaker referred to a listener 1 m away (as calibration/run.ts does).
 //   A band an emitter does not reproduce (more than 20 dB under nominal) is not reported for it.
 
-import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
+import { BAND_COUNT, BAND_EDGES_HZ } from 'projx-node-helper/spatial';
 import { speedOfSound } from '../world/atmosphere.ts';
 import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
 import { devicePosition, micPosition, propagate, sourceOf, speakerResponseDb } from '../world/propagation.ts';

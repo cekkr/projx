@@ -1,7 +1,7 @@
 // The codec experiment (CODEC_EXPERIMENTS.md): SinWhisky as upsampler, predictor, and timing refiner,
 // and the SWC codec against Opus. Files and processes belong to this entry point; nothing is uploaded.
 //
-//   npm run experiment:codec -w appx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate <hz> --title <text>] [--seconds 10] [--opus]
+//   npm run experiment:codec -w projx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate <hz> --title <text>] [--seconds 10] [--opus]
 //
 // Always runs the synthetic dance loop; --pcm adds a local excerpt (decode one with decode-macos.swift).
 // --opus round-trips both through WebCodecs' Opus in the DJ app's Electron (headless), for reference.
@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { Dsp, SWC_PREDICTORS } from 'appx-dsp';
+import { Dsp, SWC_PREDICTORS } from 'projx-dsp';
 import { align, bandLimited, compareTiming, comparePredictors, compareUpsamplers, danceLoop, FS, logSpectralDistance, runCodec, snrDb, type CodecRun } from './codec-bench.ts';
 import { waveFile } from './metrics.ts';
 
@@ -24,7 +24,7 @@ const directory = resolve(argument('--out') ?? (() => { throw new Error('missing
 await mkdir(directory, { recursive: true });
 const seconds = Number(argument('--seconds', '10'));
 if (!(seconds >= 4 && seconds <= 60)) throw new RangeError('--seconds must be within 4..60');
-const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 
 const signals: Array<{ name: string; title: string; samples: Float32Array }> = [
   { name: 'dance', title: `Synthetic 124 BPM dance loop (${seconds} s)`, samples: danceLoop(seconds) },

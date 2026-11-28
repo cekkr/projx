@@ -1,10 +1,10 @@
-# AppX Mobile UI — Agent Reference
+# projX Mobile UI — Agent Reference
 
 Scope: everything under `mobile-ui/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-This is the **single user interface** of AppX. It is plain HTML, CSS, and JavaScript ES modules, with no framework. A checked-in graph-js browser bundle is rebuilt only when its dependency changes; native builds still copy `www/` directly. Both native apps bundle [`www/`](www) and display it in a WebView:
+This is the **single user interface** of projX. It is plain HTML, CSS, and JavaScript ES modules, with no framework. A checked-in graph-js browser bundle is rebuilt only when its dependency changes; native builds still copy `www/` directly. Both native apps bundle [`www/`](www) and display it in a WebView:
 
-- iOS serves it at `appx://app/`; see [`ios/AGENTS.md`](../ios/AGENTS.md).
+- iOS serves it at `projx://app/`; see [`ios/AGENTS.md`](../ios/AGENTS.md).
 - Android serves it at `https://appassets.androidplatform.net/assets/www/`; see [`android/AGENTS.md`](../android/AGENTS.md).
 
 Native capabilities are reached only through the bridge defined in [`docs/BRIDGE.md`](../docs/BRIDGE.md).
@@ -25,7 +25,7 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 - **Relative URLs only.** The page is served from different origins and path prefixes on each platform.
 - **Mobile first:** a 375 px width must work without horizontal scrolling. Colors are CSS custom properties with a `prefers-color-scheme: dark` override. The native shells handle safe-area insets.
 - **Pure modules are testable.** Keep logic that can run without a DOM (`bridge.js`, `format.js`, `party.js`, `preview-party.js`) free of `document` access, so it runs under `node --test`.
-- **Simulated data only in the browser.** `preview-party.js` is used only when `bridge.platform === 'browser'`, and the screen labels it "Browser preview". Never use it as a fallback inside the apps. The [simulator](../simulator/AGENTS.md) is different: it injects an `AppXNative` bridge, so the UI runs its real app path against simulated native answers.
+- **Simulated data only in the browser.** `preview-party.js` is used only when `bridge.platform === 'browser'`, and the screen labels it "Browser preview". Never use it as a fallback inside the apps. The [simulator](../simulator/AGENTS.md) is different: it injects an `ProjXNative` bridge, so the UI runs its real app path against simulated native answers.
 - **No persistence.** Preferences (auto-join) and left parties live in memory for the current launch only, following the root privacy rule. Use no `localStorage`.
 - **Stable controls while polling.** Screens that poll redraw only when the displayed content changes, and reuse long-lived buttons (such as Leave), so a tap is never lost to a redraw.
 
@@ -33,7 +33,7 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 
 ### [`package.json`](package.json)
 
-Development-only manifest for npm workspace `appx-mobile-ui` `0.1.0` (`"type": "module"`, Node ≥ 24, `@guinetik/graph-js` pinned at 0.0.5 and esbuild as a development dependency). It is not shipped. `npm run check` verifies the bundled graph code is reproducible, then runs tests.
+Development-only manifest for npm workspace `projx-mobile-ui` `0.1.0` (`"type": "module"`, Node ≥ 24, `@guinetik/graph-js` pinned at 0.0.5 and esbuild as a development dependency). It is not shipped. `npm run check` verifies the bundled graph code is reproducible, then runs tests.
 
 - `exports`: `./network-graph` (shared graph model/SVG view and TypeScript declarations, used by the DJ app), `./party` (the discovery logic, reused by the simulator's auto players) and `./www/*` (so the [simulator](../simulator/AGENTS.md) can serve `www/` with a simulated bridge).
 
@@ -70,14 +70,14 @@ Bridge client ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §1–§2).
 
 - **Key symbols:**
   - `createBridge(env, { timeoutMs })` detects the environment:
-    - iOS: `webkit.messageHandlers.appx`. `postMessage` returns the envelope.
-    - Android: `AppXNative`. Requests carry an incrementing `id`, and replies are matched on `onmessage`, with a 10 s timeout.
+    - iOS: `webkit.messageHandlers.projx`. `postMessage` returns the envelope.
+    - Android: `ProjXNative`. Requests carry an incrementing `id`, and replies are matched on `onmessage`, with a 10 s timeout.
     - Browser: every call rejects with `bridge_unavailable`.
   - `unwrapResponse` returns `result` or throws `BridgeError(code, message)`.
   - `BridgeError` and `BRIDGE_VERSION`.
 - **Tests:** [`test/bridge.test.js`](test/bridge.test.js).
 - **Common mistakes:**
-  - Calling `AppXNative.postMessage` with an object; Android accepts strings only.
+  - Calling `ProjXNative.postMessage` with an object; Android accepts strings only.
   - Assuming replies arrive in order; they are matched by `id`.
 
 ### [`www/js/dom.js`](www/js/dom.js)
@@ -144,7 +144,7 @@ Shared graph styles, using the host app’s theme tokens. Copied into the DJ bui
 
 ### [`scripts/build-graph.mjs`](scripts/build-graph.mjs)
 
-`npm run build:graph -w appx-mobile-ui` regenerates the checked-in vendor asset using the root lockfile. `--check` compares it without writing. esbuild targets ES2022 and disables upstream Node `require` branches and optional `localStorage`; the logger uses memory. Do not enable persistent logging or load remote scripts.
+`npm run build:graph -w projx-mobile-ui` regenerates the checked-in vendor asset using the root lockfile. `--check` compares it without writing. esbuild targets ES2022 and disables upstream Node `require` branches and optional `localStorage`; the logger uses memory. Do not enable persistent logging or load remote scripts.
 
 ### [`www/js/vendor/graph.js`](www/js/vendor/graph.js), [`graph-LICENSE.txt`](www/js/vendor/graph-LICENSE.txt), [`logger-LICENSE.txt`](www/js/vendor/logger-LICENSE.txt)
 
@@ -162,7 +162,7 @@ Tests discovery versus joined edges, anonymous previews, privacy filtering, loca
 
 `node:test` suites:
 
-- They drive `bridge.js` with fake `webkit` and `AppXNative` environments (success, failure, out-of-order replies, malformed replies, timeout).
+- They drive `bridge.js` with fake `webkit` and `ProjXNative` environments (success, failure, out-of-order replies, malformed replies, timeout).
 - They check formatting and error text, and the Sound check's rows and hint.
 - They cover player phases, auto-join choice (nearest in reach, declined, off), snapshot normalization (the silent sync states, and `details` with out-of-range and unknown fields), source selection, the preview flow, launch-only caching, out-of-order polls, replies across leave, failed operations and cache invalidation.
 
@@ -171,10 +171,10 @@ Tests discovery versus joined edges, anonymous previews, privacy filtering, loca
 Run from the repository root. Requires Node ≥ 24.
 
 ```sh
-npm run build:graph -w appx-mobile-ui # only after changing graph-js/esbuild; check in the vendor bundle
-npm run check -w appx-mobile-ui   # bundle parity + tests
-npm run serve -w appx-mobile-ui   # then open http://127.0.0.1:8080 (browser preview: simulated parties, no native bridge)
-npm start -w appx-simulator       # then open http://127.0.0.1:8790/phone/?device=p1 (a simulated native bridge on a simulated hill)
+npm run build:graph -w projx-mobile-ui # only after changing graph-js/esbuild; check in the vendor bundle
+npm run check -w projx-mobile-ui   # bundle parity + tests
+npm run serve -w projx-mobile-ui   # then open http://127.0.0.1:8080 (browser preview: simulated parties, no native bridge)
+npm start -w projx-simulator       # then open http://127.0.0.1:8790/phone/?device=p1 (a simulated native bridge on a simulated hill)
 ```
 
 To see the UI with real native data, build and run either app. For debugging:

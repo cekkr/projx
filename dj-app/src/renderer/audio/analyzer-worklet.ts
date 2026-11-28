@@ -1,8 +1,8 @@
-// AudioWorklet processor "appx-analyzer": per-channel peak/RMS and a mono-mix spectrum, computed by
-// the appx-dsp WebAssembly kernels on the audio rendering thread. Bundled to analyzer-worklet.js.
+// AudioWorklet processor "projx-analyzer": per-channel peak/RMS and a mono-mix spectrum, computed by
+// the projx-dsp WebAssembly kernels on the audio rendering thread. Bundled to analyzer-worklet.js.
 // Hot-path rule: no allocation per block except the report posted at `reportIntervalFrames`.
 
-import { Dsp, type BlockLevel } from 'appx-dsp';
+import { Dsp, type BlockLevel } from 'projx-dsp';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
 
 class AnalyzerProcessor extends AudioWorkletProcessor {
@@ -86,4 +86,4 @@ class AnalyzerProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('appx-analyzer', AnalyzerProcessor);
+registerProcessor('projx-analyzer', AnalyzerProcessor);

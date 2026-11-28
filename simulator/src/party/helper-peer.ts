@@ -1,7 +1,7 @@
 // A simulated device's connection to the helper (docs/PROTOCOL.md §6), over Node's built-in
 // WebSocket client. Used for virtual DJs (session hosts) and simulated phones (speakers).
 
-import { PROTOCOL_VERSION } from 'appx-node-helper/protocol';
+import { PROTOCOL_VERSION } from 'projx-node-helper/protocol';
 
 type Message = Record<string, unknown> & { type: string };
 

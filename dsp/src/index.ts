@@ -1,10 +1,10 @@
-// Zero-copy wrapper around appx-dsp.wasm. Runs unchanged in Node, Electron renderers, AudioWorklets
+// Zero-copy wrapper around projx-dsp.wasm. Runs unchanged in Node, Electron renderers, AudioWorklets
 // and mobile WebViews: it touches only the WebAssembly JS API and typed arrays.
 
 /** Milliseconds for statistics only; AudioWorklet scopes have no `performance` (0 there). */
 const clockMs = (): number => (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
 
-/** Raw exports of build/appx-dsp.wasm (see assembly/index.ts). Pointers are byte offsets into memory. */
+/** Raw exports of build/projx-dsp.wasm (see assembly/index.ts). Pointers are byte offsets into memory. */
 export interface DspExports {
   memory: WebAssembly.Memory;
   linearToDb(amplitude: number): number;
@@ -292,7 +292,7 @@ export interface FaftBatchRequest {
 /**
  * Evaluates every request of a round, (re, im) per frequency, in request order: in WebAssembly
  * (`Dsp.faftBatchValuesWasm`, the stream's own values) or many windows at once on the GPU
- * (`FaftGpu.batchValues`, appx-dsp/gpu).
+ * (`FaftGpu.batchValues`, projx-dsp/gpu).
  */
 export type FaftBatchEvaluator = ((requests: readonly FaftBatchRequest[], windows: EqualizerBatchWindows) => Promise<Float64Array[]> | Float64Array[])
   & { needsAtoms?: boolean };
@@ -394,7 +394,7 @@ export interface BlockLevel {
 const imports: WebAssembly.Imports = {
   env: {
     abort() {
-      throw new Error('appx-dsp: WebAssembly abort');
+      throw new Error('projx-dsp: WebAssembly abort');
     },
   },
 };
@@ -1041,7 +1041,7 @@ export class Dsp {
    * exactly as the stream's `analyse`) round by round across all windows, each round's FAFT values from
    * `evaluate` at once; then the stream's synthesis and residual filters with those tones. With the
    * default WebAssembly evaluator the result is the stream's, bit for bit; with the GPU's
-   * (appx-dsp/gpu `FaftGpu.batchEvaluator`) the values are f32 throughout (about 1e-6).
+   * (projx-dsp/gpu `FaftGpu.batchEvaluator`) the values are f32 throughout (about 1e-6).
    */
   async equalizeBatch(
     signal: ArrayLike<number>,

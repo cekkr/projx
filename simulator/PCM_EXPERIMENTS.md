@@ -9,12 +9,12 @@ The run uses one PA, a floor reference and ten phones. The garden includes eight
 Decode a bounded excerpt with the installed macOS codec. The decoder writes mono float32 PCM at the source rate and prints that rate; it adds no dependencies. It may need access to macOS codec services outside a restricted sandbox. Never commit the selected track or generated captures.
 
 ```sh
-swift -module-cache-path /tmp/appx-swift-cache \
+swift -module-cache-path /tmp/projx-swift-cache \
   simulator/src/experiments/decode-macos.swift \
   '/Users/richard/Music/The Best of Beethoven - (320 Kbps).mp3' \
   /tmp/beethoven-300.f32 300 60
 
-npm run experiment:pcm -w appx-simulator -- \
+npm run experiment:pcm -w projx-simulator -- \
   --scene garden --pcm /tmp/beethoven-300.f32 --sample-rate 44100 \
   --title 'Beethoven, 05:00–06:00' --out /tmp/beethoven-garden
 ```
@@ -25,7 +25,7 @@ Repeat with offset `1800`, a different PCM/output path, and `--scene hill` for t
 
 - `calibration/program.ts` is pure: track and code samples mix before loudspeaker distortion. Announces use the same 17-chip hopping codes in **20.1–22.5 kHz**, with a source high-pass at 20 kHz to reduce chip-edge splatter. Audible output checks are disabled.
 - `renderSpeakerPcm` reconstructs at **192 kHz**, applies `tanh(drive·x)/drive`, low-passes and decimates to 48 kHz. Clipping an ultrasonic signal directly at 48 kHz would create audible alias harmonics that are not the intended analog loudspeaker model. A regression compares a 21 kHz signal's aliased 15 kHz third harmonic before/after oversampling.
-- Nine complementary 2047-tap FIR bands separate the program, the 16–17.6 / 17.6–20 / 20–24 kHz regions, and the six-band interior edges. Filtering uses `appx-dsp` FFT overlap-add convolution. Each band's map paths apply speaker/codec and microphone response, air loss, terrain, buildings, directivity, ground and echoes. Band-centre gains and `cos(phase)` are approximations, not full room-acoustics simulation.
+- Nine complementary 2047-tap FIR bands separate the program, the 16–17.6 / 17.6–20 / 20–24 kHz regions, and the six-band interior edges. Filtering uses `projx-dsp` FFT overlap-add convolution. Each band's map paths apply speaker/codec and microphone response, air loss, terrain, buildings, directivity, ground and echoes. Band-centre gains and `cos(phase)` are approximations, not full room-acoustics simulation.
 - The Wasm fractional resampler applies clock drift, fractional arrivals and path-rate Doppler. Environmental and microphone noise are seeded and shaped in those bands. Microphone ADC overload clips to full scale.
 - Every microphone uses the real Wasm FFT correlation bank. This experiment requires normalized code coherence **≥ 0.3** as well as the existing CFAR and cross-talk rules. The threshold is experimental; it trades coverage for fewer false detections. The ordinary simulator retains its original band and detector defaults.
 - The uncancelled round feeds derived reports into the real helper; simulated members verify and acknowledge plans. Five seconds of the track are then rendered at every microphone through accepted target delays, including clock and measured-latency errors. Unmeasured speakers remain silent. This models settled targets, not the transient ramp, delivery loss or real hardware audio scheduling.

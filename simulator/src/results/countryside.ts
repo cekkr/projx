@@ -6,8 +6,8 @@
 // helper's defaults), then listened to over the party ground and at every microphone. Pure and
 // deterministic for a scene and a program.
 
-import type { Dsp } from 'appx-dsp';
-import { DEFAULT_PLANNER_OPTIONS, type PlannerOptions } from 'appx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
+import { DEFAULT_PLANNER_OPTIONS, type PlannerOptions } from 'projx-node-helper/spatial';
 import { CHUNK, HOST_CHUNKS, LISTEN_CHUNKS, ProgramCapture, type HostCapture, type ListenCapture } from '../calibration/capture.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, type CalibrationReport } from '../calibration/run.ts';

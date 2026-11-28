@@ -44,10 +44,10 @@ Lower spectral distance is better, but this is an envelope error metric, not a l
 From the repository root:
 
 ```sh
-npm run experiment:optimization -w appx-simulator
-npm run experiment:optimization -w appx-simulator -- --validation-only
-npm run experiment:codec -w appx-simulator -- --out /tmp/appx-optimization-codec --seconds 4 --opus
-npm run check -w appx-simulator
+npm run experiment:optimization -w projx-simulator
+npm run experiment:optimization -w projx-simulator -- --validation-only
+npm run experiment:codec -w projx-simulator -- --out /tmp/projx-optimization-codec --seconds 4 --opus
+npm run check -w projx-simulator
 ```
 
 The codec command writes its full report, JSON measurements and listening WAVs under the chosen temporary directory. The joint experiment rebuilds `OPTIMIZATION_EXPERIMENTS.md` and `OPTIMIZATION_VALIDATION.md`; `--validation-only` writes just the latter. The notes here are curated separately. No local music file, new dependency or network download is required.

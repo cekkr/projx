@@ -6,7 +6,7 @@
 //   4. SWC end to end: bitrate, fidelity, speed, and delay per core rate.
 // Reference interpolators (linear, cubic, windowed sinc) are written out here so they can be compared.
 
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import { gaussian, mulberry32 } from '../world/random.ts';
 
 export const FS = 48_000;

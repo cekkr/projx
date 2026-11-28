@@ -9,10 +9,10 @@ test('defaults bind to loopback', () => {
 
 test('reads overrides', () => {
   const config = loadConfig({
-    APPX_HOST: '0.0.0.0',
-    APPX_PORT: '9000',
-    APPX_MAX_SESSIONS: '10',
-    APPX_MAX_PEERS_PER_SESSION: '8',
+    PROJX_HOST: '0.0.0.0',
+    PROJX_PORT: '9000',
+    PROJX_MAX_SESSIONS: '10',
+    PROJX_MAX_PEERS_PER_SESSION: '8',
   });
   assert.equal(config.host, '0.0.0.0');
   assert.equal(config.port, 9000);
@@ -22,13 +22,13 @@ test('reads overrides', () => {
 
 test('the planner is on by default and can be turned off', () => {
   assert.equal(loadConfig({}).planner, true);
-  assert.equal(loadConfig({ APPX_PLANNER: 'OFF' }).planner, false);
-  assert.equal(loadConfig({ APPX_PLANNER: 'on' }).planner, true);
-  assert.throws(() => loadConfig({ APPX_PLANNER: 'yes' }), ConfigError);
+  assert.equal(loadConfig({ PROJX_PLANNER: 'OFF' }).planner, false);
+  assert.equal(loadConfig({ PROJX_PLANNER: 'on' }).planner, true);
+  assert.throws(() => loadConfig({ PROJX_PLANNER: 'yes' }), ConfigError);
 });
 
 test('rejects invalid numbers', () => {
-  for (const env of [{ APPX_PORT: 'http' }, { APPX_PORT: '70000' }, { APPX_PORT: '-1' }, { APPX_MAX_PEERS_PER_SESSION: '1' }]) {
+  for (const env of [{ PROJX_PORT: 'http' }, { PROJX_PORT: '70000' }, { PROJX_PORT: '-1' }, { PROJX_MAX_PEERS_PER_SESSION: '1' }]) {
     assert.throws(() => loadConfig(env), ConfigError, JSON.stringify(env));
   }
 });

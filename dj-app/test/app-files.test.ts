@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mimeType, resolveAppFile, SECURITY_HEADERS } from '../src/main/app-files.ts';
 
-const root = '/opt/appx/renderer';
+const root = '/opt/projx/renderer';
 
 test('maps app://dj URLs to files under the renderer root', () => {
-  assert.equal(resolveAppFile(root, 'app://dj/'), '/opt/appx/renderer/index.html');
-  assert.equal(resolveAppFile(root, 'app://dj/index.html'), '/opt/appx/renderer/index.html');
-  assert.equal(resolveAppFile(root, 'app://dj/main.js?x=1#y'), '/opt/appx/renderer/main.js');
+  assert.equal(resolveAppFile(root, 'app://dj/'), '/opt/projx/renderer/index.html');
+  assert.equal(resolveAppFile(root, 'app://dj/index.html'), '/opt/projx/renderer/index.html');
+  assert.equal(resolveAppFile(root, 'app://dj/main.js?x=1#y'), '/opt/projx/renderer/main.js');
 });
 
 test('rejects other hosts, schemes and traversal', () => {
@@ -15,11 +15,11 @@ test('rejects other hosts, schemes and traversal', () => {
     assert.equal(resolveAppFile(root, url), null, url);
   }
   // The URL parser itself collapses dot segments, so this stays inside the root (and simply 404s).
-  assert.equal(resolveAppFile(root, 'app://dj/%2e%2e/%2e%2e/etc/passwd'), '/opt/appx/renderer/etc/passwd');
+  assert.equal(resolveAppFile(root, 'app://dj/%2e%2e/%2e%2e/etc/passwd'), '/opt/projx/renderer/etc/passwd');
 });
 
 test('serves WebAssembly and scripts with correct types', () => {
-  assert.equal(mimeType('/x/appx-dsp.wasm'), 'application/wasm');
+  assert.equal(mimeType('/x/projx-dsp.wasm'), 'application/wasm');
   assert.equal(mimeType('/x/main.js'), 'text/javascript; charset=utf-8');
   assert.equal(mimeType('/x/unknown.bin'), 'application/octet-stream');
 });

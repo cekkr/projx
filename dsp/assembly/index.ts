@@ -1,4 +1,4 @@
-// WebAssembly export surface of appx-dsp. Every export is wrapped by src/index.ts; keep both in sync.
+// WebAssembly export surface of projx-dsp. Every export is wrapped by src/index.ts; keep both in sync.
 
 export { linearToDb } from './db';
 export {

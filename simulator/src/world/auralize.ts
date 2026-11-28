@@ -5,7 +5,7 @@
 // dashboard plays a track through them, so the simulator's delays, levels and echoes can be heard.
 // Pure: the acoustics are propagation.ts's; this only turns its paths into filters.
 
-import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
+import { BAND_COUNT, BAND_EDGES_HZ } from 'projx-node-helper/spatial';
 import type { Playback } from './field.ts';
 import { inaudibleAt, propagate, sourceOf, speakerResponseDb, type Path } from './propagation.ts';
 import type { Scene } from './scene.ts';

@@ -7,11 +7,11 @@ import { renderParty } from './ui/party-panel.ts';
 
 declare global {
   interface Window {
-    appxDj: DjApi;
+    projxDj: DjApi;
   }
 }
 
-const api = window.appxDj;
+const api = window.projxDj;
 const info = await api.app.info();
 const engine = new AudioEngine();
 
@@ -30,7 +30,7 @@ document.getElementById('app')!.append(
     h('section', { class: 'step' }, h('h2', {}, 'Speakers'), party.speakers),
     network,
     h('details', { class: 'step folded' }, h('summary', {}, h('span', {}, 'Spectrum')), music.spectrum),
-    h('footer', { class: 'muted' }, `AppX DJ Set ${info.version} · Electron ${info.electron} · ${info.platform}`)),
+    h('footer', { class: 'muted' }, `projX DJ Set ${info.version} · Electron ${info.electron} · ${info.platform}`)),
 );
 
 // The DJ set through this computer (docs/PROTOCOL.md §10.7): it plays while the party is live and moves

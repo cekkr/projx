@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { coarseLocation, runCalibration } from '../src/calibration/run.ts';
 import { runSoundings } from '../src/calibration/sounding.ts';
 import { coverageAgainstPa, echoSafeGain, judgedAtHz, marginOverPaDb, sweepScene, sweptSpeaker } from '../src/world/coverage.ts';
@@ -17,7 +17,7 @@ import { azimuthOf, coverageDirectivity, externalSpeaker, orderForCoverage, PROB
 
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 const ORIGIN = { x: 0, y: 0, z: 0 };

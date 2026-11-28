@@ -1,7 +1,7 @@
 // Reproducible local PCM experiment. Files and sockets belong to this entry point; no track is uploaded.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { EXPERIMENT_BAND, ProgramRenderer } from '../calibration/program.ts';
 import { runCalibration, type CalibrationOptions, type CalibrationReport } from '../calibration/run.ts';
 import { signalPaths, type MixRequest } from '../calibration/render.ts';
@@ -29,7 +29,7 @@ const decoded = new Float32Array(data.length / 4);
 for (let i = 0; i < decoded.length; i++) decoded[i] = data.readFloatLE(i * 4);
 const rate = Number(argument('--sample-rate', '48000'));
 if (!Number.isFinite(rate) || rate < 24000 || rate > 50400) throw new RangeError('source sample rate must be within 24000..50400 Hz for the Wasm resampler');
-const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 const pcm = rate === 48000 ? decoded : dsp.warp(decoded, rate / 48000);
 const title = argument('--title', 'local PCM excerpt');
 interface Heard { receiver: string; emitter: string; snrDb: number; lagSamples: number; nearestPathErrorMs: number }

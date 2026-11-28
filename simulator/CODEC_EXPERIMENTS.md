@@ -1,6 +1,6 @@
 # Codec experiment: SinWhisky and SWC
 
-This development experiment asks what SinWhisky (R. Cecchini, 2014: interpolation along the circles through consecutive samples) can do for AppX in three places:
+This development experiment asks what SinWhisky (R. Cecchini, 2014: interpolation along the circles through consecutive samples) can do for projX in three places:
 
 - carrying the program at a lower rate;
 - predicting it for compression;
@@ -11,10 +11,10 @@ It also measures SWC, an experimental program codec built from what held up, aga
 ## Reproduce
 
 ```sh
-swift -module-cache-path "$TMPDIR/appx-swift-cache" simulator/src/experiments/decode-macos.swift \
+swift -module-cache-path "$TMPDIR/projx-swift-cache" simulator/src/experiments/decode-macos.swift \
   '/Users/richard/Music/The Best of Beethoven - (320 Kbps).mp3' "$TMPDIR/beethoven.f32" 1200 30
 
-npm run experiment:codec -w appx-simulator -- --out "$TMPDIR/codec" \
+npm run experiment:codec -w projx-simulator -- --out "$TMPDIR/codec" \
   --pcm "$TMPDIR/beethoven.f32" --sample-rate 44100 --title 'Beethoven, 20:00–20:10' --seconds 10 --opus
 ```
 
@@ -30,7 +30,7 @@ npm run experiment:codec -w appx-simulator -- --out "$TMPDIR/codec" \
 
 ## The kernels
 
-- **`appx-dsp` `swRead` (SinWhisky):**
+- **`projx-dsp` `swRead` (SinWhisky):**
   - Follows the recovered 2014 C, not the later generated variant: range aperture, equal-angle arcs, and the original finite sine window.
   - Reproduces the paper's page-8 example to 4·10⁻⁶.
   - Repairs the recovered source's defects: lines lost their intercept, flat input was degenerate, and two samples gave zeros.

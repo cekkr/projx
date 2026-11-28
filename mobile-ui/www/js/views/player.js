@@ -210,7 +210,7 @@ export function renderPlayer(root, { party, player }) {
     switch (phase) {
       case 'unsupported':
         return [h('p', { class: 'hero-title' }, 'Coming soon'),
-          h('p', { class: 'muted' }, "Finding and joining parties nearby isn't in this version of AppX yet.")];
+          h('p', { class: 'muted' }, "Finding and joining parties nearby isn't in this version of projX yet.")];
       case 'joined': {
         const joined = snapshot.joined;
         const hint = joined.sync === 'in_sync' ? softerHint(joined.details) : null;
@@ -224,10 +224,10 @@ export function renderPlayer(root, { party, player }) {
       }
       case 'location_off':
         return [h('p', { class: 'hero-title' }, 'Location is off'),
-          h('p', { class: 'muted' }, 'Turn on location so AppX can find parties around you, or join with a party code.')];
+          h('p', { class: 'muted' }, 'Turn on location so projX can find parties around you, or join with a party code.')];
       case 'locating':
         return [h('p', { class: 'hero-title' }, 'Looking for parties nearby…'),
-          h('p', { class: 'muted' }, 'AppX uses your location on this phone to find DJ sets around you.')];
+          h('p', { class: 'muted' }, 'projX uses your location on this phone to find DJ sets around you.')];
       case 'nearby':
         return [h('p', { class: 'hero-title' }, 'Pick a party'),
           h('p', { class: 'muted' }, 'Select a party, then connect to become one of its speakers.')];
@@ -237,7 +237,7 @@ export function renderPlayer(root, { party, player }) {
       default:
         return [h('p', { class: 'hero-title' }, 'No parties nearby yet'),
           h('p', { class: 'muted' }, player.autoJoin
-            ? "Keep AppX open: you'll join automatically when a DJ set starts near you."
+            ? "Keep projX open: you'll join automatically when a DJ set starts near you."
             : 'Parties near you will appear here.')];
     }
   }
@@ -277,7 +277,7 @@ export function renderPlayer(root, { party, player }) {
 
   root.append(
     h('header', { class: 'top' },
-      h('h1', {}, 'AppX'),
+      h('h1', {}, 'projX'),
       h('a', { class: 'icon-link', href: '#/settings', 'aria-label': 'Settings' }, '•••')),
     hero,
     status,

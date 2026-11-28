@@ -1,4 +1,4 @@
-# AppX Web UI ↔ Native Bridge
+# projX Web UI ↔ Native Bridge
 
 **Status:** Bridge version 1. Implemented on iOS and Android, and exercised by the shared web UI in [`mobile-ui/`](../mobile-ui).
 
@@ -14,13 +14,13 @@ Change this document first, then [`mobile-ui/www/js/bridge.js`](../mobile-ui/www
 
 | Platform | Page origin | JS entry point | Native owner |
 | --- | --- | --- | --- |
-| iOS | `appx://app/` (custom `WKURLSchemeHandler` serving the bundle's `www/`) | `window.webkit.messageHandlers.appx.postMessage(request)` returns a Promise of the response envelope | `WebAppView.swift` and `BundleSchemeHandler.swift` in `ios/AppX/` |
-| Android | `https://appassets.androidplatform.net/assets/www/` (`WebViewAssetLoader`) | `window.AppXNative.postMessage(json)`; replies arrive on `AppXNative.onmessage` | `WebAppHost.kt` in `android/app/` |
+| iOS | `projx://app/` (custom `WKURLSchemeHandler` serving the bundle's `www/`) | `window.webkit.messageHandlers.projx.postMessage(request)` returns a Promise of the response envelope | `WebAppView.swift` and `BundleSchemeHandler.swift` in `ios/ProjX/` |
+| Android | `https://appassets.androidplatform.net/assets/www/` (`WebViewAssetLoader`) | `window.ProjXNative.postMessage(json)`; replies arrive on `ProjXNative.onmessage` | `WebAppHost.kt` in `android/app/` |
 | Desktop browser (development) | any | none; calls reject with `bridge_unavailable` | `bridge.js` |
 
 ## 2. Envelopes
 
-A request is `{ "method": string, "params": object }`. On Android it also carries a numeric `"id"`, serialized as a JSON string because `AppXNative.postMessage` accepts only strings.
+A request is `{ "method": string, "params": object }`. On Android it also carries a numeric `"id"`, serialized as a JSON string because `ProjXNative.postMessage` accepts only strings.
 
 A response is one of:
 
@@ -118,8 +118,8 @@ Status: implemented in both shells, **debug builds only**. It is a development t
 A debug build can drive one simulated phone of the [venue simulator](../simulator/AGENTS.md). The phone UI then runs inside the real native shell and WebView, against the simulator's parties, reach rule, and plans.
 
 - **Enabling it:** the build must be debuggable, and the launch must name the simulator and a scene phone. Otherwise the link does not exist.
-  - iOS: launch arguments `-AppXSimulatorURL http://127.0.0.1:8790 -AppXSimulatorDevice f40`.
-  - Android: intent extras `appx.simulator.url` = `http://10.0.2.2:8790` (the emulator's name for the development machine) and `appx.simulator.device` = `f40`.
+  - iOS: launch arguments `-ProjXSimulatorURL http://127.0.0.1:8790 -ProjXSimulatorDevice f40`.
+  - Android: intent extras `projx.simulator.url` = `http://10.0.2.2:8790` (the emulator's name for the development machine) and `projx.simulator.device` = `f40`.
 - **Validation** (`SimulatorLink.parse` in both cores): `http` only; host `127.0.0.1`, `localhost`, or `10.0.2.2`; an explicit port; no user, path, query, or fragment. The device id is 1–32 characters from `A–Z a–z 0–9 _ -`. Anything else leaves the link off.
 - **Forwarded methods:** `party.nearby`, `party.join`, `party.leave`, each as `POST <url>/api/bridge?device=<id>` with `{ method, params }`. Every other method stays with `BridgeRouter`.
 - **Replies:** the simulator's envelope is checked (`SimulatorLink.response`) and copied field by field: `ok`, then `result` (an object) or `error` (`code` from `a–z` and `_`, and `message`). Anything else becomes `invalid_response`. When the simulator cannot be reached within 5 s, the code is `simulator_unreachable`.

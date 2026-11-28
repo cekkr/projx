@@ -113,7 +113,7 @@ export interface SmokeReport {
   details: string[];
 }
 
-/** API exposed to the renderer as `window.appxDj` by the preload script. */
+/** API exposed to the renderer as `window.projxDj` by the preload script. */
 export interface DjApi {
   app: {
     info(): Promise<AppInfo>;

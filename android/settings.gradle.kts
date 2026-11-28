@@ -20,6 +20,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AppX"
+rootProject.name = "ProjX"
 include(":app")
 include(":core")

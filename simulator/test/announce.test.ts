@@ -1,11 +1,11 @@
 // Announces: coded near-ultrasonic signals that tell speakers apart at a microphone (announce.ts,
-// AnnounceDetector), with FFT correlation from appx-dsp.
+// AnnounceDetector), with FFT correlation from projx-dsp.
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, describe, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import {
   ANNOUNCE, ANNOUNCE_CODES, announceWaveform, assignAnnounceColors, hopPattern, NEAR_FAR_DB, STAGGER_S,
 } from '../src/calibration/announce.ts';
@@ -20,7 +20,7 @@ let dsp: Dsp;
 const FS = 48_000;
 
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 /** A flat, quiet field: phones at chosen places, no music, no noise sources, no echoes. */

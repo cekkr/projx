@@ -4,7 +4,7 @@
 // where the loudest sound comes from, and how the tone is distorted (treble against bass, after
 // loudspeakers, air, ground, walls and diffraction have filtered it).
 
-import { bandIndex } from 'appx-node-helper/spatial';
+import { bandIndex } from 'projx-node-helper/spatial';
 import { inaudibleAt, isPrimary, propagate, sourceOf, speakerResponseDb } from './propagation.ts';
 import type { Path } from './propagation.ts';
 import { LISTENER_HEIGHT_M, sumDb, type Scene } from './scene.ts';

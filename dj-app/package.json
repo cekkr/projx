@@ -1,15 +1,15 @@
 {
-  "name": "appx-dj-app",
+  "name": "projx-dj-app",
   "version": "0.1.0",
   "private": true,
-  "description": "AppX DJ desktop app (Electron): multi-input audio capture, party network status, DSP and ML host.",
+  "description": "projX DJ desktop app (Electron): multi-input audio capture, party network status, DSP and ML host.",
   "type": "module",
   "main": "dist/main.cjs",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "build": "npm run build -w appx-dsp && node scripts/build.mjs",
+    "build": "npm run build -w projx-dsp && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke-test",
     "test": "node --test \"test/**/*.test.ts\"",
@@ -17,10 +17,10 @@
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
-    "appx-dsp": "^0.1.0",
-    "appx-node-helper": "^0.1.0",
+    "projx-dsp": "^0.1.0",
+    "projx-node-helper": "^0.1.0",
     "ws": "^8.21.3",
-    "appx-mobile-ui": "^0.1.0"
+    "projx-mobile-ui": "^0.1.0"
   },
   "devDependencies": {
     "@types/audioworklet": "^0.0.100",

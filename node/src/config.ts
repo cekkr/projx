@@ -3,7 +3,7 @@
 import type { PlannerOptions } from './spatial/index.ts';
 
 export interface HelperConfig {
-  /** Interface to bind. Loopback by default; set APPX_HOST=0.0.0.0 to serve a LAN or a cloud container. */
+  /** Interface to bind. Loopback by default; set PROJX_HOST=0.0.0.0 to serve a LAN or a cloud container. */
   host: string;
   /** TCP port; 0 picks a free port (tests). */
   port: number;
@@ -39,11 +39,11 @@ export class ConfigError extends Error {
 export function loadConfig(env: NodeJS.ProcessEnv): HelperConfig {
   return {
     ...DEFAULT_CONFIG,
-    host: env.APPX_HOST?.trim() || DEFAULT_CONFIG.host,
-    port: integer(env, 'APPX_PORT', DEFAULT_CONFIG.port, 0, 65_535),
-    maxSessions: integer(env, 'APPX_MAX_SESSIONS', DEFAULT_CONFIG.maxSessions, 1, 100_000),
-    maxPeersPerSession: integer(env, 'APPX_MAX_PEERS_PER_SESSION', DEFAULT_CONFIG.maxPeersPerSession, 2, 1_000),
-    planner: onOff(env, 'APPX_PLANNER', DEFAULT_CONFIG.planner),
+    host: env.PROJX_HOST?.trim() || DEFAULT_CONFIG.host,
+    port: integer(env, 'PROJX_PORT', DEFAULT_CONFIG.port, 0, 65_535),
+    maxSessions: integer(env, 'PROJX_MAX_SESSIONS', DEFAULT_CONFIG.maxSessions, 1, 100_000),
+    maxPeersPerSession: integer(env, 'PROJX_MAX_PEERS_PER_SESSION', DEFAULT_CONFIG.maxPeersPerSession, 2, 1_000),
+    planner: onOff(env, 'PROJX_PLANNER', DEFAULT_CONFIG.planner),
   };
 }
 

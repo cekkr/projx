@@ -9,8 +9,8 @@
 //   microphone tells them apart by code. A device that sounds in a slot cancels its own announce before
 //   listening for the others.
 
-import type { Dsp } from 'appx-dsp';
-import { BAND_EDGES_HZ } from 'appx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
+import { BAND_EDGES_HZ } from 'projx-node-helper/spatial';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../world/atmosphere.ts';
 import { arrivalsAt, PROGRAM_FREQUENCY_HZ, type Playback } from '../world/field.ts';
 import { devicePosition, directivityDb, isPrimary, micPosition, propagate, sourceOf, type Path } from '../world/propagation.ts';

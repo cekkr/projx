@@ -10,7 +10,7 @@
 //   microphone's own, noise sources), then the converter clips. A phone that plays through a guest's
 //   loudspeaker hears it from where it stands, like anyone else. The recording runs on the phone's clock:
 //   its idea of the DJ's time is off by its clock-sync residual.
-// - Correlating: 85 ms chunks of the known program, each correlated (the `appx-dsp` matched filter, band
+// - Correlating: 85 ms chunks of the known program, each correlated (the `projx-dsp` matched filter, band
 //   limited) with the recording where it can arrive, and the envelopes averaged over seconds of chunks;
 //   peaks are picked by the kernel too. The phone knows the program and when the DJ played it; it knows
 //   nothing of the paths, levels, or other speakers.
@@ -24,8 +24,8 @@
 //
 // Pure and deterministic for a scene, a program, and a playback; no product code uses it.
 
-import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
-import type { Dsp } from 'appx-dsp';
+import { BAND_COUNT, BAND_EDGES_HZ } from 'projx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
 import { bandKernels, BAND_KERNEL_LENGTH } from '../world/auralize.ts';
 import { speedOfSound } from '../world/atmosphere.ts';
 import { metricsFor, playbackGainDb, type Arrival, type Playback } from '../world/field.ts';

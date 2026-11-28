@@ -23,7 +23,7 @@ export function renderSettings(root, { bridge, player }) {
     h('h2', {}, 'DJ mode'),
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('span', { class: 'card-title' }, 'Host a party from this phone'), h('span', { class: 'badge' }, 'Coming later')),
-      h('p', { class: 'muted' }, 'To DJ today, use the AppX DJ desktop app. Phones join its parties as speakers.')),
+      h('p', { class: 'muted' }, 'To DJ today, use the projX DJ desktop app. Phones join its parties as speakers.')),
     h('h2', {}, 'Privacy'),
     h('div', { class: 'card' },
       h('p', { class: 'muted' },
@@ -33,7 +33,7 @@ export function renderSettings(root, { bridge, player }) {
   );
 
   bridge.call('app.info').then(
-    (info) => about.replaceChildren(`AppX ${info.appVersion} · ${info.platform} · bridge v${info.bridgeVersion}`),
+    (info) => about.replaceChildren(`projX ${info.appVersion} · ${info.platform} · bridge v${info.bridgeVersion}`),
     (error) => about.replaceChildren(describeError(error)),
   );
 }

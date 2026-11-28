@@ -55,7 +55,7 @@ $$
 \rightarrow\text{physical propagation}\rightarrow\text{coherent spatial perception}}
 $$
 
-Positions and detailed maps remain local; calibration is automatic and does not require users to enter distances, orientations, or delays. Microphone audio and precise coordinates are neither persisted nor transmitted. Any future exchange of derived estimates will require a contract compatible with AppX's privacy principles.
+Positions and detailed maps remain local; calibration is automatic and does not require users to enter distances, orientations, or delays. Microphone audio and precise coordinates are neither persisted nor transmitted. Any future exchange of derived estimates will require a contract compatible with projX's privacy principles.
 
 ---
 
@@ -3041,7 +3041,7 @@ Results for a phone dancing at 1.2 m/s in the simulator's quiet field:
 ### 53.4 Design choices still open
 
 - **Doppler-robust codes.** A cubic hop pattern ($k i^3 \bmod 17$, still one pass over every sub-band per code) cuts the worst ghost from 0.97 to 0.60 at the same sidelobes (0.21). Its cross-talk rises from 0.15 to 0.18 and codes may coincide three times instead of once. A quadratic pattern cuts the ghost to 0.45 but doubles the sidelobes.
-- **A frequency pilot.** A short tone per code, at its own sub-band's centre, lets the receiver measure the frequency offset directly: FFT, peak interpolation, one resampling to the exact frequency, then one correlation. It avoids searching at the cost of 14 ms per announce. Prototyped in the simulator ([`calibration/pilot.ts`](../simulator/src/calibration/pilot.ts)) with FAFT, the continuous Fourier transform of SinWhisky's circles (`appx-dsp`), instead of an FFT and peak interpolation: a 60 ms tone at 17.3 kHz read once gives a dancer's radial speed within 0.01 m/s at 5–30 m (the 45-rate search within 0.01 m/s too), in about a thirtieth of the search's computation (8–15 ms against about 0.4 s, measured once in Node on this project's arm64 Mac), and reading the announce at that one rate finds it where the search did. Its own code assignment and slot timing are not designed.
+- **A frequency pilot.** A short tone per code, at its own sub-band's centre, lets the receiver measure the frequency offset directly: FFT, peak interpolation, one resampling to the exact frequency, then one correlation. It avoids searching at the cost of 14 ms per announce. Prototyped in the simulator ([`calibration/pilot.ts`](../simulator/src/calibration/pilot.ts)) with FAFT, the continuous Fourier transform of SinWhisky's circles (`projx-dsp`), instead of an FFT and peak interpolation: a 60 ms tone at 17.3 kHz read once gives a dancer's radial speed within 0.01 m/s at 5–30 m (the 45-rate search within 0.01 m/s too), in about a thirtieth of the search's computation (8–15 ms against about 0.4 s, measured once in Node on this project's arm64 Mac), and reading the announce at that one rate finds it where the search did. Its own code assignment and slot timing are not designed.
 - **What speed is for.** A device's radial speeds tell the planner who is moving. A moving device's times describe no fixed point, so it should follow (§51.3), not be ranged.
 
 ## 54. Delay budget, the live zone, and hybrid delivery

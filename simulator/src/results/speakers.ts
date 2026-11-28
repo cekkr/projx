@@ -2,10 +2,10 @@
 // calibration, the output check, and the helper's planner), and the sweep of one speaker at a time
 // against the PA by kind, power, aperture, aim, and distance (world/coverage.ts). Pure and seeded.
 
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import { coarseLocation, firstArrival, runCalibration } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
-import { DEFAULT_PLANNER_OPTIONS } from 'appx-node-helper/spatial';
+import { DEFAULT_PLANNER_OPTIONS } from 'projx-node-helper/spatial';
 import { audibleTogether } from '../party/alignment.ts';
 import { planInProcess } from '../transport/compare.ts';
 import { AIMS, coverageAgainstPa, echoSafeGain, judgedAtHz, sweepScene, sweptSpeaker, type Aim, type Coverage } from '../world/coverage.ts';

@@ -1,4 +1,4 @@
-# AppX Synchronization Model and Wire Protocol
+# projX Synchronization Model and Wire Protocol
 
 **Status:** Draft v0.
 
@@ -43,7 +43,7 @@ A client estimates `offset = referenceClock − localClock` with NTP-style (Netw
 - The estimator keeps the most recent `windowSize` (default 32) accepted samples and uses the one with the **smallest round trip**; the first such sample wins ties. Its uncertainty bound is `roundTrip / 2`.
 - Conversions: `local = reference − offset`, `reference = local + offset`.
 
-For a LAN party whose PA plays through AppX, the DJ renderer brackets a local IPC round trip with monotonic `performance.now()` readings. Main timestamps receipt and reply on the same clock as the embedded helper. The renderer selects the minimum-RTT sample from a fresh burst and applies its offset to the `performanceTime` in `AudioContext.getOutputTimestamp()`. The resulting pair associates the timestamp's audio-context stream position with a reference instant, both in integer nanoseconds. An unavailable, stopped or stale output clock has no mapping. Network shows the IPC half-RTT and Chromium's `outputLatency` estimate. These describe different parts of the timing path. Measuring the time to an acoustic arrival requires the loopback check in §7.
+For a LAN party whose PA plays through projX, the DJ renderer brackets a local IPC round trip with monotonic `performance.now()` readings. Main timestamps receipt and reply on the same clock as the embedded helper. The renderer selects the minimum-RTT sample from a fresh burst and applies its offset to the `performanceTime` in `AudioContext.getOutputTimestamp()`. The resulting pair associates the timestamp's audio-context stream position with a reference instant, both in integer nanoseconds. An unavailable, stopped or stale output clock has no mapping. Network shows the IPC half-RTT and Chromium's `outputLatency` estimate. These describe different parts of the timing path. Measuring the time to an acoustic arrival requires the loopback check in §7.
 
 ## 3. Acoustic compensation
 
@@ -64,13 +64,13 @@ where `outputLatency` is the local device's measured output latency (the time fr
 
 ## 5. Connection modes
 
-AppX uses a hybrid model. The DJ runs the **DJ desktop app** ([`dj-app/`](../dj-app)), which is the session host: it captures and transmits the music and creates the party. The phones join as speakers. The same session concepts (host, speakers, clock probes, relayed control, audio frames) run over three transports:
+projX uses a hybrid model. The DJ runs the **DJ desktop app** ([`dj-app/`](../dj-app)), which is the session host: it captures and transmits the music and creates the party. The phones join as speakers. The same session concepts (host, speakers, clock probes, relayed control, audio frames) run over three transports:
 
 | Mode | Status | Transport | Typical use |
 | --- | --- | --- | --- |
 | **Helper, cloud** | Helper implemented (§6); DJ app host connection implemented; phone client **Planned** | WebSocket over TLS to a public helper | Practical default: works across networks and with no venue setup. |
 | **Helper, LAN** | Implemented in the DJ app, which embeds the helper (bound to `0.0.0.0`); phone client **Planned** | WebSocket to the DJ computer on the venue Wi-Fi | Lowest latency. The helper runs in the DJ's own process. |
-| **Direct** | **Planned** | DNS-SD/Bonjour `_appx._udp` discovery on the local network, UDP for probes and audio; later a Bluetooth peer network | Sessions with no helper at all. |
+| **Direct** | **Planned** | DNS-SD/Bonjour `_projx._udp` discovery on the local network, UDP for probes and audio; later a Bluetooth peer network | Sessions with no helper at all. |
 
 The program itself reaches the speakers over the internet **and** a Bluetooth mesh at once, in every mode (§10.4).
 
@@ -175,7 +175,7 @@ Phones are **players** (speakers) by default. They find DJ sets around them and 
 
 Status: this section adopts a first slice of the exploratory model in [`P2P_SoundPropagationProtocol.md`](P2P_SoundPropagationProtocol.md) (cited below as "P2P §n"): bands and band controls (P2P §13–§14, §19), measurement weights, the delay graph and its checks (P2P §46.2–§46.7), jump-free transitions (P2P §47), and verify-then-execute plans (P2P §48.2).
 
-- **Implemented:** band controls, plan acceptance, delay transitions, and report encoding (band levels included) in both native cores; the same checks, the solver, and the session planner in TypeScript ([`node/src/spatial/`](../node/src/spatial), exported as `appx-node-helper/spatial`), used by the helper and the DJ app. The planner follows the **appointment field** of P2P §56 (the "waving delay", below), **equalizes** per band where a speaker cannot be timed right (§9.4 step 6), **lowers** a speaker per band rather than exclude it (step 8), beyond the host's reach plays the **relay field** of P2P §57 (§10.5): zero latency at the DJ, the host's wavefront out to a plateau of about 600 ms, and relay zones around that plateau, never more than 1.5 s, instead of a delay that grows with the distance, and **regulates levels** per band where reports carry band levels (step 10, P2P §19–§23 and §58): every speaker comes down towards the session's party level at its zone's edge, a six-band EQ that only attenuates.
+- **Implemented:** band controls, plan acceptance, delay transitions, and report encoding (band levels included) in both native cores; the same checks, the solver, and the session planner in TypeScript ([`node/src/spatial/`](../node/src/spatial), exported as `projx-node-helper/spatial`), used by the helper and the DJ app. The planner follows the **appointment field** of P2P §56 (the "waving delay", below), **equalizes** per band where a speaker cannot be timed right (§9.4 step 6), **lowers** a speaker per band rather than exclude it (step 8), beyond the host's reach plays the **relay field** of P2P §57 (§10.5): zero latency at the DJ, the host's wavefront out to a plateau of about 600 ms, and relay zones around that plateau, never more than 1.5 s, instead of a delay that grows with the distance, and **regulates levels** per band where reports carry band levels (step 10, P2P §19–§23 and §58): every speaker comes down towards the session's party level at its zone's edge, a six-band EQ that only attenuates.
 - **Not implemented:** probe capture and playback on the devices (§7), so no device sends reports yet; transfer maps, pilot assignment, tone targets other than the program's own balance, explicit zone field deformation (P2P §46.5), and group activation at a shared instant, which waits for the clock-authority decision (§5).
 
 **The appointment field (P2P §56).** Sound is not synchronized to one clock everywhere: every listener has its own "now", the moment the program reaches it. The host (the PA) plays at once, with zero added latency, and around it every listener's now is the PA's sound cone (the DJ zone). Elsewhere a listener's now is the energy-weighted arrival of what it hears. The planner places each speaker's emission so that its sound meets those appointments wherever it goes, per band, including where its loudspeaker points; the result is a surface of delays over the venue that waves around the speakers (rising upstream of one, dipping where one leads a masked PA), not the PA's cone alone. What cannot be timed right at a listening point is equalized there: the intruding speaker's band is attenuated until masked, never boosted. A speaker's sound travels at the speed of sound; the plan only chooses when each one starts (classical spacetime geometry: sound cones and local simultaneity, no time dilation).
@@ -183,7 +183,7 @@ Status: this section adopts a first slice of the exploratory model in [`P2P_Soun
 ### 9.1 Planner
 
 - One **planner** per session collects **reports** (derived timing measurements, §9.3) from the members, solves every member's common delay (§9.4), and sends each member its **plan** (§9.5). The device verifies a plan before executing it and acknowledges it.
-- The planner is the **helper** by default. The host may ask for `"host"` in `session.create`. A helper whose planner is disabled (`APPX_PLANNER=off`) makes the host the planner, and so does a helper that predates this section: `session.created.planner` gives the effective planner, and a missing value means `"host"`.
+- The planner is the **helper** by default. The host may ask for `"host"` in `session.create`. A helper whose planner is disabled (`PROJX_PLANNER=off`) makes the host the planner, and so does a helper that predates this section: `session.created.planner` gives the effective planner, and a missing value means `"host"`.
 - Members never need to know which one plans: they send `acoustic.report` and `acoustic.ack` to the helper and receive `acoustic.plan`. In host-planner sessions the helper forwards these messages (§6).
 - A plan proposes; it carries no clock instant and confers no timing authority (§5). A member that loses the planner keeps executing its last accepted plan.
 - **Privacy:** reports carry propagation times between peer ids, their uncertainty, and capabilities. They never carry audio, coordinates, or maps. Many pairwise times do constrain the members' relative geometry; the helper keeps them in memory for the session only.
@@ -200,7 +200,7 @@ Status: this section adopts a first slice of the exploratory model in [`P2P_Soun
 
 | Field | Meaning |
 | --- | --- |
-| `delayWindow` `{ minNanos, maxNanos }` | Common delays this member can execute, relative to the content epoch (causality and buffer, P2P §46.7). Integers, magnitude ≤ 60 s, `min ≤ max`. A PA that AppX cannot delay reports `{ 0, 0 }`. A speaker's minimum is its delivery bound and its maximum the delay budget (§10.1–§10.2). |
+| `delayWindow` `{ minNanos, maxNanos }` | Common delays this member can execute, relative to the content epoch (causality and buffer, P2P §46.7). Integers, magnitude ≤ 60 s, `min ≤ max`. A PA that projX cannot delay reports `{ 0, 0 }`. A speaker's minimum is its delivery bound and its maximum the delay budget (§10.1–§10.2). |
 | `bands` | Six booleans: the bands the member can reproduce. |
 | `maxBandSpreadNanos` | Integer, 0 to 3 000 000 (§9.2). |
 | `observations` | Up to 32 `{ peerId, band, propagationNanos, sigmaNanos, ageNanos, relevance }`, at most one per `(peerId, band)`. |
@@ -270,7 +270,7 @@ A DJ cannot wait for the network: the PA plays the music the moment the DJ does.
 
 ### 10.1 Budget
 
-- The host (the PA, the DJ set) plays at once when the mixer drives it: its window is `{ 0, 0 }`. When it plays through AppX it may declare a **look-ahead**, its window `{ 0, L }` (the DJ app offers up to 500 ms; the simulator's scenes 300 ms), and the planner makes it wait only as long as its nearest speakers' delivery needs (§9.4 step 0, §10.7). The DJ's own monitoring (headphones, the mixer's booth out) stays live either way. Around the host the appointment field is the host's own sound cone, from its delay (the DJ zone, §9).
+- The host (the PA, the DJ set) plays at once when the mixer drives it: its window is `{ 0, 0 }`. When it plays through projX it may declare a **look-ahead**, its window `{ 0, L }` (the DJ app offers up to 500 ms; the simulator's scenes 300 ms), and the planner makes it wait only as long as its nearest speakers' delivery needs (§9.4 step 0, §10.7). The DJ's own monitoring (headphones, the mixer's booth out) stays live either way. Around the host the appointment field is the host's own sound cone, from its delay (the DJ zone, §9).
 - A speaker buffers at most **3 s** after the PA: its window maximum. Sound takes about 2.04 s to cross 700 m at 20 °C, so 3 s leaves room for temperature and routes.
 - With the relay field (§10.5, the default), the planner plays a speaker at most **1.5 s** after the PA (`relayMaxDelayNanos`), or at its window minimum when its delivery needs longer. Without it (`relay: false`, the first §10 slice), speakers follow the wavefront to the end of their window, and farther than `c(T) · 3 s` (about 1 030 m) a speaker's wavefront is beyond the budget (`infeasible` alone; clamped to 3 s in a group).
 
@@ -337,8 +337,8 @@ Status: the planner's side (the host's look-ahead, the band-limited window, audi
 
 Near the DJ set, the set's sound reaches listeners in tens of milliseconds while the program reaches the phones beside them in a few hundred: without help, every phone there is `late` and silent (the live zone, §10.2), a dead zone where the DJ set, not necessarily a powerful one, plays alone. Three things fill it, and a fourth is proposed:
 
-- **The DJ set waits a little** (§9.4 step 0): when it plays through AppX, its window is `{ 0, L }`, and the planner chooses the smallest delay that lets 90 % of the speakers it can help meet its sound. The DJ hears the music live (headphones, the mixer's booth out); only the room waits. A change of its delay ramps like any member's (§9.6: 145 ms takes about 4.5 min at `r_max`), so the planner holds it there and changes it only for more than 20 ms.
-- **PA output:** the DJ chooses an available output or the system default before starting AppX playback. If an explicitly selected output disappears during the party, AppX disconnects its PA mix and displays the error. The PA's window remains the selected look-ahead. Adding measured route latency to the delivery model requires acoustic validation (§7).
+- **The DJ set waits a little** (§9.4 step 0): when it plays through projX, its window is `{ 0, L }`, and the planner chooses the smallest delay that lets 90 % of the speakers it can help meet its sound. The DJ hears the music live (headphones, the mixer's booth out); only the room waits. A change of its delay ramps like any member's (§9.6: 145 ms takes about 4.5 min at `r_max`), so the planner holds it there and changes it only for more than 20 ms.
+- **PA output:** the DJ chooses an available output or the system default before starting projX playback. If an explicitly selected output disappears during the party, projX disconnects its PA mix and displays the error. The PA's window remains the selected look-ahead. Adding measured route latency to the delivery model requires acoustic validation (§7).
 - **The booth link:** the DJ laptop serves the phones nearest it first, over its own Wi-Fi (the embedded LAN helper, §5), with low-latency frames (10 ms Opus frames or SWC) as datagrams. In the simulator (40 phones within 40 m, 40 Mbit/s, 3 ms one way) their bounds fall from 0.25–0.45 s to 0.09–0.12 s, so the DJ set's look-ahead is set by the phones' own output latency (0.05–0.24 s), not by the network.
 - **The band-limited program:** a lighter program with the same frames for a subset of the bands (proposed: §9 bands 0–3, 40 Hz–2 kHz, at 24 kbit/s) loads a crowded mesh or cell less, so a phone's bound for it can be shorter. A phone reports it (`bandLimited`, §9.3) when it is at least 10 ms earlier; the planner gives it to a speaker that would otherwise be `late`, muting the bands it lacks (§9.4 step 7, §9.5). The phone's screen says it plays the lighter stream (`details.playback.bandLimited`, [`BRIDGE.md` §4](BRIDGE.md#partynearby)).
 - **Audible fronts:** a phone that hears the DJ set loud but whose observation of it is too uncertain to verify a 1 ms alignment (clock sync near the DJ set: 0.4–1.4 ms in the simulator's festival) plays on its front when that uncertainty is at most 1 ms (§10.3), rather than wait.

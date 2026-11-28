@@ -1,14 +1,14 @@
 // Self-test run by `npm run smoke` (electron . --smoke-test): exercises the real renderer, the
 // AudioWorklet + WebAssembly analyzer and the embedded LAN helper, then reports to the main process.
 
-import { Dsp } from 'appx-dsp';
-import { FaftGpu } from 'appx-dsp/gpu';
+import { Dsp } from 'projx-dsp';
+import { FaftGpu } from 'projx-dsp/gpu';
 import type { DjApi, SmokeReport, PartyStatus } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
-import { createNetworkGraph } from 'appx-mobile-ui/network-graph';
+import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
-import { renderPlayer } from 'appx-mobile-ui/www/js/views/player.js';
+import { renderPlayer } from 'projx-mobile-ui/www/js/views/player.js';
 import { renderParty } from './ui/party-panel.ts';
 
 const TEST_BIN = 43;
@@ -47,7 +47,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     ok &&= passed;
     details.push(`${passed ? 'ok  ' : 'FAIL'} ${message}`);
   };
-  check(document.title === 'AppX DJ Set', 'window document title is AppX DJ Set');
+  check(document.title === 'projX DJ Set', 'window document title is projX DJ Set');
 
   try {
     let selected = '';
@@ -174,7 +174,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     lookahead.value = '300';
     lookahead.dispatchEvent(new Event('input'));
     await view.refreshOutputs();
-    check(!output.parentElement!.hidden && output.options[1]?.text === 'PA interface', 'Network lists available PA outputs when AppX drives the DJ set');
+    check(!output.parentElement!.hidden && output.options[1]?.text === 'PA interface', 'Network lists available PA outputs when projX drives the DJ set');
     output.value = 'interface';
     button.click();
     check(await waitFor(() => view.bar.textContent!.includes('Output could not be opened')) && prepared === 'interface' && attempts === 0,
@@ -306,7 +306,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     await enabling;
     check(engine.djSetDelayS === null, 'stopping during output startup keeps the DJ set silent');
     engine.removeSource(tone.id);
-    const unavailable = await engine.prepareDjSetOutput('missing-appx-smoke-device').then(() => false, () => true);
+    const unavailable = await engine.prepareDjSetOutput('missing-projx-smoke-device').then(() => false, () => true);
     check(unavailable, 'Chromium rejects a missing PA output device');
     engine.disableDjSetOutput();
     await engine.setDjSet(0.3);
@@ -342,7 +342,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
   try {
     // FAFT's compute tiers (dsp/AGENTS.md): a dense Hann scan of a program-like window, in WebAssembly
     // (scalar and SIMD) and on WebGPU, which must agree with the f64 reference to 2e-4 of the strongest.
-    const dsp = await Dsp.instantiate(await (await fetch('appx-dsp.wasm')).arrayBuffer());
+    const dsp = await Dsp.instantiate(await (await fetch('projx-dsp.wasm')).arrayBuffer());
     let seed = 1;
     const noise = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648 - 0.5);
     const samples = Float32Array.from({ length: 4096 }, (_, k) => 0.4 * Math.sin(0.0731 * k) + 0.25 * Math.sin(0.4127 * k + 1)

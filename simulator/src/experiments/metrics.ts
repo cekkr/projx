@@ -1,4 +1,4 @@
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import { PROGRAM_SAMPLE_RATE } from '../calibration/program.ts';
 export const FFT_BANDS = [0, 120, 300, 1_000, 2_500, 5_000, 16_000, 20_000, 24_000];
 export interface SpectrumMetrics { rmsDbfs: number; peakDbfs: number; clipped: number; maxAudibleWindowDbfs: number; bandRmsDbfs: number[]; spectrumDbfs: number[] }

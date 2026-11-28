@@ -1,4 +1,4 @@
-// Finds known signals in a recording with the appx-dsp cross-correlation kernel: overlap-save blocks,
+// Finds known signals in a recording with the projx-dsp cross-correlation kernel: overlap-save blocks,
 // the earliest strong arrival (direct path ahead of louder echoes), and the signal's gain there.
 // ProbeDetector looks for the one calibration probe; AnnounceDetector for many coded announces at
 // once. Both configure the kernel, so use one detector per Dsp instance at a time.
@@ -9,7 +9,7 @@
 // - `phat`: GCC-PHAT. Robust in reverberant rooms, but whitening every bin throws away that gain: in
 //   the simulator it fails once per-bin SNR drops below about −10 dB, which is typical at a party.
 
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import type { ProbeSpec } from '../world/scene.ts';
 import { ANNOUNCE, ANNOUNCE_CODES, announceWaveform, type AnnounceBand } from './announce.ts';
 import { probeSamples, waveformSamples, type Waveform } from './probe.ts';

@@ -1,8 +1,8 @@
 {
-  "name": "appx-node-helper",
+  "name": "projx-node-helper",
   "version": "0.1.0",
   "private": true,
-  "description": "AppX helper server: session rendezvous, peer signaling, clock probes and audio relay for LAN and cloud deployments.",
+  "description": "projX helper server: session rendezvous, peer signaling, clock probes and audio relay for LAN and cloud deployments.",
   "type": "module",
   "exports": {
     "./app": "./src/app.ts",

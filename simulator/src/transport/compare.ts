@@ -3,7 +3,7 @@
 // planner (the helper's, run in process) plans them, and the planned delays are played against the
 // arrivals. Pure; the live party runs the chosen mode through the real helper instead.
 
-import { AcousticPlanner, type AcousticStatus, type AlignmentState, type PlannerOptions } from 'appx-node-helper/spatial';
+import { AcousticPlanner, type AcousticStatus, type AlignmentState, type PlannerOptions } from 'projx-node-helper/spatial';
 import type { CalibrationReport } from '../calibration/run.ts';
 import { arrivalObservations, capabilitiesOf, deliveryWindow } from '../party/alignment.ts';
 import { firstArrival } from '../calibration/run.ts';

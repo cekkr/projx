@@ -4,8 +4,8 @@
 // wavefront, the garden's guests joining one by one). Pure: the same code and scenes give the same
 // bytes; src/results/maps-main.ts writes them.
 
-import type { Dsp } from 'appx-dsp';
-import type { PlannerOptions } from 'appx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
+import type { PlannerOptions } from 'projx-node-helper/spatial';
 import { ORACLE_BAND_HZ, oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
@@ -26,7 +26,7 @@ import { COUNTRYSIDE_RANGE_M, COUNTRYSIDE_SPEAKERS } from '../world/countryside.
 import { COUNTRYSIDE_PLANNERS, countrysideRound, FAR_M, localNow, PARTY_GROUND_M, planCountryside, quantile, type CountrysidePlan, type CountrysideRound, type Program } from './countryside.ts';
 import { plannedPlayback } from './report.ts';
 
-export const MAPS_COMMAND = 'npm run maps -w appx-simulator';
+export const MAPS_COMMAND = 'npm run maps -w projx-simulator';
 /** Seconds of program each microphone correlates to hear a plan. */
 const LISTEN_CHUNKS_S = ((LISTEN_CHUNKS * CHUNK) / 48_000).toFixed(1);
 
@@ -1459,7 +1459,7 @@ function countrysideMaps(program?: Program): MapImage[] {
     };
     images.push({
       file: 'countryside-microphones.png', title: 'Countryside: what every microphone heard',
-      caption: `Every phone's microphone (${listens[1]!.size} of them, those playing through guests' loudspeakers included) records ${LISTEN_CHUNKS_S} s of ${round.program} as the plan plays, and correlates it with the program it knows (300 Hz–5 kHz, the \`appx-dsp\` matched filter): green one arrival, yellow an echo within 20 dB, red a strong echo within 10 dB (a copy over 50 ms after the first), grey nothing above the correlation's floor. A white ring: the model predicts the other answer there. Before: ${agreement(listens[0]!)}. With the relay field: ${agreement(listens[1]!)}. Peaks the program's own sidelobes explain are discounted (a classical excerpt's reach about −12 dB beyond 50 ms over 3 s), so an echo much weaker than that can be missed; where many relayed speakers arrive within 10 dB of each other, which one is "first" differs between the microphone and the model, hence the long tail of first-arrival differences.`,
+      caption: `Every phone's microphone (${listens[1]!.size} of them, those playing through guests' loudspeakers included) records ${LISTEN_CHUNKS_S} s of ${round.program} as the plan plays, and correlates it with the program it knows (300 Hz–5 kHz, the \`projx-dsp\` matched filter): green one arrival, yellow an echo within 20 dB, red a strong echo within 10 dB (a copy over 50 ms after the first), grey nothing above the correlation's floor. A white ring: the model predicts the other answer there. Before: ${agreement(listens[0]!)}. With the relay field: ${agreement(listens[1]!)}. Peaks the program's own sidelobes explain are discounted (a classical excerpt's reach about −12 dB beyond 50 ms over 3 s), so an echo much weaker than that can be missed; where many relayed speakers arrive within 10 dB of each other, which one is "first" differs between the microphone and the model, hence the long tail of first-arrival differences.`,
       bytes: encodePng(figure('COUNTRYSIDE: WHAT EVERY MICROPHONE HEARD', v, plans.map((p, m) => ({ title: p.label.toUpperCase(), draw: microphonePanel(p, listens[m]!) })), heardLegend(tally(listens[1]!)), 'LEGEND COUNTS: THE RELAY FIELD. MEASURED BY CORRELATING THE PROGRAM AT EACH MICROPHONE.')),
     });
   }

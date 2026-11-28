@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
 import { danceLoop } from '../src/experiments/codec-bench.ts';
 import { simulateDelivery } from '../src/transport/delivery.ts';
@@ -16,7 +16,7 @@ import type { Scene } from '../src/world/scene.ts';
 
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 const [opus128, opus64, swc16] = STREAM_PROFILES;

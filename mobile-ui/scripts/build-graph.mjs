@@ -17,7 +17,7 @@ const result = await build({
 const output = `${root}www/js/vendor/graph.js`;
 const code = result.outputFiles[0].text;
 if (process.argv.includes('--check')) {
-  if (await readFile(output, 'utf8') !== code) throw new Error('Run npm run build:graph -w appx-mobile-ui');
+  if (await readFile(output, 'utf8') !== code) throw new Error('Run npm run build:graph -w projx-mobile-ui');
 } else {
   await writeFile(output, code);
 }

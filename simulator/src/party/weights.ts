@@ -55,7 +55,7 @@ export interface SpeakerWeight {
 
 /**
  * Classifies every emitter that appears in `observations` (by reporting device). `hosts` always lead
- * (the DJ's PA: AppX cannot make it follow anything). Deterministic.
+ * (the DJ's PA: projX cannot make it follow anything). Deterministic.
  */
 export function classifySpeakers(
   observations: Readonly<Record<string, readonly Observation[]>>,

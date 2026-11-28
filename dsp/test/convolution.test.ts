@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { before, test } from 'node:test';
 import { Dsp } from '../src/index.ts';
 let dsp: Dsp;
-before(async () => { dsp = await Dsp.instantiate(await readFile(new URL('../build/appx-dsp.wasm', import.meta.url))); });
+before(async () => { dsp = await Dsp.instantiate(await readFile(new URL('../build/projx-dsp.wasm', import.meta.url))); });
 test('FFT overlap-add matches direct FIR convolution across block boundaries', () => {
   const signal = Float32Array.from({ length: 19_123 }, (_, i) => Math.sin(i * 0.027) * Math.cos(i * 0.009));
   const kernel = Float32Array.from({ length: 137 }, (_, i) => Math.cos(i * 0.17) / 137);

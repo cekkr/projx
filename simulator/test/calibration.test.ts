@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
-import { AcousticPlanner } from 'appx-node-helper/spatial';
+import { Dsp } from 'projx-dsp';
+import { AcousticPlanner } from 'projx-node-helper/spatial';
 import { capabilitiesOf } from '../src/party/alignment.ts';
 import { runCalibration, type CalibrationReport } from '../src/calibration/run.ts';
 import { OMNIDIRECTIONAL } from '../src/world/propagation.ts';
@@ -12,7 +12,7 @@ import { hillScene, PROBES, type Scene } from '../src/world/scene.ts';
 let dsp: Dsp;
 
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 /** A quiet, flat field with the PA, the floor reference and three phones within 30 m. */

@@ -6,7 +6,7 @@ import { Dsp, SWC_PREDICTORS } from '../src/index.ts';
 let dsp: Dsp;
 
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(new URL('../build/appx-dsp.wasm', import.meta.url)));
+  dsp = await Dsp.instantiate(await readFile(new URL('../build/projx-dsp.wasm', import.meta.url)));
 });
 
 const FS = 48_000;

@@ -1,7 +1,7 @@
 // Measurements for the equalizer and codec experiment (EQ_CODEC_EXPERIMENTS.md): the component equalizer of
-// sinwhisky.rs (appx-dsp assembly/eq.ts) against conventional dividers and equalizers, and the quality
+// sinwhisky.rs (projx-dsp assembly/eq.ts) against conventional dividers and equalizers, and the quality
 // metrics both halves share. Pure functions of their inputs (no files, no processes); eq-codec.ts runs them.
-import type { Dsp, EqualizerOptions } from 'appx-dsp';
+import type { Dsp, EqualizerOptions } from 'projx-dsp';
 
 export const TAU = 2 * Math.PI;
 
@@ -60,7 +60,7 @@ export interface Division {
   milliseconds: number;
 }
 
-/** The component equalizer's bands (appx-dsp `equalize`), latency removed. */
+/** The component equalizer's bands (projx-dsp `equalize`), latency removed. */
 export function componentBands(dsp: Dsp, x: Float32Array, options: EqualizerOptions): Division {
   const start = performance.now();
   const { bands, latency } = dsp.equalize(x, options);

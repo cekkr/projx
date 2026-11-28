@@ -5,7 +5,7 @@
 // carried over a cell and the Bluetooth mesh, and decoded with concealment (transport/stream.ts). Pure and
 // deterministic.
 
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import { MASKED_WITHIN_DB, measureAmbience, RESIDUAL_ESTIMATE_SIGMA_DB } from '../calibration/ambience.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration } from '../calibration/run.ts';
@@ -20,7 +20,7 @@ import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, scaleClockSync, type Scene } from 
 import { markdownTable } from './countryside.ts';
 import { plannedPlayback } from './report.ts';
 
-export const PHONES_COMMAND = 'npm run experiment:phones -w appx-simulator';
+export const PHONES_COMMAND = 'npm run experiment:phones -w projx-simulator';
 /** Seconds of the synthetic dance loop the stream carries (it loops over the delivery model's minute of play). */
 const PROGRAM_S = 10;
 /** Air time a radio gives the mesh, swept: a quiet field down to a crowded 2.4 GHz band. */
@@ -138,7 +138,7 @@ function streamSection(dsp: Dsp): string[] {
   return [
     '## 2. The program as data: encoded, delivered, decoded',
     '',
-    `${PROGRAM_S} s of the synthetic dance loop ([\`CODEC_EXPERIMENTS.md\`](CODEC_EXPERIMENTS.md)), looped over the delivery model's minute of play, as four streams: Opus at the delivery model's 128 kbit/s in 20 ms frames and at the codec experiment's 64 kbit/s in 10 ms (sized only: Node has no Opus), and SWC at two settings, encoded and decoded for real by the \`appx-dsp\` kernel. Each stream's frames, bitrate and encoder delay go into the §10 delivery model, the helper's planner plans every phone's delay from that delivery (as \`compareDelivery\` does), and each playing phone plays at its plan: a frame past its deadline is concealed (SWC fades it out), and a gap over 40 ms is a dropout. SNR compares what a phone decodes with the lossless decode of the same packets (decoded in the scene's own mode only). Bluetooth air time is each mesh node's sends (eager pushes and first-copy repairs) times its packets plus ${BLUETOOTH_HEADER_BYTES} bytes of headers. It costs time: each radio gives the mesh an assumed ${festival.network.bluetooth.capacityKbps} kbit/s, the load a node offers delays every frame it sends (queueing), and a radio offered more than it can carry drops the excess.`,
+    `${PROGRAM_S} s of the synthetic dance loop ([\`CODEC_EXPERIMENTS.md\`](CODEC_EXPERIMENTS.md)), looped over the delivery model's minute of play, as four streams: Opus at the delivery model's 128 kbit/s in 20 ms frames and at the codec experiment's 64 kbit/s in 10 ms (sized only: Node has no Opus), and SWC at two settings, encoded and decoded for real by the \`projx-dsp\` kernel. Each stream's frames, bitrate and encoder delay go into the §10 delivery model, the helper's planner plans every phone's delay from that delivery (as \`compareDelivery\` does), and each playing phone plays at its plan: a frame past its deadline is concealed (SWC fades it out), and a gap over 40 ms is a dropout. SNR compares what a phone decodes with the lossless decode of the same packets (decoded in the scene's own mode only). Bluetooth air time is each mesh node's sends (eager pushes and first-copy repairs) times its packets plus ${BLUETOOTH_HEADER_BYTES} bytes of headers. It costs time: each radio gives the mesh an assumed ${festival.network.bluetooth.capacityKbps} kbit/s, the load a node offers delays every frame it sends (queueing), and a radio offered more than it can carry drops the excess.`,
     '',
     '### The festival (130 phones, two crowded masts)',
     '',

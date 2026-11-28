@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
-import { AcousticPlanner, type SpeakerPlan } from 'appx-node-helper/spatial';
+import { Dsp } from 'projx-dsp';
+import { AcousticPlanner, type SpeakerPlan } from 'projx-node-helper/spatial';
 import { bandNoiseDb } from '../src/calibration/render.ts';
 import { coarseLocation, runCalibration, type CalibrationReport, type Observation } from '../src/calibration/run.ts';
 import { runSoundings } from '../src/calibration/sounding.ts';
@@ -19,7 +19,7 @@ import { hillScene, type Scene } from '../src/world/scene.ts';
 let dsp: Dsp;
 
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 const heard = (entries: Array<[string, number, number]>): Observation[] =>

@@ -1,8 +1,8 @@
-# AppX Node Helper — Agent Reference
+# projX Node Helper — Agent Reference
 
 Scope: everything under `node/`. Read the root [`AGENTS.md`](../AGENTS.md) first.
 
-The **helper** is an optional Node.js server that AppX sessions can use in two deployment modes ([`docs/PROTOCOL.md`](../docs/PROTOCOL.md) §5):
+The **helper** is an optional Node.js server that projX sessions can use in two deployment modes ([`docs/PROTOCOL.md`](../docs/PROTOCOL.md) §5):
 
 - **Cloud:** reachable over the internet. This is the practical default.
 - **LAN:** a laptop or mini-PC on the venue Wi-Fi.
@@ -45,7 +45,7 @@ The helper is **not** a music source, a user-account system, or a timing authori
   - Add validation for any new message type in the parser, with tests.
 - **Clock:** only `helperNowNanos` (monotonic `process.hrtime`). Never use `Date.now()` for protocol timestamps. `Date` is used only for `/health` uptime.
 - **Dependencies:** the only runtime dependency is `ws`. Adding one requires user approval. This package is an npm workspace; the lockfile is the root [`package-lock.json`](../package-lock.json). Install with `npm ci` at the repository root.
-- **Embeddable:** [`dj-app`](../dj-app/AGENTS.md) and [`simulator`](../simulator/AGENTS.md) import `appx-node-helper/app`, `/config`, `/protocol`, and (the DJ app) `/spatial`, and the DJ app bundles them into Electron's main process. Keep those modules free of process-level side effects (no `process.env` reads, signal handlers, or `console` output outside `server.ts`), and keep the `exports` map in [`package.json`](package.json) current.
+- **Embeddable:** [`dj-app`](../dj-app/AGENTS.md) and [`simulator`](../simulator/AGENTS.md) import `projx-node-helper/app`, `/config`, `/protocol`, and (the DJ app) `/spatial`, and the DJ app bundles them into Electron's main process. Keep those modules free of process-level side effects (no `process.env` reads, signal handlers, or `console` output outside `server.ts`), and keep the `exports` map in [`package.json`](package.json) current.
 - **Protocol changes:** update [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) §6 first, bump `PROTOCOL_VERSION` for breaking changes, and extend [`test/server.test.ts`](test/server.test.ts).
 
 ## Configuration
@@ -54,11 +54,11 @@ Environment variables, read by `loadConfig` in [`config.ts`](src/config.ts). All
 
 | Variable | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `APPX_HOST` | `127.0.0.1` | any bind address | Set `0.0.0.0` for LAN or container use. |
-| `APPX_PORT` | `8787` | 0–65535 | HTTP and WebSocket port (0 picks a free port). |
-| `APPX_MAX_SESSIONS` | `1000` | 1–100000 | Concurrent sessions. |
-| `APPX_MAX_PEERS_PER_SESSION` | `256` | 2–1000 | Host plus speakers. A festival party passes 100 (see the simulator's festival scene). |
-| `APPX_PLANNER` | `on` | `on`, `off` | Plan alignment for sessions that ask for the helper (the default). `off` makes every host its own planner. |
+| `PROJX_HOST` | `127.0.0.1` | any bind address | Set `0.0.0.0` for LAN or container use. |
+| `PROJX_PORT` | `8787` | 0–65535 | HTTP and WebSocket port (0 picks a free port). |
+| `PROJX_MAX_SESSIONS` | `1000` | 1–100000 | Concurrent sessions. |
+| `PROJX_MAX_PEERS_PER_SESSION` | `256` | 2–1000 | Host plus speakers. A festival party passes 100 (see the simulator's festival scene). |
+| `PROJX_PLANNER` | `on` | `on`, `off` | Plan alignment for sessions that ask for the helper (the default). `off` makes every host its own planner. |
 
 Fixed in `DEFAULT_CONFIG` (not environment-configurable):
 
@@ -71,7 +71,7 @@ Fixed in `DEFAULT_CONFIG` (not environment-configurable):
 
 ### [`package.json`](package.json)
 
-`appx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, and `./spatial`, pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
+`projx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, and `./spatial`, pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
 
 - **Scripts:** `start`, `dev` (`--watch`), `test`, `typecheck` (`tsc --noEmit`, TypeScript 7), and `check` (typecheck + test).
 - **Dependencies:** `ws`. **Dev dependencies:** `typescript`, `@types/node@24`, `@types/ws`.
@@ -156,13 +156,13 @@ Wire types and validation.
 
 ### [`src/config.ts`](src/config.ts)
 
-`HelperConfig`, `DEFAULT_CONFIG`, `ConfigError`, and `loadConfig(env)`, with integer parsing and range checks, and `on`/`off` parsing for `APPX_PLANNER`.
+`HelperConfig`, `DEFAULT_CONFIG`, `ConfigError`, and `loadConfig(env)`, with integer parsing and range checks, and `on`/`off` parsing for `PROJX_PLANNER`.
 
 - **Tests:** [`test/config.test.ts`](test/config.test.ts).
 
 ### [`src/spatial/`](src/spatial)
 
-Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)), exported as `appx-node-helper/spatial` through [`index.ts`](src/spatial/index.ts). Pure; values are nanoseconds.
+Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)), exported as `projx-node-helper/spatial` through [`index.ts`](src/spatial/index.ts). Pure; values are nanoseconds.
 
 - [`bands.ts`](src/spatial/bands.ts): `BAND_EDGES_HZ`, `bandIndex`, the gain and spread limits, `bandControlsViolation`, `bandSpreadNanos`, `neutralBandControls`, `PlanRejection`, and `roundHalfAwayFromZero`. Mirrors `BandControls` in both cores.
 - [`transition.ts`](src/spatial/transition.ts): `TransitionLimits` and `minimumTransitionNanos`, for the planner's hold times. Devices execute transitions (`DelayTransition` in the cores).
@@ -218,13 +218,13 @@ Run from the repository root. Requires Node ≥ 24.
 
 ```sh
 npm ci                                            # all workspaces, from the root lockfile
-npm run check -w appx-node-helper                 # typecheck + all tests (verified 2026-10-02: 84 tests)
-npm start -w appx-node-helper                     # 127.0.0.1:8787
-APPX_HOST=0.0.0.0 npm start -w appx-node-helper   # serve the LAN
+npm run check -w projx-node-helper                 # typecheck + all tests (verified 2026-10-02: 84 tests)
+npm start -w projx-node-helper                     # 127.0.0.1:8787
+PROJX_HOST=0.0.0.0 npm start -w projx-node-helper   # serve the LAN
 curl http://127.0.0.1:8787/health
 ```
 
-Cloud deployment (not yet verified): install production dependencies for this workspace with `npm ci --omit=dev -w appx-node-helper`, then run `node node/src/server.ts` behind a TLS-terminating reverse proxy that forwards WebSocket upgrades on `/ws`. Set `APPX_HOST=0.0.0.0` inside the container. No container image or manifests exist yet.
+Cloud deployment (not yet verified): install production dependencies for this workspace with `npm ci --omit=dev -w projx-node-helper`, then run `node node/src/server.ts` behind a TLS-terminating reverse proxy that forwards WebSocket upgrades on `/ws`. Set `PROJX_HOST=0.0.0.0` inside the container. No container image or manifests exist yet.
 
 ## Known gaps
 

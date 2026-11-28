@@ -6,13 +6,13 @@
 // says nothing about the room.
 //
 // Each §9 band is rendered as its own recording (white noise inside the band at the true noise level
-// plus the program's residual, which cancellation leaves noise-like), then read through the `appx-dsp`
+// plus the program's residual, which cancellation leaves noise-like), then read through the `projx-dsp`
 // FFT as a phone would: Hann-windowed Welch averaging, the band's bins summed, corrected for the
 // window's noise bandwidth. Bands are rendered apart, so leakage from a loud band into a quiet one is
 // not modelled. Pure and seeded.
 
-import { BAND_COUNT, BAND_EDGES_HZ } from 'appx-node-helper/spatial';
-import type { Dsp } from 'appx-dsp';
+import { BAND_COUNT, BAND_EDGES_HZ } from 'projx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
 import { playbackGainDb, type Playback } from '../world/field.ts';
 import { micPosition, sourceOf } from '../world/propagation.ts';
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';

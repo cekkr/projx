@@ -8,10 +8,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Dsp } from 'appx-dsp';
-import { createHelperServer, WEBSOCKET_PATH } from 'appx-node-helper/app';
-import { DEFAULT_CONFIG } from 'appx-node-helper/config';
-import type { PlannerOptions } from 'appx-node-helper/spatial';
+import { Dsp } from 'projx-dsp';
+import { createHelperServer, WEBSOCKET_PATH } from 'projx-node-helper/app';
+import { DEFAULT_CONFIG } from 'projx-node-helper/config';
+import type { PlannerOptions } from 'projx-node-helper/spatial';
 import { LISTEN_MODES, PLAYBACK_MODES, Simulation, type ListenMode, type PlaybackMode, type SimulationOptions } from '../party/simulation.ts';
 import { byteRange, LOCAL_TRACK_ID, localTrackInfo, type LocalTrack, type MusicSource } from './music.ts';
 import type { Scene } from '../world/scene.ts';
@@ -43,7 +43,7 @@ export interface Simulator {
 
 const MAX_BODY_BYTES = 64 * 1024;
 const WEB_ROOT = fileURLToPath(new URL('../../web/', import.meta.url));
-const PHONE_ROOT = fileURLToPath(new URL('.', import.meta.resolve('appx-mobile-ui/www/index.html')));
+const PHONE_ROOT = fileURLToPath(new URL('.', import.meta.resolve('projx-mobile-ui/www/index.html')));
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -52,7 +52,7 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
-const NO_MUSIC = 'no music source: start the simulator with `npm start -w appx-simulator`, or open a file';
+const NO_MUSIC = 'no music source: start the simulator with `npm start -w projx-simulator`, or open a file';
 
 class HttpError extends Error {
   readonly status: number;
@@ -76,7 +76,7 @@ export async function startSimulator(options: SimulatorOptions = {}): Promise<Si
   });
   const helperAddress = await helper.listen();
   const helperUrl = `ws://${host}:${helperAddress.port}${WEBSOCKET_PATH}`;
-  const wasm = await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm')));
+  const wasm = await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm')));
   const dsp = await Dsp.instantiate(wasm);
   const simulation = new Simulation({
     helperUrl, helper, dsp,

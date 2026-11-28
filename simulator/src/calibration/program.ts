@@ -1,6 +1,6 @@
 // Offline microphone PCM: program + announces share a nonlinear loudspeaker before frequency-
 // dependent propagation. FFT convolution and fractional/rate reads use the portable Wasm kernels.
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import type { Playback } from '../world/field.ts';
 import { speedOfSound } from '../world/atmosphere.ts';
 import { micResponseDb, sourceOf, speakerResponseDb, type Path } from '../world/propagation.ts';

@@ -8,7 +8,7 @@ try {
   config = loadConfig(process.env);
 } catch (error) {
   if (error instanceof ConfigError) {
-    console.error(`appx-node-helper: ${error.message}`);
+    console.error(`projx-node-helper: ${error.message}`);
     process.exit(1);
   }
   throw error;
@@ -16,7 +16,7 @@ try {
 
 const server = createHelperServer(config);
 const address = await server.listen();
-console.log(`appx-node-helper listening on http://${address.address}:${address.port} (WebSocket ${WEBSOCKET_PATH})`);
+console.log(`projx-node-helper listening on http://${address.address}:${address.port} (WebSocket ${WEBSOCKET_PATH})`);
 
 let stopping = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -25,7 +25,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       return;
     }
     stopping = true;
-    console.log(`appx-node-helper: ${signal} received, closing`);
+    console.log(`projx-node-helper: ${signal} received, closing`);
     server.close().then(
       () => process.exit(0),
       (error: unknown) => {

@@ -5,14 +5,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { measureAmbience } from '../src/calibration/ambience.ts';
 import type { Playback } from '../src/world/field.ts';
 import { hillScene } from '../src/world/scene.ts';
 
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 const full: Playback = { delayS: 0, gainDb: 0, timingErrorS: 0 };

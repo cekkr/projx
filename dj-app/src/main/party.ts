@@ -5,9 +5,9 @@
 
 import { networkInterfaces } from 'node:os';
 import WebSocket from 'ws';
-import { createHelperServer, WEBSOCKET_PATH, type HelperServer } from 'appx-node-helper/app';
-import { DEFAULT_CONFIG } from 'appx-node-helper/config';
-import { isSessionCode, PROTOCOL_VERSION } from 'appx-node-helper/protocol';
+import { createHelperServer, WEBSOCKET_PATH, type HelperServer } from 'projx-node-helper/app';
+import { DEFAULT_CONFIG } from 'projx-node-helper/config';
+import { isSessionCode, PROTOCOL_VERSION } from 'projx-node-helper/protocol';
 import {
   acceptPlan,
   AcousticPlanner,
@@ -19,7 +19,7 @@ import {
   type AcousticReport,
   type PlannerOptions,
   type SpeakerPlan,
-} from 'appx-node-helper/spatial';
+} from 'projx-node-helper/spatial';
 import {
   idleStatus,
   MAX_DJ_SET_LOOKAHEAD_MS,

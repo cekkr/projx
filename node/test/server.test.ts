@@ -87,7 +87,7 @@ describe('HTTP', () => {
     assert.equal(response.status, 200);
     const body = (await response.json()) as Message;
     assert.equal(body.status, 'ok');
-    assert.equal(body.name, 'appx-node-helper');
+    assert.equal(body.name, 'projx-node-helper');
     assert.equal(body.protocolVersion, PROTOCOL_VERSION);
   });
 

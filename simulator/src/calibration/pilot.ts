@@ -2,10 +2,10 @@
 // whose received frequency tells a listener at which rate its signal arrives, so a moving device's
 // recording can be read back at that one rate instead of searching a grid of rates (detect.ts
 // `detectMoving`, P2P §53.3). The frequency comes from FAFT, the Fourier transform of SinWhisky's circles
-// (`appx-dsp` faftPeaks): continuous, Newton-refined with exact derivatives, between any two FFT bins.
+// (`projx-dsp` faftPeaks): continuous, Newton-refined with exact derivatives, between any two FFT bins.
 // The rate includes both devices' clock drift (tens of ppm, as the rate search's does).
 
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import { PROBE_RMS, type Waveform } from './probe.ts';
 
 /** The pilot: a Hann-tapered tone under the announce band (17.6–20 kHz), long enough to resolve 0.1 m/s. */

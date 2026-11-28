@@ -1,4 +1,4 @@
-import type { NetworkModel, NetworkNode } from 'appx-mobile-ui/network-graph';
+import type { NetworkModel, NetworkNode } from 'projx-mobile-ui/network-graph';
 import type { PartyStatus } from '../../shared/ipc.ts';
 
 /** The helper's membership topology. These links do not claim acoustic or direct P2P paths. */

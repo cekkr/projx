@@ -10,37 +10,37 @@
     {
       "name": "simulator",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["start", "-w", "appx-simulator"],
+      "runtimeArgs": ["start", "-w", "projx-simulator"],
       "port": 8790
     },
     {
       "name": "simulator-festival",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "start:festival", "-w", "appx-simulator"],
+      "runtimeArgs": ["run", "start:festival", "-w", "projx-simulator"],
       "port": 8790
     },
     {
       "name": "simulator-garden",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "start:garden", "-w", "appx-simulator"],
+      "runtimeArgs": ["run", "start:garden", "-w", "projx-simulator"],
       "port": 8790
     },
     {
       "name": "simulator-booth",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "start:booth", "-w", "appx-simulator"],
+      "runtimeArgs": ["run", "start:booth", "-w", "projx-simulator"],
       "port": 8790
     },
     {
       "name": "simulator-countryside",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "start:countryside", "-w", "appx-simulator"],
+      "runtimeArgs": ["run", "start:countryside", "-w", "projx-simulator"],
       "port": 8790
     },
     {
       "name": "simulator-plain",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "start:plain", "-w", "appx-simulator"],
+      "runtimeArgs": ["run", "start:plain", "-w", "projx-simulator"],
       "port": 8790
     }
   ]

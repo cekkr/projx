@@ -6,12 +6,12 @@ plugins {
 }
 
 android {
-    namespace = "com.appx.app"
+    namespace = "com.projx.app"
     compileSdk = 36
 
     defaultConfig {
         // Placeholder identifier: choose the final one before the first store upload; it cannot change afterwards.
-        applicationId = "com.appx.app"
+        applicationId = "com.projx.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

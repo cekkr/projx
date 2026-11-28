@@ -1,13 +1,13 @@
 {
-  "name": "appx-dsp",
+  "name": "projx-dsp",
   "version": "0.1.0",
   "private": true,
-  "description": "AppX signal-processing kernels: AssemblyScript compiled to WebAssembly, with a zero-copy TypeScript wrapper.",
+  "description": "projX signal-processing kernels: AssemblyScript compiled to WebAssembly, with a zero-copy TypeScript wrapper.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./gpu": "./src/gpu.ts",
-    "./appx-dsp.wasm": "./build/appx-dsp.wasm"
+    "./projx-dsp.wasm": "./build/projx-dsp.wasm"
   },
   "engines": {
     "node": ">=24"

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { announceWaveform } from '../src/calibration/announce.ts';
 import { AnnounceDetector, dopplerRates } from '../src/calibration/detect.ts';
 import { measurePilotRate, PILOT, pilotWaveform } from '../src/calibration/pilot.ts';
@@ -17,7 +17,7 @@ import { hillScene, type Device, type Scene } from '../src/world/scene.ts';
 const FS = 48_000;
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm'))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 });
 
 /** Two phones on flat grass, omnidirectional, nothing else (as the announce tests place them). */

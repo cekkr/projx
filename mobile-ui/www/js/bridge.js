@@ -29,17 +29,17 @@ export function unwrapResponse(response) {
  * `call` resolves with the method result or rejects with a BridgeError.
  */
 export function createBridge(env = globalThis, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  const iosHandler = env.webkit?.messageHandlers?.appx;
+  const iosHandler = env.webkit?.messageHandlers?.projx;
   if (iosHandler) {
     return createIosBridge(iosHandler);
   }
-  if (env.AppXNative) {
-    return createAndroidBridge(env.AppXNative, timeoutMs);
+  if (env.ProjXNative) {
+    return createAndroidBridge(env.ProjXNative, timeoutMs);
   }
   return {
     platform: 'browser',
     async call() {
-      throw new BridgeError('bridge_unavailable', 'Native bridge unavailable: running outside the AppX app.');
+      throw new BridgeError('bridge_unavailable', 'Native bridge unavailable: running outside the projX app.');
     },
   };
 }

@@ -1,7 +1,7 @@
 // A bounded excerpt of a local track as mono PCM at 48 kHz, for the entry points that render the
 // program into microphones (`npm run maps -- --music`, `npm run experiment:countryside`). Owns process
 // and file I/O: macOS's own decoder (decode-macos.swift) writes a temporary float file, which is read,
-// deleted, and resampled with the `appx-dsp` resampler. Nothing is uploaded or kept.
+// deleted, and resampled with the `projx-dsp` resampler. Nothing is uploaded or kept.
 
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { Dsp } from 'appx-dsp';
+import type { Dsp } from 'projx-dsp';
 import type { Program } from '../results/countryside.ts';
 
 const run = promisify(execFile);
@@ -26,7 +26,7 @@ export function argument(name: string, fallback?: string): string | undefined {
 export async function localProgram(dsp: Dsp, file: string, offsetS: number, seconds: number): Promise<Program> {
   if (process.platform !== 'darwin') throw new Error('decoding a local track needs macOS (decode-macos.swift)');
   if (!(offsetS >= 0) || !(seconds > 0 && seconds <= 120)) throw new RangeError('offset must be ≥ 0 and the excerpt 0–120 s');
-  const directory = await mkdtemp(join(tmpdir(), 'appx-track-'));
+  const directory = await mkdtemp(join(tmpdir(), 'projx-track-'));
   try {
     const out = join(directory, 'excerpt.f32');
     const { stdout } = await run('swift', ['-module-cache-path', join(directory, 'cache'), DECODER, resolve(file), out, String(offsetS), String(seconds)], { maxBuffer: 1 << 20 });

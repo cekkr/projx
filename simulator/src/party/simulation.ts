@@ -7,10 +7,10 @@
 // delay and shows where the program would freeze. It answers the simulated phones' bridge calls
 // (docs/BRIDGE.md) the way native code would.
 
-import type { Dsp } from 'appx-dsp';
-import { describePlayer, normalizeSnapshot } from 'appx-mobile-ui/party';
-import { isSessionCode } from 'appx-node-helper/protocol';
-import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'appx-node-helper/spatial';
+import type { Dsp } from 'projx-dsp';
+import { describePlayer, normalizeSnapshot } from 'projx-mobile-ui/party';
+import { isSessionCode } from 'projx-node-helper/protocol';
+import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'projx-node-helper/spatial';
 import { measureAmbience, type Ambience } from '../calibration/ambience.ts';
 import { bandNoiseDb } from '../calibration/render.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';

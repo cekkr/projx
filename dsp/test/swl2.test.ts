@@ -11,7 +11,7 @@ import { Dsp } from '../src/index.ts';
 
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(new URL('../build/appx-dsp.wasm', import.meta.url))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(new URL('../build/projx-dsp.wasm', import.meta.url))));
 });
 
 const fixture = async (name: string) => new Uint8Array(await readFile(fileURLToPath(new URL(`./fixtures/swl2/${name}`, import.meta.url))));

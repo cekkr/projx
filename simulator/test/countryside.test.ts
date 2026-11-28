@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Dsp } from 'appx-dsp';
+import { Dsp } from 'projx-dsp';
 import { ProgramCapture } from '../src/calibration/capture.ts';
 import { coarseLocation } from '../src/calibration/run.ts';
 import { danceLoop } from '../src/experiments/codec-bench.ts';
@@ -17,7 +17,7 @@ const { scene, report } = countrysideRound();
 const phones = scene.devices.filter((device) => device.kind === 'phone');
 const [previous, relay] = COUNTRYSIDE_PLANNERS.map(([label, options]) => planCountryside(scene, report, label, options));
 let dsp: Dsp;
-before(async () => { dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('appx-dsp/appx-dsp.wasm')))); });
+before(async () => { dsp = await Dsp.instantiate(await readFile(fileURLToPath(import.meta.resolve('projx-dsp/projx-dsp.wasm')))); });
 
 test('the countryside: 400 devices around a centre stage out to 1.5 km, 200 on guests\' loudspeakers', () => {
   assert.equal(scene.devices.length, 400);

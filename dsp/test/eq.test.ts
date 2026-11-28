@@ -11,7 +11,7 @@ import { signal } from './curve-reference.ts';
 
 let dsp: Dsp;
 before(async () => {
-  dsp = await Dsp.instantiate(await readFile(fileURLToPath(new URL('../build/appx-dsp.wasm', import.meta.url))));
+  dsp = await Dsp.instantiate(await readFile(fileURLToPath(new URL('../build/projx-dsp.wasm', import.meta.url))));
 });
 
 const bin = (2 * Math.PI) / 2048;
