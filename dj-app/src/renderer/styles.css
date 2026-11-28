@@ -165,6 +165,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .mode { display: grid; gap: 12px; }
 .mode-group { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 .mode label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.mode label[hidden] { display: none; }
+.mode label select { min-width: 0; max-width: 100%; }
 .mode input[type="radio"] { width: 20px; height: 20px; accent-color: var(--accent); }
 .mode input[type="number"] { width: 110px; }
 .mode input[type="url"] { flex: 1; min-width: 0; }

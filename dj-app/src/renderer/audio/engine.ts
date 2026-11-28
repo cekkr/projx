@@ -2,7 +2,9 @@
 // Each source gets its own analyzer node; analysis frames are delivered to subscribers.
 
 import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'appx-node-helper/spatial';
+import type { DjClockReply } from '../../shared/ipc.ts';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
+import { captureOutputClock, type OutputClock } from './output-clock.ts';
 
 export const FFT_SIZE = 2048;
 export const REPORTS_PER_SECOND = 30;
@@ -44,6 +46,12 @@ interface DjSetOutput {
   rampEndS: number;
 }
 
+// Chromium implements these secure-context properties. The DOM declarations omit them.
+type RoutableAudioContext = AudioContext & {
+  readonly sinkId?: string | { type: 'none' };
+  setSinkId?(deviceId: string): Promise<void>;
+};
+
 export class AudioEngine {
   #context: AudioContext | undefined;
   #wasmBytes: ArrayBuffer | undefined;
@@ -54,10 +62,16 @@ export class AudioEngine {
   #nextToneId = 1;
   #djSet: DjSetOutput | undefined;
   #requestedDjSetDelayS: number | null = null;
+  #djSetOutputUnavailable = false;
 
   static async listInputDevices(): Promise<MediaDeviceInfo[]> {
     const devices = await navigator.mediaDevices.enumerateDevices();
     return devices.filter((device) => device.kind === 'audioinput');
+  }
+
+  async listDjSetOutputs(): Promise<MediaDeviceInfo[]> {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter(({ kind, deviceId }) => kind === 'audiooutput' && deviceId && deviceId !== 'default');
   }
 
   get sources(): CaptureSource[] {
@@ -153,6 +167,38 @@ export class AudioEngine {
     this.#starting = undefined;
   }
 
+  /** Applies the PA route before the party starts and the mix is connected. */
+  async prepareDjSetOutput(deviceId: string): Promise<void> {
+    const context: RoutableAudioContext = await this.ensureStarted();
+    try {
+      if (typeof context.setSinkId === 'function') {
+        if (context.sinkId !== deviceId) {
+          if (this.#djSet) throw new Error('The DJ set is already playing');
+          await context.setSinkId(deviceId);
+        }
+      } else if (deviceId) {
+        throw new Error('Audio output selection is unavailable');
+      }
+    } catch (error) {
+      throw new Error('Cannot use the selected DJ set output. Choose an available output in Network.', { cause: error });
+    }
+    this.#djSetOutputUnavailable = false;
+  }
+
+  /** Holds the mix disconnected until another output is prepared. */
+  disableDjSetOutput(): void {
+    this.#djSetOutputUnavailable = true;
+    void this.setDjSet(null);
+  }
+
+  async measureDjSetClock(probe: () => Promise<DjClockReply>): Promise<OutputClock | null> {
+    const set = this.#djSet;
+    const context = this.#context;
+    if (!set || !context) return null;
+    const clock = await captureOutputClock(context, probe);
+    return this.#djSet === set ? clock : null;
+  }
+
   /**
    * Plays every source through this computer's output as the DJ set, starting at its window minimum (0),
    * or stops it (null). `maxDelayS` is its look-ahead: the delay line's length.
@@ -169,9 +215,9 @@ export class AudioEngine {
       }
       return;
     }
-    if (this.#djSet) return;
+    if (this.#djSet || this.#djSetOutputUnavailable) return;
     const context = await this.ensureStarted();
-    if (this.#djSet || this.#requestedDjSetDelayS !== maxDelayS) return;
+    if (this.#djSet || this.#djSetOutputUnavailable || this.#requestedDjSetDelayS !== maxDelayS) return;
     const mix = new GainNode(context, { gain: 1 });
     const delay = new DelayNode(context, { maxDelayTime: Math.max(0.05, maxDelayS + 0.05), delayTime: 0 });
     mix.connect(delay).connect(context.destination);

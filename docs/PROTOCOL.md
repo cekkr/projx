@@ -2,7 +2,7 @@
 
 **Status:** Draft v0.
 
-- §2–§4: the timing math is implemented and unit-tested in both native cores. The DJ app implements §2 and measures the remote helper connection.
+- §2–§4: the timing math is implemented and unit-tested in both native cores. The DJ app measures the remote helper connection and maps its output clock to the embedded LAN reference.
 - §6: the helper protocol is implemented in [`node/`](../node). The DJ app uses it as host (session create and peer list); the phone apps do not speak it yet.
 - §5: the direct device-to-device transport is **Planned**.
 - §7: automatic calibration (microphone and location) is **Planned**. A prototype runs in the [simulator](../simulator/AGENTS.md), with the detection kernel in [`dsp/`](../dsp).
@@ -21,7 +21,7 @@ This document is the cross-platform contract between the iOS app ([`ios/`](../io
 - **Local clock:** each device's monotonic clock, in signed 64-bit **nanoseconds**. Wall-clock time (`Date`, `System.currentTimeMillis`) MUST NOT be used for scheduling.
   - iOS: `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, the same base as `mach_absolute_time` / `AVAudioTime.hostTime`.
   - Android: `System.nanoTime()` (`CLOCK_MONOTONIC`), the same base as `AudioTimestamp.nanoTime`.
-  - DJ app main process: `process.hrtime.bigint()` relative to a fixed origin for the lifetime of the process. The embedded helper shares this clock. Mapping it to renderer audio time is planned.
+  - DJ app main process: `process.hrtime.bigint()` relative to a fixed origin for the lifetime of the process. The embedded helper shares this clock. The renderer maps its output stream position to this clock while it drives the PA in a LAN party (§2).
   - Standalone helper: `process.hrtime.bigint()` relative to a fixed origin for the lifetime of the process (`helperNowNanos`).
 - **Reference clock:** the clock that scheduled instants are expressed in. Embedded LAN sessions use the DJ app main process clock. Direct sessions use the host's local clock. Cloud authority remains open (§5).
 
@@ -42,6 +42,8 @@ A client estimates `offset = referenceClock − localClock` with NTP-style (Netw
 - A sample is rejected when `t3 < t0`, `t2 < t1`, `roundTrip < 0`, or any of `t3 − t0`, `t2 − t1`, `t1 − t0`, and `t2 − t3` is outside the signed 64-bit range. Compute the offset without overflowing the intermediate sum when both differences fit.
 - The estimator keeps the most recent `windowSize` (default 32) accepted samples and uses the one with the **smallest round trip**; the first such sample wins ties. Its uncertainty bound is `roundTrip / 2`.
 - Conversions: `local = reference − offset`, `reference = local + offset`.
+
+For a LAN party whose PA plays through AppX, the DJ renderer brackets a local IPC round trip with monotonic `performance.now()` readings. Main timestamps receipt and reply on the same clock as the embedded helper. The renderer selects the minimum-RTT sample from a fresh burst and applies its offset to the `performanceTime` in `AudioContext.getOutputTimestamp()`. The resulting pair associates the timestamp's audio-context stream position with a reference instant, both in integer nanoseconds. An unavailable, stopped or stale output clock has no mapping. Network shows the IPC half-RTT and Chromium's `outputLatency` estimate. These describe different parts of the timing path. Measuring the time to an acoustic arrival requires the loopback check in §7.
 
 ## 3. Acoustic compensation
 
@@ -76,7 +78,7 @@ Rules for every mode:
 
 - Enum values on the wire are lower-case strings: `"host"`, `"speaker"`.
 - Every message carries a protocol version (`"v"`), so mixed app versions can refuse incompatible peers.
-- **Embedded LAN clock authority:** the DJ app supplies its main process clock to the helper. `clock.probe` on that helper reads the DJ's clock directly. The DJ already has this clock locally. The phone probe clients and the DJ audio-clock mapping are planned.
+- **Embedded LAN clock authority:** the DJ app supplies its main process clock to the helper. `clock.probe` on that helper reads the DJ's clock directly, and the DJ renderer maps its audio output to it locally (§2). Phone probe clients are planned.
 - **Cloud clock authority remains open.** The DJ app probes its remote helper for connection diagnostics. Probe round trips over the internet can contain asymmetric delay, so these measurements do not establish a reference for scheduling playback. Relaying probes to the DJ would cross two network paths. The local booth link can provide a shorter timing path (§10.7).
 
 ## 6. Helper protocol v0 — implemented in `node/`
@@ -336,6 +338,7 @@ Status: the planner's side (the host's look-ahead, the band-limited window, audi
 Near the DJ set, the set's sound reaches listeners in tens of milliseconds while the program reaches the phones beside them in a few hundred: without help, every phone there is `late` and silent (the live zone, §10.2), a dead zone where the DJ set, not necessarily a powerful one, plays alone. Three things fill it, and a fourth is proposed:
 
 - **The DJ set waits a little** (§9.4 step 0): when it plays through AppX, its window is `{ 0, L }`, and the planner chooses the smallest delay that lets 90 % of the speakers it can help meet its sound. The DJ hears the music live (headphones, the mixer's booth out); only the room waits. A change of its delay ramps like any member's (§9.6: 145 ms takes about 4.5 min at `r_max`), so the planner holds it there and changes it only for more than 20 ms.
+- **PA output:** the DJ chooses an available output or the system default before starting AppX playback. If an explicitly selected output disappears during the party, AppX disconnects its PA mix and displays the error. The PA's window remains the selected look-ahead. Adding measured route latency to the delivery model requires acoustic validation (§7).
 - **The booth link:** the DJ laptop serves the phones nearest it first, over its own Wi-Fi (the embedded LAN helper, §5), with low-latency frames (10 ms Opus frames or SWC) as datagrams. In the simulator (40 phones within 40 m, 40 Mbit/s, 3 ms one way) their bounds fall from 0.25–0.45 s to 0.09–0.12 s, so the DJ set's look-ahead is set by the phones' own output latency (0.05–0.24 s), not by the network.
 - **The band-limited program:** a lighter program with the same frames for a subset of the bands (proposed: §9 bands 0–3, 40 Hz–2 kHz, at 24 kbit/s) loads a crowded mesh or cell less, so a phone's bound for it can be shorter. A phone reports it (`bandLimited`, §9.3) when it is at least 10 ms earlier; the planner gives it to a speaker that would otherwise be `late`, muting the bands it lacks (§9.4 step 7, §9.5). The phone's screen says it plays the lighter stream (`details.playback.bandLimited`, [`BRIDGE.md` §4](BRIDGE.md#partynearby)).
 - **Audible fronts:** a phone that hears the DJ set loud but whose observation of it is too uncertain to verify a 1 ms alignment (clock sync near the DJ set: 0.4–1.4 ms in the simulator's festival) plays on its front when that uncertainty is at most 1 ms (§10.3), rather than wait.

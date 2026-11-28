@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ClockSyncEstimator, measureClockSample } from '../src/main/clock-sync.ts';
+import { ClockSyncEstimator, measureClockSample } from '../src/shared/clock-sync.ts';
 
 const vectors = readFileSync(new URL('../../docs/clock-sync-vectors.tsv', import.meta.url), 'utf8').trimEnd().split('\n').slice(1);
 

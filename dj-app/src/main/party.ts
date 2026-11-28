@@ -29,7 +29,7 @@ import {
   type PartyStatus,
   type PlannerChoice,
 } from '../shared/ipc.ts';
-import { ClockSyncEstimator } from './clock-sync.ts';
+import { ClockSyncEstimator } from '../shared/clock-sync.ts';
 
 export interface PartyServiceOptions {
   /** Display name announced in `session.create`. */

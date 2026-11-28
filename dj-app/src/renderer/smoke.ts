@@ -31,6 +31,15 @@ function nthFrame(engine: AudioEngine, sourceId: string, n: number): Promise<Ana
   });
 }
 
+async function waitFor(check: () => boolean | Promise<boolean>): Promise<boolean> {
+  const deadline = performance.now() + 4_000;
+  do {
+    if (await check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  } while (performance.now() < deadline);
+  return false;
+}
+
 export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<SmokeReport> {
   const details: string[] = [];
   let ok = true;
@@ -87,7 +96,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     const view = renderParty({ ...api, party: {
       status: async () => current, start: async () => current, stop: async () => idleStatus(),
       onStatus: (listener) => { push = listener; return () => {}; },
-    } });
+    } }, engine);
     await Promise.resolve();
     push({ ...current, mode: { kind: 'lan', port: 8787 } });
     check(view.network.textContent!.includes('This computer provides the party clock'), 'LAN clock is shown in Network');
@@ -133,6 +142,59 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       'stopping clears the speaker overview and individual list');
   } catch (error) {
     check(false, `speaker overview UI: ${String(error)}`);
+  }
+
+  try {
+    let current = idleStatus();
+    let devices = [{ deviceId: 'interface', label: 'PA interface' }] as MediaDeviceInfo[];
+    let attempts = 0;
+    let prepared = '';
+    let disabled = false;
+    const view = renderParty({ ...api, party: {
+      status: async () => current,
+      start: async (mode) => {
+        attempts += 1;
+        current = { ...current, mode, state: 'live', djSet: { lookaheadMs: 300, delayMs: null } };
+        return current;
+      },
+      stop: async () => (current = idleStatus()),
+      onStatus: () => () => {},
+    } }, {
+      listDjSetOutputs: async () => devices,
+      prepareDjSetOutput: async (id) => {
+        prepared = id;
+        if (!attempts && prepared === 'interface') throw new Error('Output could not be opened');
+      },
+      disableDjSetOutput: () => { disabled = true; },
+    });
+    await Promise.resolve();
+    const lookahead = view.network.querySelector<HTMLSelectElement>('[aria-label="DJ set look-ahead"]')!;
+    const output = view.network.querySelector<HTMLSelectElement>('#dj-set-output')!;
+    const button = view.bar.querySelector<HTMLButtonElement>('.main-action')!;
+    lookahead.value = '300';
+    lookahead.dispatchEvent(new Event('input'));
+    await view.refreshOutputs();
+    check(!output.parentElement!.hidden && output.options[1]?.text === 'PA interface', 'Network lists available PA outputs when AppX drives the DJ set');
+    output.value = 'interface';
+    button.click();
+    check(await waitFor(() => view.bar.textContent!.includes('Output could not be opened')) && prepared === 'interface' && attempts === 0,
+      'a rejected PA route is shown before creating the party');
+    output.value = '';
+    button.click();
+    check(await waitFor(() => output.disabled && current.state === 'live') && prepared === '', 'system-default recovery starts the party and locks the output');
+    button.click();
+    button.click();
+    if (!await waitFor(() => !output.disabled)) throw new Error('PA output did not unlock after stop');
+    output.value = 'interface';
+    button.click();
+    if (!await waitFor(() => output.disabled && current.state === 'live')) throw new Error('PA test party did not start');
+    view.showOutputClock({ contextNanos: 1_000n, referenceNanos: 20_000n, ipcUncertaintyNanos: 3_000n, outputLatencyS: 0.01 });
+    devices = [];
+    await view.refreshOutputs();
+    check(disabled && output.value === 'interface' && view.bar.textContent!.includes('The DJ set output was disconnected')
+      && !view.network.textContent!.includes('DJ audio clock linked'), 'losing a selected PA output disconnects the mix and clears its timing');
+  } catch (error) {
+    check(false, `PA output controls: ${String(error)}`);
   }
 
   // The same mobile view ships in both WebViews; exercise it with native-shaped replies.
@@ -244,16 +306,35 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     await enabling;
     check(engine.djSetDelayS === null, 'stopping during output startup keeps the DJ set silent');
     engine.removeSource(tone.id);
+    const unavailable = await engine.prepareDjSetOutput('missing-appx-smoke-device').then(() => false, () => true);
+    check(unavailable, 'Chromium rejects a missing PA output device');
+    engine.disableDjSetOutput();
+    await engine.setDjSet(0.3);
+    check(engine.djSetDelayS === null, 'a disabled PA mix stays disconnected across new plans');
   } catch (error) {
     check(false, `audio analysis: ${String(error)}`);
   }
 
   try {
-    const status = await api.party.start({ kind: 'lan', port: 0 });
+    const port = document.querySelector<HTMLInputElement>('[aria-label="LAN port"]')!;
+    const lookahead = document.querySelector<HTMLSelectElement>('[aria-label="DJ set look-ahead"]')!;
+    const button = document.querySelector<HTMLButtonElement>('.main-action')!;
+    port.value = '0';
+    lookahead.value = '300';
+    lookahead.dispatchEvent(new Event('input'));
+    button.click();
+    await waitFor(async () => (await api.party.status()).state === 'live');
+    const status = await api.party.status();
     check(status.state === 'live' && /^[A-HJ-NP-Z2-9]{6}$/.test(status.sessionCode ?? ''), `LAN party ${status.state}, session ${status.sessionCode}, ${status.error ?? 'no error'}`);
     check(status.alignment?.planner === 'helper', `alignment planned by ${status.alignment?.planner ?? 'nobody'} (expected the embedded helper)`);
+    check(await waitFor(() => document.body.textContent!.includes('DJ audio clock linked')), 'Network displays a live hardware clock mapping through IPC');
+    const clock = await engine.measureDjSetClock(api.clock.probe);
+    const { hostReceive } = await api.clock.probe();
+    check(clock !== null && clock.referenceNanos > hostReceive - 1_000_000_000n && clock.referenceNanos < hostReceive + 1_000_000_000n,
+      `hardware output timestamp is on the LAN clock${clock ? `, IPC half-RTT ${(Number(clock.ipcUncertaintyNanos) / 1e6).toFixed(2)} ms` : ''}`);
     const stopped = await api.party.stop();
     check(stopped.state === 'idle', `party stopped (${stopped.state})`);
+    check(await waitFor(() => !document.body.textContent!.includes('DJ audio clock linked')), 'stopping clears the hardware clock diagnostics');
   } catch (error) {
     check(false, `party: ${String(error)}`);
   }

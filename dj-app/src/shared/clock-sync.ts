@@ -1,5 +1,5 @@
 // Four-timestamp clock sync (docs/PROTOCOL.md §2). Do the math as integers even when the
-// WebSocket envelope represents each of its three timestamps as a safe JSON number.
+// helper WebSocket envelope represents each of its three timestamps as a safe JSON number.
 
 const MIN_NANOS = -(1n << 63n);
 const MAX_NANOS = (1n << 63n) - 1n;
@@ -17,7 +17,7 @@ export interface ClockMeasurement {
   uncertaintyNanos: bigint;
 }
 
-function isInt64(value: bigint): boolean {
+export function isInt64(value: bigint): boolean {
   return value >= MIN_NANOS && value <= MAX_NANOS;
 }
 

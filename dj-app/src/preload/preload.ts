@@ -7,6 +7,9 @@ const api: DjApi = {
   app: {
     info: () => ipcRenderer.invoke(IPC.appInfo),
   },
+  clock: {
+    probe: () => ipcRenderer.invoke(IPC.clockProbe),
+  },
   party: {
     start: (mode) => ipcRenderer.invoke(IPC.partyStart, mode),
     stop: () => ipcRenderer.invoke(IPC.partyStop),

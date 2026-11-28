@@ -9,16 +9,18 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
 - **Implemented and verified:**
   - Party start/stop in two modes: embedded LAN helper, or a remote helper.
   - Embedded LAN parties use the DJ main-process clock. Remote parties show measured helper RTT in Network.
+  - For a LAN party that plays through this app, Network shows the audio hardware clock's link to the DJ reference and Chromium's output latency estimate.
   - Live session code, join URLs, the graph-js network view, a speaker-state overview with the longest planned delay, and an expandable speaker list with each speaker's alignment.
   - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay, unless the DJ set plays through this computer.
   - The DJ set through this computer ([`PROTOCOL.md` §10.7](../docs/PROTOCOL.md#107-the-dj-zone-look-ahead-the-booth-link-the-band-limited-program--planner-side-implemented)): with a look-ahead chosen in Network (up to 0.1–0.5 s), every input is mixed into a delay line to this computer's output, the PA's window becomes `{0, look-ahead}`, the planner makes it wait only as long as its nearest speakers need, and the delay line moves to each accepted delay along the §9.6 ramp. The DJ's headphones and the mixer's booth out stay live. Off by default (the mixer drives the DJ set).
+  - Before starting a party with that look-ahead, the DJ can select the PA output available to Chromium. A rejected route prevents startup. Disconnecting a selected route during the set silences the PA mix until a route is prepared for a new party.
   - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `appx-dsp` WebAssembly kernels in an AudioWorklet.
   - A headless smoke test.
 - **Not implemented:**
   - Audio transmission (encoding and sending frames).
-  - Phone clock probes, DJ audio-clock mapping, and automatic calibration. Real devices do not feed acoustic observations to the planner yet.
-  - Choosing the DJ set's output device (it plays on the system default output) and measuring that output's latency.
+  - Phone clock probes and automatic calibration. Real devices do not feed acoustic observations to the planner yet.
+  - Measuring the PA's acoustic output latency.
   - ML.
   - Packaging, signing, and auto-update.
 
@@ -36,6 +38,7 @@ Data flow:
 - **Capture:** `getUserMedia` (processing off) → `MediaStreamAudioSourceNode` → `AudioWorkletNode('appx-analyzer')` → muted sink → `port.postMessage(AnalyzerReport)` → `AudioEngine.onAnalysis` → `inputs-panel` meters and spectrum (`requestAnimationFrame`).
 - **Party:** `party-panel` → `window.appxDj.party.start` → IPC `party:start` → `parsePartyMode` → `PartyService.start` → (LAN) `createHelperServer` + host WebSocket → `session.create` (with `planner`) → status pushes over `party:status-changed`.
 - **The DJ set:** with a look-ahead, every source's output also feeds `AudioEngine`'s DJ set mix → `DelayNode` → the output; `PartyStatus.djSet.delayMs` (the PA's accepted plan) → `main.ts` → `engine.rampDjSet`.
+- **LAN audio clock:** `AudioEngine.measureDjSetClock` takes five IPC samples against `djNowNanos` and maps the current hardware output timestamp into the party clock. The renderer refreshes the diagnostic during the live LAN set.
 - **Alignment:** on `session.created`, the PA's report (`paReport(look-ahead)`, `PA_REPORT` without one) goes to the helper planner, or into this app's own `AcousticPlanner` when `planner` is `host`.
   - Helper planner: `acoustic.status` → `PartyStatus.alignment`; the PA's `acoustic.plan` → `acceptPlan` → `acoustic.ack`.
   - Host planner: forwarded `acoustic.report` / `acoustic.ack` → planner → a timer at `dueAt()` → `acoustic.plan` per speaker through the helper, and the PA's own entry verified locally.
@@ -61,7 +64,7 @@ Data flow:
   - The layout must work at the window's `minWidth` (900 px) without horizontal scrolling.
 - **Shared contracts:**
   - Party messages come from `appx-node-helper/protocol` ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-protocol-v0--implemented-in-node)).
-  - Clock sync follows [`PROTOCOL.md`](../docs/PROTOCOL.md) §2. The TypeScript estimator shares integer test vectors with Swift and Kotlin. Playback scheduling and the audio-clock mapping remain planned.
+  - Clock sync follows [`PROTOCOL.md`](../docs/PROTOCOL.md) §2. The TypeScript estimator shares integer test vectors with Swift and Kotlin. The local audio-clock mapping uses that estimator. Scheduled program transmission remains planned.
   - Spatial alignment (§9) comes from `appx-node-helper/spatial`, never a second implementation here. Frames from the helper are untrusted, so the service validates `acoustic.*` bodies with its parsers.
 - **Three TypeScript programs:** `tsconfig.main.json` (Node and Electron), `tsconfig.renderer.json` (DOM), and `tsconfig.worklet.json` (AudioWorklet globals). Types shared between renderer and worklet live in [`analyzer-types.ts`](src/renderer/audio/analyzer-types.ts). Never import the worklet file from renderer code.
 - **Build output:** `dist/` is generated by [`scripts/build.mjs`](scripts/build.mjs); never edit it.
@@ -91,7 +94,7 @@ esbuild bundles four entries: main (CJS, `electron` external, plus `ws`'s option
 
 The IPC contract.
 
-- `IPC` channel names.
+- `IPC` channel names, including `clock:probe` with a `DjClockReply` of two main-process clock timestamps.
 - `PartyMode` (`lan` + port | `remote` + URL, each with an optional `planner` and `djSetLookaheadMs`, at most `MAX_DJ_SET_LOOKAHEAD_MS` 500), `PlannerChoice`, `PartyState`, `PartyStatus` (with `alignment`, and `djSet`: the look-ahead and the delay of the last plan the PA accepted, null when the mixer drives the DJ set), `AlignmentStatus`, `SpeakerAlignment`, `PartyPeer`, `AppInfo`, and `SmokeReport`.
 - `DjApi`: the `window.appxDj` shape.
 - `idleStatus()`.
@@ -105,7 +108,7 @@ Types only, and no Node or DOM references, so all three programs can import it.
   - `serveAppProtocol`: reads files via `resolveAppFile` and adds `SECURITY_HEADERS`.
   - `restrictPermissions`: permission request and check handlers.
   - `assertTrustedSender`.
-  - `registerIpc`: app info, party start/stop/status, and status broadcast.
+  - `registerIpc`: app info, local clock probe, party start/stop/status, and status broadcast.
   - `registerSmokeHarness`: forwards the renderer console, exits with code 0 (pass), 1 (fail), 2 (timeout after 30 s), or 3 (renderer crash).
   - `createWindow`: hidden until `ready-to-show`; never shown in the smoke test.
   - `web-contents-created` navigation guards.
@@ -148,9 +151,9 @@ Pure protocol helpers.
 
 Builds the `DjApi` object from `ipcRenderer.invoke`/`send`/`on` and exposes it as `appxDj`. `onStatus` returns an unsubscribe function.
 
-### [`src/main/clock-sync.ts`](src/main/clock-sync.ts)
+### [`src/shared/clock-sync.ts`](src/shared/clock-sync.ts)
 
-`measureClockSample` and `ClockSyncEstimator` compute offset, RTT and its half-RTT uncertainty using `bigint`. The minimum of 32 accepted samples wins, with ties resolved in arrival order. [`test/clock-sync.test.ts`](test/clock-sync.test.ts) runs the [shared signed 64-bit vectors](../docs/clock-sync-vectors.tsv) and checks window eviction.
+`measureClockSample` and `ClockSyncEstimator` compute offset, RTT and its half-RTT uncertainty using `bigint`. The minimum of the last 32 accepted samples wins, with ties resolved in arrival order. Main uses it for the remote helper and the renderer uses it for local IPC. [`test/clock-sync.test.ts`](test/clock-sync.test.ts) runs the [shared signed 64-bit vectors](../docs/clock-sync-vectors.tsv) and checks window eviction.
 
 ### [`src/renderer/index.html`](src/renderer/index.html), [`src/renderer/styles.css`](src/renderer/styles.css)
 
@@ -173,12 +176,18 @@ Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, t
   - `addTestTone(frequency, amplitude)`.
   - `setDjSet(maxDelayS | null)`: the DJ set through this computer: every source (and every later one) into a mix → a `DelayNode` of the look-ahead's length → the output, starting at 0 (its window minimum); null stops it. `rampDjSet(targetS)`: the delay moved along §9.6's quintic ramp over `minimumTransitionNanos` (from `appx-node-helper/spatial`), a curve of 512 points by `setValueCurveAtTime`, never a jump; a target arriving mid-ramp starts when the ramp ends. `djSetDelayS`: the delay now.
   - Starting output rechecks the latest request after the audio context initializes. Stopping disconnects each source from the mix and removes the output graph. The renderer applies only the current party status after an asynchronous start.
+  - `listDjSetOutputs()` and `prepareDjSetOutput(deviceId)`: enumerate available routes and apply the selected sink before the party starts. `disableDjSetOutput()` disconnects the mix and prevents a plan from reopening it after route loss.
+  - `measureDjSetClock(probe)`: samples the live PA output clock and discards the result if that mix stops or is replaced during the exchange.
   - `removeSource`, `close`, `sources`, and `onAnalysis`.
   - `static listInputDevices()`.
   - `FFT_SIZE = 2048`, `REPORTS_PER_SECOND = 30`.
 - **Common mistakes:**
   - Leaving browser audio processing on, which corrupts the program signal.
   - Not connecting analyzers to the sink; unpulled nodes may not process.
+
+### [`src/renderer/audio/output-clock.ts`](src/renderer/audio/output-clock.ts)
+
+`captureOutputClock` brackets five IPC probes with `performance.now()`, uses the best sample to map a fresh `getOutputTimestamp()` pair, and returns integer audio-context and reference nanoseconds. The IPC half-RTT covers the clock exchange. Chromium's `outputLatency` describes the browser's estimate for the output device. [`test/output-clock.test.ts`](test/output-clock.test.ts) covers signed offsets, sample selection and unavailable timestamps.
 
 ### [`src/renderer/audio/analyzer-worklet.ts`](src/renderer/audio/analyzer-worklet.ts)
 
@@ -199,6 +208,7 @@ Registers the `appx-analyzer` processor.
 - `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
 - `speakers`: the DJ set's planned wait beside the longest delay ("DJ set waits 0.22 s for its zone"); counts of ready (separating equalized plans), PA-covered, excluded, infeasible, waiting, incoherent and rejected speakers, plus the longest current aligned/wavefront/relay delay against the 3 s budget. "Ready to play" means an acknowledged plan; transmission is still unimplemented. The live helper topology follows, with selectable nodes and a member inspector. Individual speaker chips live in a collapsed `Inspect N speakers` disclosure, rendered only while expanded; membership pushes preserve its open state, and stopping clears it. Each chip has its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3) or "relay" for one relaying beyond the PA's reach (§10.5, P2P §57); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy, and `relay` peers as live once acknowledged. The DJ app's own host-planner fallback runs the helper's planner with its defaults, the relay field included.
 - `network` and `networkSummary`: the mode radios (LAN port or remote URL), the planner radios (helper or this computer), and the DJ set's look-ahead (Off, or up to 0.1, 0.2, 0.3 or 0.5 s through this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer. Network identifies the local reference in LAN mode or displays the remote helper's measured round trip when available.
+- The PA output selector appears when AppX drives the set. The route is prepared before the party starts. Opening Network and device-list changes refresh the options. Chromium can show additional outputs after capture is enabled for an input. A live local audio-clock sample adds the IPC half-RTT and estimated output latency to Network.
 
 ### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)
 
@@ -247,7 +257,7 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel retains all 200 test speakers, updates membership and hides when stopped. The title is AppX DJ Set.
 5. The shared mobile view renders native-shaped snapshots, draws cached joined state before a delayed poll, focuses and reveals the code fallback, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data. Long graph labels use two safe text lines.
 6. The speaker overview shows equalized ready counts and chips, six last-planned gains in the inspector, and pending relay acknowledgement; it counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
-7. The DJ set through this computer: its delay line, a ramp to 145 ms scheduled over §9.6's limit (271.9 s), and silence after cancelling a pending output start. The Network panel shows the LAN reference and a remote measurement and clears an unavailable measurement.
+7. The DJ set through this computer: its delay line, a ramp to 145 ms scheduled over §9.6's limit (271.9 s), and silence after cancelling a pending output start. The smoke test covers output selection, a failed route and default recovery, simulated route loss, and the real hardware clock mapping through IPC. The Network panel shows the LAN reference and a remote measurement and clears an unavailable measurement.
 8. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar, two f64 lanes, four f32 lanes) and on WebGPU (`appx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the four timings. A second line times one equalizer fit's batch (144 values on a 2048-sample window) on four f32 lanes and as a WebGPU round trip. A third runs the component equalizer over 10 s of music-like sound three ways (the stream; `equalizeBatch` with WebAssembly values, which must be bit-identical; with WebGPU values, whose band levels must agree within 0.1 dB and output within 1e-2 of its RMS), with the timings, and a GPU round trip's floor. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
@@ -280,7 +290,7 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
   - An application menu.
   - Transmission (Opus via WebCodecs, sequencing, host-clock timestamps).
   - Calibration probes ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
-  - Mapping renderer audio time to the DJ main clock and validating real phone timing.
+  - Physical phone timing and acoustic PA latency measurements.
 - **ML:** no model is chosen. When one is, run it in a worker through ONNX Runtime Web (WebGPU backend, WASM fallback). This is an approval-gated dependency.
 
 ## Next steps
@@ -290,10 +300,10 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 The speaker overview is implemented (2026-09-27): acknowledged plans are "Ready to play", silent and unsuccessful states have separate counts, the longest planned delay is shown, and individual chips expand on demand. Infeasible plans are labelled "Cannot align" because infeasibility can also mean an incompatible window or non-convergence, not only exceeding the budget. Verified with 19 DJ tests/typechecks, the Electron smoke test and a 900 px browser review of 130 simulated speaker states without horizontal overflow. Native shells were not rerun for the shared mobile changes.
 
 1. **Transmission (§10).** Encode 20 ms Opus frames with WebCodecs, stamp them with reference-clock presentation times (after the clock-authority decision), and send them as datagrams (WebTransport or WebRTC data channels) rather than the helper's WebSocket fan-out: TCP froze 15.0 s per phone-minute at the drop, datagrams over the Bluetooth mesh 0.74 s.
-2. **The DJ set's output.** Through this computer the DJ set waits only as long as its zone needs (§10.7), but it plays on the system's default output with an unmeasured output latency. Add an output-device choice (`AudioContext.setSinkId`), measure the output's latency (a loopback chirp, §7), and report it in the PA's window. Its first look-ahead ramps for minutes (§9.6), so start the party a few minutes before the dance floor fills. The DJ set's cone stays the appointment field's reference (P2P §56): the planner never attenuates it.
+2. **The DJ set's output.** Output selection and a LAN clock mapping are implemented. Measure the selected PA route with a loopback chirp (§7) before using its latency in the delivery model. The first look-ahead ramps for minutes (§9.6). The DJ set's cone remains the appointment field's reference (P2P §56).
 3. **Show equalization — implemented (2026-10-09).** Optional `bandGainDb` and `equalized` in host status (§6) carry the last plan's gains and whether the planner cut supported bands, with both planner modes. Acknowledged playing speakers are counted as "Ready · equalized" separately from "Ready to play"; chips mark equalization, and the connection inspector lists six last-planned gains. Unsupported bands and the lighter program's omitted bands alone do not count. Older helpers keep their existing display; pending or rejected plans never count as ready.
 4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).
 5. **Delivery health per speaker.** Once phones report their delivery bound and freezes, show the few speakers that freeze and why (cell, no Bluetooth neighbour), not a number per chip.
-6. **Calibration probes (§7)** from the PA at scheduled reference-clock instants, after mapping the audio clock to the LAN reference.
+6. **Calibration probes (§7)** from the PA at scheduled reference-clock instants, using the LAN audio clock mapping.
 7. **Guests' loudspeakers in the overview.** The simulator's garden (`npm run start:garden -w appx-simulator`) shows why the DJ needs to see them: a guest's PA top or boombox at full volume echoes over half the area around it, and the planner may silence a whole delay stack or, far from the PA, plan it 0.39 s early. Once phones report their route kind (Bluetooth or cable) and their output check, flag the loud external routes, which ones the planner excluded and why, and any component planned without a PA observation.
 8. **Time the PA from its program.** The PA's near-ultrasonic announce is planned for about 140 m (`announceRangeM`) and reached no microphone 130 m out in the garden, while its music is clearly audible there; far phones need a PA observation from the program (§7's continuous refinement) or the planner has no wavefront for them.

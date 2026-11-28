@@ -3,6 +3,7 @@
 
 export const IPC = {
   appInfo: 'app:info',
+  clockProbe: 'clock:probe',
   partyStart: 'party:start',
   partyStop: 'party:stop',
   partyStatus: 'party:status',
@@ -101,6 +102,12 @@ export interface AppInfo {
   smokeTest: boolean;
 }
 
+/** Two timestamps on the DJ main-process clock, shared with the embedded LAN helper. */
+export interface DjClockReply {
+  hostReceive: bigint;
+  hostSend: bigint;
+}
+
 export interface SmokeReport {
   ok: boolean;
   details: string[];
@@ -110,6 +117,9 @@ export interface SmokeReport {
 export interface DjApi {
   app: {
     info(): Promise<AppInfo>;
+  };
+  clock: {
+    probe(): Promise<DjClockReply>;
   };
   party: {
     start(mode: PartyMode): Promise<PartyStatus>;

@@ -35,6 +35,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - The web↔native bridge.
   - The helper protocol.
   - An embedded LAN party uses the DJ app's main-process clock. The DJ app measures remote-helper round trips in Network, and TypeScript, Swift and Kotlin run the same clock sample vectors.
+  - The DJ app selects the PA output before starting a party through AppX and maps its hardware stream position to the LAN party clock. Network shows the IPC half-RTT and Chromium's output latency estimate.
   - FFT, metering, and probe cross-correlation kernels.
   - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
   - The venue simulator: a hill with acoustics (terrain, buildings and walls, ground impedance, loudspeaker distortion and directivity in any orientation, Bluetooth speakers, Doppler), simulated phones running the real mobile UI, the DJ app connected through an embedded helper, a calibration prototype with coded announces, rate-matched detection of moving devices and a per-band output check, the whole §9 alignment loop through the helper's planner, and a prototype of speaker roles that lets quiet speakers follow the flow (P2P §51).
@@ -54,7 +55,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - The phone's Sound check ([`BRIDGE.md` §4](docs/BRIDGE.md#partynearby) `details`, Planned in native): the shared UI shows when a phone plays after the stage, how the music reaches it, the room's noise and the speakers its microphone heard, and why a silent phone is silent (`covered`, `standby`, `no_signal`); the simulator answers it from its plans, delivery model, calibration round, and an ambient-noise measurement, and measures the program as data (SWC packets encoded and decoded for real, Opus sized, over cells and the Bluetooth mesh, each radio's air time costing time) in [`PHONE_EXPERIMENTS.md`](simulator/PHONE_EXPERIMENTS.md).
   - An opt-in delayed Bluetooth have-map experiment: forwarding decisions use only receipts already known at send time, and the festival comparison measures payload sends, delivery and planned playback (`simulator/PHONE_EXPERIMENTS.md` §4). Control traffic is not modelled; this is not a device transport implementation.
   - A prototype of adaptive bitrate ([`PROTOCOL.md` §10.6](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype), Planned in product): a ladder of rungs with the same frames, a receiver's controller per phone on a cell, and one rung on the Bluetooth mesh sized to its radios.
-- **Not implemented:** audio transmission (including the Bluetooth mesh and datagram transport of §10), phone playback, phone clock probes, DJ audio-clock mapping, automatic calibration in the apps (the simulator has a prototype), phones sending alignment reports, and ML.
+- **Not implemented:** audio transmission (including the Bluetooth mesh and datagram transport of §10), phone playback, phone clock probes, automatic calibration in the apps (the simulator has a prototype), phones sending alignment reports, and ML.
 - Nothing has been released.
 
 **Not to be confused with:** a music streaming service or a Bluetooth multi-speaker pairing feature. The helper is a coordination and relay service, not a music catalogue. The README tagline "Distributed Destroying of Sound" is branding.
@@ -202,7 +203,7 @@ Sound is not synchronized to one clock everywhere, and not to one wavefront eith
   - iOS `CLOCK_UPTIME_RAW`.
   - Android `System.nanoTime()`.
   - Standalone helper `process.hrtime` relative to its own process origin (`helperNowNanos`).
-  - DJ main process `process.hrtime` with a fixed origin (`djNowNanos`), shared by its embedded LAN helper. Mapping to `AudioContext.getOutputTimestamp()` remains planned. Remote helper probes report connection RTT; cloud timing authority is open.
+  - DJ main process `process.hrtime` with a fixed origin (`djNowNanos`), shared by its embedded LAN helper. The DJ renderer maps `AudioContext.getOutputTimestamp()` onto it via minimum-RTT local IPC. Remote helper probes report connection RTT. Cloud timing authority is open.
 - **Wire names:** roles are `"host"` and `"speaker"`. Never serialize the Kotlin enum `name`.
 - **Network exposure:** the standalone helper binds loopback by default (`APPX_HOST`). The DJ app's embedded helper binds `0.0.0.0` only while a LAN party is running. The simulator and its embedded helper bind loopback only. There is no authentication yet, so never expose a helper publicly without TLS and the planned access control. The phone apps' simulator link exists only in debug builds, reaches only `127.0.0.1`, `localhost`, or `10.0.2.2`, and only Android debug builds declare `INTERNET`.
 - **Placeholder identifiers:** bundle ID and applicationId `com.appx.app` are placeholders. Choose the final identifiers before the first store upload.
@@ -223,7 +224,7 @@ Implemented paths:
   - Then `BridgeRouter` → `AcousticModel` / `SpeakerAlignment`.
 - **Helper:** `server.ts` → `createHelperServer` (HTTP `/health` + WebSocket `/ws`) → `attachSignaling` → `SessionRegistry` / `parseClientMessage`.
 - **Spatial alignment ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)):**
-  1. Members send `acoustic.report` (derived propagation times, delay window, bands) to the helper. The DJ app reports its PA with the window `{0, 0}`, because AppX does not feed the PA yet.
+  1. Members send `acoustic.report` (derived propagation times, delay window, bands) to the helper. The DJ app reports `{0, 0}` when the mixer drives the PA and `{0, look-ahead}` when the PA plays through AppX.
   2. Helper-planner sessions: `attachSignaling` keeps one `AcousticPlanner` per session, solves when `dueAt()` says so (`solveDifferenceGraph`), sends each changed member its `acoustic.plan`, and pushes `acoustic.status` to the host. Host-planner sessions: the helper forwards reports and acks to the DJ app, whose `PartyService` runs the same planner and sends plans back through the helper.
   3. Each member verifies its entry (`acceptPlan` in the DJ app; `PlanAcceptance` on phones, not wired yet) and replies `acoustic.ack`. An accepted delay is executed as a `DelayTrajectory`, and its band gains through the band filters (phones, not wired yet; the simulator plays both).
   4. Speakers near the PA whose program cannot beat its wavefront are `late` (silent; the PA covers them). Far speakers nobody hears together with the PA play on its `wavefront` (§10), timed where their sound goes, up to the plateau; beyond the PA's reach they `relay` in zones around the plateau, at most 1.5 s (§10.5, P2P §57). Where a speaker intrudes at a microphone, its band is cut until masked there (the appointment field, P2P §56). A speaker in conflict is lowered per band before anyone is excluded. Where reports carry band levels, every speaker then comes down per band towards the party level at its zone's edge (§9.4 step 10, P2P §58).
@@ -365,9 +366,10 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
   - A one-column, always-dark "booth" layout for a busy DJ: a sticky status bar with one big start/stop button (a second click confirms the stop), then Music in and Speakers. Network setup and the spectrum are folded away ([`dj-app/AGENTS.md`](dj-app/AGENTS.md)).
   - Speakers has a compact overview by current state and the longest planned delay against the 3 s budget; individual chips expand on demand, equalized ready speakers have a separate count, and the network inspector shows the last planned six-band gains. Acknowledged plans (aligned, on the wavefront, or relaying) read "Ready to play" while transmission remains planned; a relaying chip reads "+0.60 s relay".
   - The DJ set through this computer (PROTOCOL §10.7): a look-ahead in Network (Off by default; up to 0.1–0.5 s) plays every input through a delay line to the output, declares the PA's window `{0, look-ahead}`, and moves the delay to each accepted plan along §9.6's ramp; Speakers shows "DJ set waits 0.22 s for its zone".
+  - Network offers a PA output when the DJ set plays through AppX. The output is prepared before starting and locked while live. Losing an explicitly selected route disconnects the PA mix and displays an error.
 - **Owners:** [`party.ts`](dj-app/src/main/party.ts), [`party-panel.ts`](dj-app/src/renderer/ui/party-panel.ts), [`engine.ts`](dj-app/src/renderer/audio/engine.ts) (the DJ set's delay line).
 - **Tests:** [`dj-app/test/party.test.ts`](dj-app/test/party.test.ts) and the smoke test.
-- **Gaps:** No QR code for joining, and no speaker health (RTT, clock quality) yet. The DJ set plays on the default output, with no device choice and its output latency unmeasured; its first look-ahead ramps for minutes (§9.6).
+- **Gaps:** No QR code for joining or speaker health (RTT, clock quality) yet. The PA's acoustic output latency is unmeasured. Its first look-ahead ramps for minutes (§9.6).
 
 ### DJ multi-input capture and analysis — Implemented
 
@@ -482,7 +484,8 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 ### Clock sync, alignment, and scheduling math — Implemented
 
 - **Timing path:** the embedded LAN helper answers probes on the DJ clock. For a remote helper, `PartyService` accepts only matching live replies and exposes the best recent RTT in Network. Losing the helper clears the session and its timing diagnostics.
-- **Gaps:** phone probe clients, DJ audio-clock mapping, cloud clock authority, drift model, and output-latency measurement.
+- **DJ set through AppX:** in a LAN party, five local exchanges map the renderer's hardware output timestamp onto the DJ clock. Network displays the IPC half-RTT separately from Chromium's output latency estimate.
+- **Gaps:** phone probe clients, cloud clock authority, drift model, and acoustic output-latency measurement.
 
 ### Pitfall: manual setup creeping back
 
@@ -682,7 +685,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Helper embedding:** `HelperServer.sessions()` (an in-process snapshot, never served) and `HelperServer.plannerStatus(code)` (the last `acoustic.status` sent to that session's host, in-process only) in [`node/src/app.ts`](node/src/app.ts).
 - **Helper:** HTTP `GET /health` in [`node/src/app.ts`](node/src/app.ts); WebSocket messages in [`node/src/signaling.ts`](node/src/signaling.ts) and [`protocol.ts`](node/src/protocol.ts), including `acoustic.report` (with the optional `hostInaudible` and `bandLevelDb`) / `acoustic.ack` / `acoustic.plan` / `acoustic.status` (with the `relay` state and optional last-plan `bandGainDb`/`equalized`). Package exports `./app`, `./config`, `./protocol`, and `./spatial` (the planner, solver, and message parsers, used by the DJ app). Env var `APPX_PLANNER` (`on`/`off`).
 - **DJ app alignment:** `PartyMode.planner`, `PartyMode.djSetLookaheadMs` (0–`MAX_DJ_SET_LOOKAHEAD_MS` 500), `PartyStatus.alignment` and `PartyStatus.djSet` in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts); the DJ set's delay line in `AudioEngine.setDjSet` / `rampDjSet`.
-- **DJ clock:** `PartyStatus.helperRoundTripNanos` in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts), `djNowNanos` in [`party.ts`](dj-app/src/main/party.ts), and the TypeScript estimator in [`clock-sync.ts`](dj-app/src/main/clock-sync.ts).
+- **DJ clock:** `PartyStatus.helperRoundTripNanos` and local `clock:probe` IPC in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts), `djNowNanos` in [`party.ts`](dj-app/src/main/party.ts), the TypeScript estimator in [`clock-sync.ts`](dj-app/src/shared/clock-sync.ts), and the hardware mapping in [`output-clock.ts`](dj-app/src/renderer/audio/output-clock.ts).
 - **iOS entry:** [`ios/AppX/AppXApp.swift`](ios/AppX/AppXApp.swift).
 - **Android launcher:** [`MainActivity.kt`](android/app/src/main/java/com/appx/app/MainActivity.kt).
 - **Phone screens (`#/` player, `#/settings`):** [`mobile-ui/www/js/main.js`](mobile-ui/www/js/main.js).
@@ -732,6 +735,8 @@ xcodebuild -project ios/AppX.xcodeproj -scheme AppX -destination 'generic/platfo
 ```
 
 Verification record:
+
+- **DJ output and LAN audio clock (2026-11-28):** added PA route selection and mapped the renderer's hardware output timestamp onto the embedded LAN reference. `npm run check` passed 385 tests across all five workspaces, including the seeded simulator results. The Electron smoke test covered route rejection, default recovery, simulated route loss, and the live audio-clock diagnostics. The final smoke run observed 0.03 ms IPC half-RTT. Swift passed 48 core tests and Kotlin passed 57. A separate physical PA interface and acoustic loopback latency still need validation.
 
 - **LAN clock and party lifecycle (2026-11-20):** the embedded helper shares the DJ clock, and the DJ app validates remote RTT replies and clears stale measurements. Swift, Kotlin and TypeScript use one signed-64-bit fixture. Fixed occupied-port recovery, cancelling a pending host connection, discarding ended-party state, and a pending DJ audio output reopening after stop. Root `npm run check` passed in all five workspaces. The final DJ check passed 39 tests, and the Electron smoke test passed, including clock display and output cancellation. Swift passed 48 tests, Kotlin passed 57, and the iOS Simulator and Android debug builds succeeded. Physical devices were not used.
 
@@ -805,6 +810,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | --- | --- |
 | Clock sync, acoustics, alignment, scheduling, bridge routing, band controls, delay transitions, plan acceptance | Swift [`AppXCoreTests/`](ios/Packages/AppXCore/Tests/AppXCoreTests) ⇄ Kotlin [`core/src/test/`](android/core/src/test/kotlin/com/appx/core) (mirrored names) |
 | Clock vector parity, embedded LAN reference, remote probe validation and expiry, party startup and disconnect | [Shared vectors](docs/clock-sync-vectors.tsv), the Swift and Kotlin clock suites, [`clock-sync.test.ts`](dj-app/test/clock-sync.test.ts), and [`party.test.ts`](dj-app/test/party.test.ts) |
+| DJ hardware clock mapping and PA routing | [`output-clock.test.ts`](dj-app/test/output-clock.test.ts) and the [Electron smoke test](dj-app/src/renderer/smoke.ts) |
 | Spatial alignment in TypeScript (§9 vectors, solver, planner, messages, the relay field and lowering of P2P §57, level regulation of P2P §58) | [`node/test/spatial.test.ts`](node/test/spatial.test.ts), with the same vectors as the Swift and Kotlin suites |
 | Phone bridge client, player discovery logic (sync states, `details`), graph model, formatting (the Sound check) | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
@@ -835,6 +841,7 @@ Known test gaps:
   - The bridge reports its version through `app.info`.
   - The phone web UI ships with its native shell.
   - The DJ app and the phone apps may run different versions, so they MUST negotiate through the protocol version.
+- **DJ audio output:** output device IDs and hardware timing diagnostics stay in the DJ app. The local clock IPC returns two monotonic timestamps to the bundled renderer. Output selection uses the browser's available devices under the existing permissions.
 - **Debug-only permission:** Android debug builds declare `INTERNET` (cleartext to the development machine only) for the simulator link; release builds declare nothing.
 - **Planned permissions** (add each only with its feature, together with its purpose string):
   - Microphone on phones (calibration) and on the DJ app (capture; `NSMicrophoneUsageDescription` in packaged macOS builds).
@@ -858,6 +865,7 @@ Known test gaps:
 - DSP FFT, meter, and probe cross-correlation kernels.
 - The venue simulator (a development tool).
 - DJ app party control and multi-input analysis.
+- DJ audio-clock mapping for embedded LAN parties and PA output selection for sets played through AppX.
 - Spatial alignment plans, first slice (§9): cores, helper planner, DJ app planner fallback.
 
 ### Experimental / Scaffold
@@ -901,8 +909,8 @@ Known test gaps:
 Each part's own next steps, ordered by the simulator's results, are in [`mobile-ui/AGENTS.md`](mobile-ui/AGENTS.md#next-steps), [`ios/AGENTS.md`](ios/AGENTS.md#next-steps), [`android/AGENTS.md`](android/AGENTS.md#next-steps), and [`dj-app/AGENTS.md`](dj-app/AGENTS.md#next-steps).
 
 1. Transmission: DJ app Opus encoding (WebCodecs) with reference-clock timestamps → helper fan-out → native decode and scheduled playback on phones. The codec experiment points to 48–64 kbit/s with 10 ms frames, which fits a Bluetooth mesh's relays better than 128 kbit/s; SWC is the dependency-free fallback to evaluate on phones.
-2. Connect phone probes to the embedded LAN reference and map DJ audio time to the main-process clock. Validate offset and link latency on booth Wi-Fi, then model the measured residuals to see which phones §9 can verify beyond its audible-front fallback. Resolve cloud authority and Bluetooth probe timestamps separately.
-3. The DJ zone on devices (PROTOCOL §10.7): the booth link (the DJ app's LAN helper on its own Wi-Fi, 10 ms frames as datagrams to its nearest phones first), the band-limited program (a rung with §9 bands 0–3; phones report `bandLimited` and subscribe to it when a plan says so), and the DJ set's output device and latency in the DJ app.
+2. Connect phone probes to the embedded LAN reference. The DJ renderer already maps its hardware output to that clock. Validate phone offset and link latency on booth Wi-Fi, then model the measured residuals to see which phones §9 can verify beyond its audible-front fallback. Resolve cloud authority and Bluetooth probe timestamps separately.
+3. The DJ zone on devices (PROTOCOL §10.7): the booth link (the DJ app's LAN helper on its own Wi-Fi, 10 ms frames as datagrams to its nearest phones first), the band-limited program (a rung with §9 bands 0–3; phones report `bandLimited` and subscribe to it when a plan says so), and measuring the selected DJ set output's acoustic latency.
 4. Automatic calibration:
    - Port the simulator's prototype into product code, using the `dsp` `xcorr` kernel (done): two-way ranging between phones, one-way from the PA, a location gate, and program cancellation.
    - Probe emission from the DJ app, microphone capture on phones, and location-assisted grouping.

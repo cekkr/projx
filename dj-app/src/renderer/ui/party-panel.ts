@@ -2,7 +2,9 @@
 // (state, party code, speaker count, the one big start/stop button), the speaker list with each
 // speaker's alignment, and the network setup that lives in a collapsed section.
 
-import type { DjApi, PartyMode, PartyStatus, PlannerChoice, SpeakerAlignment } from '../../shared/ipc.ts';
+import { idleStatus, type DjApi, type PartyMode, type PartyStatus, type PlannerChoice, type SpeakerAlignment } from '../../shared/ipc.ts';
+import type { AudioEngine } from '../audio/engine.ts';
+import type { OutputClock } from '../audio/output-clock.ts';
 import { h } from './dom.ts';
 import { renderNetwork } from './network-panel.ts';
 import { SPEAKER_GROUPS, summarizeSpeakers } from './speaker-overview.ts';
@@ -59,9 +61,12 @@ export interface PartyView {
   network: HTMLElement;
   /** One-line description of the network mode, for the collapsed section's summary. */
   networkSummary: HTMLElement;
+  refreshOutputs(): Promise<void>;
+  showAudioError(message: string): void;
+  showOutputClock(clock: OutputClock | null): void;
 }
 
-export function renderParty(api: DjApi): PartyView {
+export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutputs' | 'prepareDjSetOutput' | 'disableDjSetOutput'>): PartyView {
   const stateLabel = h('span', { class: 'state-label' });
   const code = h('strong', { class: 'stat-value code' });
   const count = h('strong', { class: 'stat-value' });
@@ -94,8 +99,11 @@ export function renderParty(api: DjApi): PartyView {
   const lookaheadSelect = h('select', { 'aria-label': 'DJ set look-ahead' },
     ...[[0, 'Off: the mixer drives the DJ set, which plays at once'], [100, 'Up to 0.1 s'], [200, 'Up to 0.2 s'], [300, 'Up to 0.3 s'], [500, 'Up to 0.5 s']]
       .map(([value, label]) => h('option', { value: String(value) }, String(label))));
+  const outputSelect = h('select', { id: 'dj-set-output' }, h('option', { value: '' }, 'System default'));
+  const outputRow = h('label', { hidden: true }, 'DJ set output ', outputSelect);
   const joinUrls = h('div');
   const timing = h('p', { class: 'muted', hidden: true });
+  const outputTiming = h('p', { class: 'muted', hidden: true });
   const networkSummary = h('span', { class: 'summary-detail' });
   const network = h('div', {},
     h('div', { class: 'mode' },
@@ -107,18 +115,51 @@ export function renderParty(api: DjApi): PartyView {
       h('label', {}, hostPlanRadio, ' on this computer')),
     h('div', { class: 'mode mode-group' },
       h('label', {}, 'DJ set through this computer ', lookaheadSelect),
+      outputRow,
       h('span', { class: 'muted' }, 'Connect the mixer\'s master to an input and this computer\'s output to the DJ set; your headphones and booth out stay live. The DJ set then waits only as long as the speakers around it need.')),
     h('p', { class: 'muted' }, 'Change the network before starting the party.'),
-    joinUrls, timing);
+    joinUrls, timing, outputTiming);
   const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio, lookaheadSelect];
 
-  let status: PartyStatus | undefined;
+  let status = idleStatus();
+  let starting = false;
+  let audioError = '';
+  let outputRefresh = 0;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 
+  function showAudioError(message: string): void {
+    audioError = message;
+    alert.textContent = audioError || status.error || '';
+    alert.hidden = !alert.textContent;
+  }
+
+  async function refreshOutputs(): Promise<void> {
+    const refresh = ++outputRefresh;
+    const devices = await audio.listDjSetOutputs().catch(() => null);
+    if (!devices || refresh !== outputRefresh) return;
+    const selected = outputSelect.value;
+    const missing = selected !== '' && !devices.some(({ deviceId }) => deviceId === selected);
+    outputSelect.replaceChildren(h('option', { value: '' }, 'System default'), ...devices.map(({ deviceId, label }, index) =>
+      h('option', { value: deviceId }, label || `Audio output ${index + 1}`)));
+    if (missing) outputSelect.append(h('option', { value: selected, disabled: true }, 'Selected output unavailable'));
+    outputSelect.value = selected;
+    if (missing && (status.djSet || (starting && lookaheadSelect.value !== '0'))) {
+      audio.disableDjSetOutput();
+      showOutputClock(null);
+      showAudioError('The DJ set output was disconnected. Choose an available output in Network before restarting the party.');
+    }
+  }
+
+  function showOutputClock(clock: OutputClock | null): void {
+    const latency = clock?.outputLatencyS == null ? '' : ` · Estimated output latency ${(clock.outputLatencyS * 1000).toFixed(1)} ms`;
+    outputTiming.textContent = clock ? `DJ audio clock linked · IPC half-RTT ${(Number(clock.ipcUncertaintyNanos) / 1e6).toFixed(2)} ms${latency}` : '';
+    outputTiming.hidden = !clock;
+  }
+
   function drawSpeakerList(): void {
-    const members = status?.state === 'live' ? status.peers.filter((peer) => peer.role === 'speaker') : [];
+    const members = status.state === 'live' ? status.peers.filter((peer) => peer.role === 'speaker') : [];
     speakerList.replaceChildren(...(speakerDetails.open ? members.map((peer) => {
-      const alignment = describeAlignment(status?.alignment?.speakers.find((speaker) => speaker.peerId === peer.peerId));
+      const alignment = describeAlignment(status.alignment?.speakers.find((speaker) => speaker.peerId === peer.peerId));
       return h('li', {},
         peer.name || 'Speaker',
         h('span', { class: 'muted' }, ` ${peer.peerId.slice(0, 6)}`),
@@ -148,24 +189,29 @@ export function renderParty(api: DjApi): PartyView {
     delete button.dataset.confirm;
   }
 
-  function render(next: PartyStatus): void {
-    status = next;
-    topology.update(next);
-    const live = next.state === 'live';
+  function drawControls(): void {
+    const live = status.state === 'live';
     // Speaker joins push status too; they must not cancel a pending stop confirmation.
     if (!live) resetConfirm();
-    bar.dataset.state = next.state;
-    stateLabel.textContent = STATE_LABELS[next.state];
-    const busy = next.state === 'starting' || next.state === 'stopping';
+    bar.dataset.state = status.state;
+    stateLabel.textContent = STATE_LABELS[status.state];
+    const busy = starting || status.state === 'starting' || status.state === 'stopping';
     button.disabled = busy;
-    button.textContent = button.dataset.confirm ? 'Click again to stop' : live || next.state === 'stopping' ? 'Stop party' : 'Start party';
+    button.textContent = button.dataset.confirm ? 'Click again to stop' : live || status.state === 'stopping' ? 'Stop party'
+      : starting || status.state === 'starting' ? 'Starting…' : 'Start party';
     button.dataset.kind = live ? 'stop' : 'start';
     for (const input of inputs) {
       input.disabled = busy || live;
     }
-    alert.textContent = next.error ?? '';
-    alert.hidden = !next.error;
+    outputSelect.disabled = busy || live;
+    showAudioError(audioError);
+  }
 
+  function render(next: PartyStatus): void {
+    status = next;
+    topology.update(next);
+    drawControls();
+    const live = next.state === 'live';
     const members = next.peers.filter((peer) => peer.role === 'speaker');
     code.textContent = next.sessionCode ?? '——————';
     count.textContent = String(members.length);
@@ -194,21 +240,37 @@ export function renderParty(api: DjApi): PartyView {
     timing.hidden = !timing.textContent;
   }
 
+  async function start(): Promise<void> {
+    const mode = selectedMode();
+    starting = true;
+    showAudioError('');
+    drawControls();
+    try {
+      if (mode.djSetLookaheadMs) await audio.prepareDjSetOutput(outputSelect.value);
+      if (!audioError) render(await api.party.start(mode));
+    } catch (error) {
+      showAudioError(error instanceof Error ? error.message : String(error));
+    } finally {
+      starting = false;
+      drawControls();
+    }
+  }
+
   button.addEventListener('click', () => {
-    if (status?.state === 'live') {
+    if (status.state === 'live') {
       if (!button.dataset.confirm) {
         button.dataset.confirm = 'true';
         button.textContent = 'Click again to stop';
         confirmTimer = setTimeout(() => {
           resetConfirm();
-          if (status) render(status);
+          drawControls();
         }, STOP_CONFIRM_MS);
         return;
       }
       resetConfirm();
       void api.party.stop().then(render);
-    } else {
-      void api.party.start(selectedMode()).then(render);
+    } else if (!starting) {
+      void start();
     }
   });
   for (const input of inputs) {
@@ -216,8 +278,13 @@ export function renderParty(api: DjApi): PartyView {
       networkSummary.textContent = describeMode(selectedMode());
     });
   }
+  lookaheadSelect.addEventListener('input', () => {
+    outputRow.hidden = lookaheadSelect.value === '0';
+    if (!outputRow.hidden) void refreshOutputs();
+  });
   api.party.onStatus(render);
+  render(status);
   void api.party.status().then(render);
 
-  return { bar, speakers, network, networkSummary };
+  return { bar, speakers, network, networkSummary, refreshOutputs, showAudioError, showOutputClock };
 }

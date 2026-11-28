@@ -3,9 +3,9 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { app, BrowserWindow, ipcMain, protocol, session, type IpcMainInvokeEvent } from 'electron';
-import { IPC, type AppInfo, type SmokeReport } from '../shared/ipc.ts';
+import { IPC, type AppInfo, type DjClockReply, type SmokeReport } from '../shared/ipc.ts';
 import { APP_ORIGIN, APP_SCHEME, mimeType, resolveAppFile, SECURITY_HEADERS, START_URL } from './app-files.ts';
-import { parsePartyMode, PartyService } from './party.ts';
+import { djNowNanos, parsePartyMode, PartyService } from './party.ts';
 
 app.setName('AppX DJ Set');
 
@@ -62,6 +62,11 @@ function assertTrustedSender(event: IpcMainInvokeEvent | Electron.IpcMainEvent):
 }
 
 function registerIpc(): void {
+  ipcMain.handle(IPC.clockProbe, (event): DjClockReply => {
+    const hostReceive = djNowNanos();
+    assertTrustedSender(event);
+    return { hostReceive, hostSend: djNowNanos() };
+  });
   ipcMain.handle(IPC.appInfo, (event): AppInfo => {
     assertTrustedSender(event);
     return {
