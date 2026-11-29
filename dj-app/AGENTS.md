@@ -10,6 +10,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
   - Party start/stop in two modes: embedded LAN helper, or a remote helper.
   - Embedded LAN parties use the DJ main-process clock. Remote parties show measured helper RTT in Network.
   - For a LAN party that plays through this app, Network shows the audio hardware clock's link to the DJ reference and Chromium's output latency estimate.
+  - An on-demand local encoder produces 10 ms mono Opus packets from the PA mix with undelayed LAN clock timestamps. The Electron smoke test runs this path.
   - Live session code, join URLs, the graph-js network view, a speaker-state overview with the longest planned delay, and an expandable speaker list with each speaker's alignment.
   - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay, unless the DJ set plays through this computer.
   - The DJ set through this computer ([`PROTOCOL.md` §10.7](../docs/PROTOCOL.md#107-the-dj-zone-look-ahead-the-booth-link-the-band-limited-program--planner-side-implemented)): with a look-ahead chosen in Network (up to 0.1–0.5 s), every input is mixed into a delay line to this computer's output, the PA's window becomes `{0, look-ahead}`, the planner makes it wait only as long as its nearest speakers need, and the delay line moves to each accepted delay along the §9.6 ramp. The DJ's headphones and the mixer's booth out stay live. Off by default (the mixer drives the DJ set).
@@ -18,8 +19,8 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `projx-dsp` WebAssembly kernels in an AudioWorklet.
   - A headless smoke test.
 - **Not implemented:**
-  - Audio transmission (encoding and sending frames).
-  - Phone clock probes and automatic calibration. Real devices do not feed acoustic observations to the planner yet.
+  - Sending program packets to speakers.
+  - Phone app connections and automatic calibration. Real devices do not feed acoustic observations to the planner yet.
   - Measuring the PA's acoustic output latency.
   - ML.
   - Packaging, signing, and auto-update.
@@ -32,6 +33,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
 | Preload (sandboxed) | [`src/preload/preload.ts`](src/preload/preload.ts) → `dist/preload.cjs` | Exposes `window.projxDj` (`DjApi`) via `contextBridge` | Expose `ipcRenderer` or Node APIs |
 | Renderer (Chromium) | [`src/renderer/main.ts`](src/renderer/main.ts) → `dist/renderer/main.js` | UI panels, `AudioEngine`, drawing | Use Node; load remote content |
 | Audio rendering thread | [`src/renderer/audio/analyzer-worklet.ts`](src/renderer/audio/analyzer-worklet.ts) → `dist/renderer/analyzer-worklet.js` | Per-block metering and FFT via `projx-dsp` | Allocate per block, block, or post more than about 30 messages/s |
+| Program encoder worker | [`src/renderer/audio/program-encoder-worker.ts`](src/renderer/audio/program-encoder-worker.ts) | Opus encoding and stream restarts on capture gaps | Block the audio render thread |
 
 Data flow:
 
@@ -39,6 +41,7 @@ Data flow:
 - **Party:** `party-panel` → `window.projxDj.party.start` → IPC `party:start` → `parsePartyMode` → `PartyService.start` → (LAN) `createHelperServer` + host WebSocket → `session.create` (with `planner`) → status pushes over `party:status-changed`.
 - **The DJ set:** with a look-ahead, every source's output also feeds `AudioEngine`'s DJ set mix → `DelayNode` → the output; `PartyStatus.djSet.delayMs` (the PA's accepted plan) → `main.ts` → `engine.rampDjSet`.
 - **LAN audio clock:** `AudioEngine.measureDjSetClock` takes five IPC samples against `djNowNanos` and maps the current hardware output timestamp into the party clock. The renderer refreshes the diagnostic during the live LAN set.
+- **Local program encoding:** an explicit consumer taps the PA mix before its delay line. A silent worklet writes complete 10 ms mono blocks into a bounded shared buffer. The encoder worker reads them and posts Opus packets to the consumer. Stopping the PA closes the tap and worker.
 - **Alignment:** on `session.created`, the PA's report (`paReport(look-ahead)`, `PA_REPORT` without one) goes to the helper planner, or into this app's own `AcousticPlanner` when `planner` is `host`.
   - Helper planner: `acoustic.status` → `PartyStatus.alignment`; the PA's `acoustic.plan` → `acceptPlan` → `acoustic.ack`.
   - Host planner: forwarded `acoustic.report` / `acoustic.ack` → planner → a timer at `dueAt()` → `acoustic.plan` per speaker through the helper, and the PA's own entry verified locally.
@@ -66,7 +69,7 @@ Data flow:
   - Party messages come from `projx-node-helper/protocol` ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-protocol-v0--implemented-in-node)).
   - Clock sync follows [`PROTOCOL.md`](../docs/PROTOCOL.md) §2. The TypeScript estimator shares integer test vectors with Swift and Kotlin. The local audio-clock mapping uses that estimator. Scheduled program transmission remains planned.
   - Spatial alignment (§9) comes from `projx-node-helper/spatial`, never a second implementation here. Frames from the helper are untrusted, so the service validates `acoustic.*` bodies with its parsers.
-- **Three TypeScript programs:** `tsconfig.main.json` (Node and Electron), `tsconfig.renderer.json` (DOM), and `tsconfig.worklet.json` (AudioWorklet globals). Types shared between renderer and worklet live in [`analyzer-types.ts`](src/renderer/audio/analyzer-types.ts). Never import the worklet file from renderer code.
+- **Four TypeScript programs:** `tsconfig.main.json` (Node and Electron), `tsconfig.renderer.json` (DOM), `tsconfig.worklet.json` (AudioWorklet globals), and `tsconfig.worker.json` (dedicated worker). Shared analyzer and program types live in [`analyzer-types.ts`](src/renderer/audio/analyzer-types.ts) and [`program-buffer.ts`](src/renderer/audio/program-buffer.ts). Worklet and worker entry points execute in their own contexts.
 - **Build output:** `dist/` is generated by [`scripts/build.mjs`](scripts/build.mjs); never edit it.
 
 ## Linked File Reference
@@ -80,13 +83,13 @@ Workspace `projx-dj-app`: `"type": "module"`, `main: dist/main.cjs`.
   - `start`: build, then `electron .`.
   - `smoke`: build, then `electron . --smoke-test`.
   - `test`: `node --test`.
-  - `typecheck`: the three programs.
+  - `typecheck`: the four programs.
   - `check`: typecheck + test.
 - **Dependencies:** `projx-node-helper`, `projx-dsp`, `projx-mobile-ui` (shared graph-js adapter), `ws`. **Dev dependencies:** `electron` 44, `esbuild`, `typescript` 7, `@types/node`, `@types/ws`, `@types/audioworklet`.
 
 ### [`scripts/build.mjs`](scripts/build.mjs)
 
-esbuild bundles four entries: main (CJS, `electron` external, plus `ws`'s optional native add-ons `bufferutil`/`utf-8-validate` external), preload (CJS), renderer (ESM), and worklet (ESM). It then copies `index.html`, `styles.css`, the shared graph stylesheet and third-party licenses, and `projx-dsp.wasm` (resolved via `import.meta.resolve('projx-dsp/projx-dsp.wasm')`) into `dist/renderer/`.
+esbuild bundles five entries: main (CJS, `electron` external, plus `ws`'s optional native add-ons `bufferutil`/`utf-8-validate` external), preload (CJS), renderer (ESM), worklet (ESM), and program encoder worker (ESM). It then copies `index.html`, `styles.css`, the shared graph stylesheet and third-party licenses, and `projx-dsp.wasm` (resolved via `import.meta.resolve('projx-dsp/projx-dsp.wasm')`) into `dist/renderer/`.
 
 - **Common mistakes:** Emitting main as ESM. The bundled CommonJS `ws` would then fail on dynamic `require`.
 
@@ -99,7 +102,7 @@ The IPC contract.
 - `DjApi`: the `window.projxDj` shape.
 - `idleStatus()`.
 
-Types only, and no Node or DOM references, so all three programs can import it.
+The contract has no Node or DOM references.
 
 ### [`src/main/main.ts`](src/main/main.ts)
 
@@ -178,6 +181,7 @@ Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, t
   - Starting output rechecks the latest request after the audio context initializes. Stopping disconnects each source from the mix and removes the output graph. The renderer applies only the current party status after an asynchronous start.
   - `listDjSetOutputs()` and `prepareDjSetOutput(deviceId)`: enumerate available routes and apply the selected sink before the party starts. `disableDjSetOutput()` disconnects the mix and prevents a plan from reopening it after route loss.
   - `measureDjSetClock(probe)`: samples the live PA output clock and discards the result if that mix stops or is replaced during the exchange.
+  - `startProgramEncoding(probe, onPacket, onError)`: with the LAN PA running, takes a fresh clock measurement and opens one local encoder consumer. Use its stop function to detach early, or stop the PA to release it with the mix.
   - `removeSource`, `close`, `sources`, and `onAnalysis`.
   - `static listInputDevices()`.
   - `FFT_SIZE = 2048`, `REPORTS_PER_SECOND = 30`.
@@ -187,7 +191,15 @@ Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, t
 
 ### [`src/renderer/audio/output-clock.ts`](src/renderer/audio/output-clock.ts)
 
-`captureOutputClock` brackets five IPC probes with `performance.now()`, uses the best sample to map a fresh `getOutputTimestamp()` pair, and returns integer audio-context and reference nanoseconds. The IPC half-RTT covers the clock exchange. Chromium's `outputLatency` describes the browser's estimate for the output device. [`test/output-clock.test.ts`](test/output-clock.test.ts) covers signed offsets, sample selection and unavailable timestamps.
+`captureOutputClock` brackets five IPC probes with `performance.now()`, uses the best sample to map a fresh `getOutputTimestamp()` pair, and returns integer audio-context and reference nanoseconds. The IPC half-RTT covers the clock exchange. Chromium's `outputLatency` describes the browser's estimate for the output device. `programReferenceNanos` maps the 10 ms program grid to the undelayed LAN output position. [`test/output-clock.test.ts`](test/output-clock.test.ts) covers signed offsets, sample selection, unavailable timestamps and sequence gaps.
+
+### [`src/renderer/audio/program-buffer.ts`](src/renderer/audio/program-buffer.ts) and [`program-tap-worklet.ts`](src/renderer/audio/program-tap-worklet.ts)
+
+The `projx-program-tap` worklet is bundled beside the analyzer. It fills a bounded single-producer/single-consumer buffer on the audio context's 10 ms sample grid. The worklet allocates its views at setup and drops whole blocks if the reader falls behind. [`test/program-buffer.test.ts`](test/program-buffer.test.ts) covers varying render block boundaries, overflow, and input discontinuities.
+
+### [`src/renderer/audio/program-encoder.ts`](src/renderer/audio/program-encoder.ts) and [`program-encoder-worker.ts`](src/renderer/audio/program-encoder-worker.ts)
+
+The renderer owns the tap, worker lifetime, and reference-clock mapping. The worker encodes raw mono Opus at 64 kbit/s and supplies the decoder configuration on each new Opus stream. A bounded number of packets are allowed in the encoder and renderer message queue. After a gap, the worker starts a new stream and checks the codec's relative timestamps to within 1 µs. The audio-context grid supplies the exact packet positions before look-ahead and acoustic latency (§10.2).
 
 ### [`src/renderer/audio/analyzer-worklet.ts`](src/renderer/audio/analyzer-worklet.ts)
 
@@ -259,10 +271,11 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 6. The speaker overview shows equalized ready counts and chips, six last-planned gains in the inspector, and pending relay acknowledgement; it counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
 7. The DJ set through this computer: its delay line, a ramp to 145 ms scheduled over §9.6's limit (271.9 s), and silence after cancelling a pending output start. The smoke test covers output selection, a failed route and default recovery, simulated route loss, and the real hardware clock mapping through IPC. The Network panel shows the LAN reference and a remote measurement and clears an unavailable measurement.
 8. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar, two f64 lanes, four f32 lanes) and on WebGPU (`projx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the four timings. A second line times one equalizer fit's batch (144 values on a 2048-sample window) on four f32 lanes and as a WebGPU round trip. A third runs the component equalizer over 10 s of music-like sound three ways (the stream; `equalizeBatch` with WebAssembly values, which must be bit-identical; with WebGPU values, whose band levels must agree within 0.1 dB and output within 1e-2 of its RMS), with the timings, and a GPU round trip's floor. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
+9. The live PA mix produces decodable 10 ms Opus packets with LAN-clock timestamps and source levels. Stopping the PA ends the stream. A separate 44.1 kHz input test verifies 48 kHz Opus output and keeps the frame positions across an input gap.
 
-### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json)
+### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json), [`tsconfig.worker.json`](tsconfig.worker.json)
 
-The three type-check programs described above. All are erasable-syntax, strict, and `noEmit`; esbuild does the emitting.
+The four type-check programs described above. All are erasable-syntax, strict, and `noEmit`; esbuild does the emitting.
 
 ## Commands
 
@@ -288,7 +301,7 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
 - **Not implemented:**
   - Packaging (electron-builder or Forge), code signing, notarization, and auto-update.
   - An application menu.
-  - Transmission (Opus via WebCodecs, sequencing, host-clock timestamps).
+  - Transmission (wire framing, datagram delivery, long-set drift tracking, and phone playback).
   - Calibration probes ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
   - Physical phone timing and acoustic PA latency measurements.
 - **ML:** no model is chosen. When one is, run it in a worker through ONNX Runtime Web (WebGPU backend, WASM fallback). This is an approval-gated dependency.
@@ -299,7 +312,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 The speaker overview is implemented (2026-09-27): acknowledged plans are "Ready to play", silent and unsuccessful states have separate counts, the longest planned delay is shown, and individual chips expand on demand. Infeasible plans are labelled "Cannot align" because infeasibility can also mean an incompatible window or non-convergence, not only exceeding the budget. Verified with 19 DJ tests/typechecks, the Electron smoke test and a 900 px browser review of 130 simulated speaker states without horizontal overflow. Native shells were not rerun for the shared mobile changes.
 
-1. **Transmission (§10).** Encode 20 ms Opus frames with WebCodecs, stamp them with reference-clock presentation times (after the clock-authority decision), and send them as datagrams (WebTransport or WebRTC data channels) rather than the helper's WebSocket fan-out: TCP froze 15.0 s per phone-minute at the drop, datagrams over the Bluetooth mesh 0.74 s.
+1. **Transmission (§10).** Use the local 10 ms Opus producer with the future datagram transport (WebTransport or WebRTC data channels). Wire framing needs the presentation instant, codec delay, a way to signal stream resets, and an anchor that tracks drift over long sets. At the simulated festival, the Bluetooth mesh with datagrams reduced freezes from 15.0 s per phone-minute on TCP to 0.74 s.
 2. **The DJ set's output.** Output selection and a LAN clock mapping are implemented. Measure the selected PA route with a loopback chirp (§7) before using its latency in the delivery model. The first look-ahead ramps for minutes (§9.6). The DJ set's cone remains the appointment field's reference (P2P §56).
 3. **Show equalization — implemented (2026-10-09).** Optional `bandGainDb` and `equalized` in host status (§6) carry the last plan's gains and whether the planner cut supported bands, with both planner modes. Acknowledged playing speakers are counted as "Ready · equalized" separately from "Ready to play"; chips mark equalization, and the connection inspector lists six last-planned gains. Unsupported bands and the lighter program's omitted bands alone do not count. Older helpers keep their existing display; pending or rejected plans never count as ready.
 4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).

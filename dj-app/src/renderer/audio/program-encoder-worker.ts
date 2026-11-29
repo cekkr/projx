@@ -1,0 +1,103 @@
+import {
+  PROGRAM_BITRATE, PROGRAM_FRAME_US, ProgramBufferReader, type OpusStreamConfig, type ProgramBuffer,
+  type ProgramEncoderMessage,
+} from './program-buffer.ts';
+
+const worker = globalThis as unknown as DedicatedWorkerGlobalScope;
+const MAX_IN_FLIGHT = 8;
+
+function fail(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  worker.postMessage({ type: 'error', message } satisfies ProgramEncoderMessage);
+  worker.close();
+}
+
+async function encodeProgram({ buffer, sampleRate }: { buffer: ProgramBuffer; sampleRate: number }): Promise<void> {
+  const config: AudioEncoderConfig = {
+    codec: 'opus', sampleRate, numberOfChannels: 1, bitrate: PROGRAM_BITRATE,
+    opus: { format: 'opus', frameDuration: PROGRAM_FRAME_US },
+  };
+  const support = await AudioEncoder.isConfigSupported(config);
+  if (!support.supported) throw new Error(`Opus encoding is unavailable at ${sampleRate} Hz`);
+  const reader = new ProgramBufferReader(buffer);
+  const pcm = new Float32Array(buffer.framesPerPacket);
+  const packetsInFlight = new Int32Array(buffer.packetsInFlight);
+  let stream: ReturnType<typeof startStream> | undefined;
+
+  function startStream(firstSequence: number) {
+    const encoder = new AudioEncoder({
+      error: fail,
+      output: (chunk, metadata) => {
+        if (stream !== active) return;
+        const sequence = active.nextPacket;
+        const expectedTimestamp = (sequence - firstSequence) * PROGRAM_FRAME_US;
+        // Chromium can truncate a converted timestamp by one microsecond at 44.1 kHz.
+        if (chunk.duration === null || Math.abs(chunk.duration - PROGRAM_FRAME_US) > 1
+          || Math.abs(chunk.timestamp - expectedTimestamp) > 1 || sequence > active.lastInput) {
+          fail(new Error(
+            `Opus returned ${chunk.duration} µs at ${chunk.timestamp} µs while encoding sequence ${active.nextPacket} with input through ${active.lastInput}`,
+          ));
+          return;
+        }
+        let decoderConfig: OpusStreamConfig | undefined;
+        if (sequence === firstSequence) {
+          const cfg = metadata?.decoderConfig;
+          const description = cfg?.description;
+          if (!description || cfg.codec !== 'opus' || cfg.numberOfChannels !== 1) {
+            fail(new Error('The Opus encoder did not supply its decoder configuration'));
+            return;
+          }
+          const bytes = ArrayBuffer.isView(description)
+            ? new Uint8Array(description.buffer, description.byteOffset, description.byteLength)
+            : new Uint8Array(description);
+          decoderConfig = {
+            codec: 'opus', sampleRate: cfg.sampleRate, numberOfChannels: 1, description: bytes.slice(),
+          };
+        }
+        const payload = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(payload);
+        const transfer = decoderConfig ? [payload.buffer, decoderConfig.description.buffer] : [payload.buffer];
+        worker.postMessage({ type: 'packet', sequence, payload, decoderConfig } satisfies ProgramEncoderMessage, transfer);
+        active.nextPacket++;
+      },
+    });
+    const active = { encoder, firstSequence, nextPacket: firstSequence, lastInput: firstSequence - 1 };
+    encoder.configure(support.config ?? config);
+    return active;
+  }
+
+  const encode = (sequence: number, samples: Float32Array) => {
+    if (stream && sequence !== stream.lastInput + 1) {
+      // WebCodecs expects a continuous timeline. A gap starts a new decoder configuration.
+      stream.encoder.close();
+      Atomics.sub(packetsInFlight, 0, stream.lastInput + 1 - stream.nextPacket);
+      stream = undefined;
+    }
+    if (Atomics.load(packetsInFlight, 0) >= MAX_IN_FLIGHT) return;
+    stream ??= startStream(sequence);
+    pcm.set(samples);
+    const audio = new AudioData({
+      format: 'f32', sampleRate, numberOfFrames: pcm.length, numberOfChannels: 1,
+      timestamp: (sequence - stream.firstSequence) * PROGRAM_FRAME_US, data: pcm,
+    });
+    try {
+      stream.encoder.encode(audio);
+      stream.lastInput = sequence;
+      Atomics.add(packetsInFlight, 0, 1);
+    } finally {
+      audio.close();
+    }
+  };
+
+  for (;;) {
+    while (reader.read(encode)) {
+      // Drain complete frames, then let the encoder callbacks run while waiting for the worklet.
+    }
+    await reader.waitForFrame();
+  }
+}
+
+worker.onmessage = (event: MessageEvent<{ buffer: ProgramBuffer; sampleRate: number }>) => {
+  worker.onmessage = null;
+  void encodeProgram(event.data).catch(fail);
+};

@@ -5,6 +5,8 @@ import { Dsp } from 'projx-dsp';
 import { FaftGpu } from 'projx-dsp/gpu';
 import type { DjApi, SmokeReport, PartyStatus } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
+import { createProgramBuffer, PROGRAM_FRAME_US, ProgramBufferWriter, type ProgramEncoderMessage } from './audio/program-buffer.ts';
+import type { ProgramPacket } from './audio/program-encoder.ts';
 import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
@@ -38,6 +40,78 @@ async function waitFor(check: () => boolean | Promise<boolean>): Promise<boolean
     await new Promise((resolve) => setTimeout(resolve, 25));
   } while (performance.now() < deadline);
   return false;
+}
+
+async function decodeProgramRms(packets: readonly ProgramPacket[]): Promise<number> {
+  const config = packets[0]?.decoderConfig;
+  if (!config) throw new Error('No Opus decoder configuration was returned');
+  let decoded = 0;
+  let sumSquares = 0;
+  let samples = 0;
+  const decoder = new AudioDecoder({
+    error: (error) => { throw error; },
+    output: (audio) => {
+      // Measure after the first few packets, when the encoder and decoder have passed startup.
+      if (decoded++ >= 3) {
+        const pcm = new Float32Array(audio.numberOfFrames);
+        audio.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
+        for (const value of pcm) sumSquares += value * value;
+        samples += pcm.length;
+      }
+      audio.close();
+    },
+  });
+  try {
+    decoder.configure(config);
+    for (const { sequence, payload } of packets) {
+      decoder.decode(new EncodedAudioChunk({
+        type: 'key', timestamp: sequence * PROGRAM_FRAME_US, duration: PROGRAM_FRAME_US, data: payload,
+      }));
+    }
+    await decoder.flush();
+    return 10 * Math.log10(sumSquares / samples);
+  } finally {
+    if (decoder.state !== 'closed') decoder.close();
+  }
+}
+
+async function verifyProgramGap(): Promise<boolean> {
+  const sampleRate = 44_100;
+  const buffer = createProgramBuffer(sampleRate);
+  const writer = new ProgramBufferWriter(buffer);
+  const packetsInFlight = new Int32Array(buffer.packetsInFlight);
+  const worker = new Worker(new URL('./program-encoder-worker.js', import.meta.url), { type: 'module' });
+  type Packet = Extract<ProgramEncoderMessage, { type: 'packet' }>;
+  const packets: Packet[] = [];
+  let error: string | undefined;
+  worker.onmessage = ({ data }: MessageEvent<ProgramEncoderMessage>) => {
+    if (data.type === 'error') error = data.message;
+    else {
+      packets.push(data);
+      Atomics.sub(packetsInFlight, 0, 1);
+    }
+  };
+  worker.onerror = (event) => { error = event.message; };
+  const feed = (sequence: number) => {
+    const pcm = new Float32Array(buffer.framesPerPacket);
+    for (let i = 0; i < 4; i++) writer.write(pcm, (sequence + i) * pcm.length, pcm.length);
+  };
+  try {
+    worker.postMessage({ buffer, sampleRate });
+    feed(5);
+    if (!await waitFor(() => packets.length >= 2 || error !== undefined) || error) {
+      throw new Error(error ?? 'No packets from the first Opus stream');
+    }
+    feed(20);
+    if (!await waitFor(() => packets.some((packet) => packet.sequence > 20) || error !== undefined) || error) {
+      throw new Error(error ?? 'No packets from the restarted Opus stream');
+    }
+    return packets[0]?.sequence === 5 && packets[0].decoderConfig?.sampleRate === 48_000
+      && packets.find((packet) => packet.sequence === 20)?.decoderConfig?.sampleRate === 48_000
+      && packets.every((packet) => packet.sequence < 9 || packet.sequence >= 20);
+  } finally {
+    worker.terminate();
+  }
 }
 
 export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<SmokeReport> {
@@ -332,11 +406,44 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     const { hostReceive } = await api.clock.probe();
     check(clock !== null && clock.referenceNanos > hostReceive - 1_000_000_000n && clock.referenceNanos < hostReceive + 1_000_000_000n,
       `hardware output timestamp is on the LAN clock${clock ? `, IPC half-RTT ${(Number(clock.ipcUncertaintyNanos) / 1e6).toFixed(2)} ms` : ''}`);
-    const stopped = await api.party.stop();
-    check(stopped.state === 'idle', `party stopped (${stopped.state})`);
-    check(await waitFor(() => !document.body.textContent!.includes('DJ audio clock linked')), 'stopping clears the hardware clock diagnostics');
+    const programTone = await engine.addTestTone(1_000, 0.05);
+    try {
+      const packets: ProgramPacket[] = [];
+      let encoderError: Error | undefined;
+      await engine.startProgramEncoding(api.clock.probe, (packet) => packets.push(packet), (error) => { encoderError = error; });
+      if (!await waitFor(() => packets.length >= 16 || encoderError !== undefined) || encoderError) {
+        throw encoderError ?? new Error('No Opus packets from the PA mix');
+      }
+      const batch = packets.slice(0, 16);
+      const decodedRms = await decodeProgramRms(batch);
+      const expectedRms = 20 * Math.log10(0.05 / Math.SQRT2);
+      const spaced = batch.every((packet, index) => index === 0 || (
+        packet.sequence === batch[index - 1]!.sequence + 1
+        && packet.referenceNanos - batch[index - 1]!.referenceNanos === 10_000_000n
+      ));
+      check(spaced && Math.abs(decodedRms - expectedRms) < 1
+        && batch[0]!.referenceNanos > hostReceive - 1_000_000_000n
+        && batch[0]!.referenceNanos < hostReceive + 1_000_000_000n,
+      `PA mix encoded and decoded on the LAN clock at 10 ms per Opus packet (${decodedRms.toFixed(2)} dBFS RMS)`);
+      const stopped = await api.party.stop();
+      check(stopped.state === 'idle', `party stopped (${stopped.state})`);
+      check(await waitFor(() => !document.body.textContent!.includes('DJ audio clock linked') && engine.djSetDelayS === null),
+        'stopping clears the hardware clock diagnostics and PA');
+      const finalCount = packets.length;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      check(packets.length === finalCount && encoderError === undefined, 'stopping the PA ends its local program stream');
+    } finally {
+      engine.removeSource(programTone.id);
+      await api.party.stop();
+    }
   } catch (error) {
     check(false, `party: ${String(error)}`);
+  }
+
+  try {
+    check(await verifyProgramGap(), '44.1 kHz input encodes to 48 kHz and restarts with its original sequence after an input gap');
+  } catch (error) {
+    check(false, `Opus input gap: ${String(error)}`);
   }
 
   try {

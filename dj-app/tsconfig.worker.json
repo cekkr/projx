@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "esnext", "module": "nodenext", "moduleResolution": "nodenext", "noEmit": true, "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true, "strict": true, "noUncheckedIndexedAccess": true, "skipLibCheck": true, "lib": ["esnext", "webworker"], "types": [] },
+  "files": ["src/renderer/audio/program-encoder-worker.ts"]
+}

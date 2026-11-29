@@ -153,7 +153,7 @@ public struct PlanAck: Sendable, Equatable {
         rejection == nil
     }
 
-    /// The `acoustic.ack` message, without `v`, which the helper transport adds.
+    /// The `acoustic.ack` message, without `v`, which `SpeakerSession` adds.
     public var message: [String: Any] {
         var message: [String: Any] = ["type": "acoustic.ack", "version": version, "accepted": accepted]
         if let rejection { message["reason"] = rejection.rawValue }
@@ -270,7 +270,7 @@ public struct AcousticReport: Sendable, Equatable {
         self.bandLevelDb = bandLevelDb
     }
 
-    /// The `acoustic.report` message, without `v`, which the helper transport adds.
+    /// The `acoustic.report` message, without `v`, which `SpeakerSession` adds.
     public var message: [String: Any] {
         var message = body
         if hostInaudible {

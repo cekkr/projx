@@ -5,6 +5,7 @@ import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'projx-node-he
 import type { DjClockReply } from '../../shared/ipc.ts';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
 import { captureOutputClock, type OutputClock } from './output-clock.ts';
+import { tapProgram, type ProgramPacket } from './program-encoder.ts';
 
 export const FFT_SIZE = 2048;
 export const REPORTS_PER_SECOND = 30;
@@ -44,6 +45,7 @@ interface DjSetOutput {
   /** Where its delay is heading, and when (context time) the ramp there ends. */
   targetS: number;
   rampEndS: number;
+  stopProgram?: () => void;
 }
 
 // Chromium implements these secure-context properties. The DOM declarations omit them.
@@ -199,6 +201,29 @@ export class AudioEngine {
     return this.#djSet === set ? clock : null;
   }
 
+  /** Opens a local program consumer for the active LAN PA and its current clock mapping. */
+  async startProgramEncoding(
+    probe: () => Promise<DjClockReply>,
+    onPacket: (packet: ProgramPacket) => void,
+    onError: (error: Error) => void,
+  ): Promise<() => void> {
+    const set = this.#djSet;
+    if (!set) throw new Error('The DJ set is not playing through projX');
+    const clock = await this.measureDjSetClock(probe);
+    if (!clock || set !== this.#djSet) throw new Error('The LAN output clock is unavailable');
+    if (set.stopProgram) throw new Error('The program is already being encoded');
+    const disconnect = tapProgram(set.mix, this.#sink!, clock, onPacket, (error) => {
+      set.stopProgram = undefined;
+      onError(error);
+    });
+    const stop = () => {
+      if (set.stopProgram === stop) set.stopProgram = undefined;
+      disconnect();
+    };
+    set.stopProgram = stop;
+    return stop;
+  }
+
   /**
    * Plays every source through this computer's output as the DJ set, starting at its window minimum (0),
    * or stops it (null). `maxDelayS` is its look-ahead: the delay line's length.
@@ -208,6 +233,7 @@ export class AudioEngine {
     if (maxDelayS === null) {
       if (this.#djSet) {
         const { mix, delay } = this.#djSet;
+        this.#djSet.stopProgram?.();
         for (const source of this.#sources.values()) source.output.disconnect(mix);
         mix.disconnect();
         delay.disconnect();

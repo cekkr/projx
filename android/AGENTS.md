@@ -159,6 +159,12 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/ProjXCore/S
 
 - **Tests:** [`ClockSyncTest.kt`](core/src/test/kotlin/com/projx/core/ClockSyncTest.kt) runs the [shared signed 64-bit vectors](../docs/clock-sync-vectors.tsv), including rejection of overflowing differences, as well as window eviction and tie handling.
 
+### [`core/src/main/kotlin/com/projx/core/SpeakerSession.kt`](core/src/main/kotlin/com/projx/core/SpeakerSession.kt)
+
+`SpeakerSession` processes decoded helper messages on one connection. It validates the welcome and join, builds probe and report messages, verifies plans against the advertised capabilities, and returns acknowledgements. The caller serializes access and stamps sends and receives with `SystemMonotonicClock`. Pass LAN reference authority only for the DJ app's embedded helper. Reset the clock on wake and create a fresh session after closing the socket.
+
+- **Tests:** [`SpeakerSessionTest.kt`](core/src/test/kotlin/com/projx/core/SpeakerSessionTest.kt), mirrored in Swift.
+
 ### [`core/src/main/kotlin/com/projx/core/AcousticModel.kt`](core/src/main/kotlin/com/projx/core/AcousticModel.kt)
 
 `speedOfSound` and `propagationDelaySeconds`. `require` on invalid input.
@@ -248,7 +254,7 @@ Lint's first run (2026-09-26), 11 warnings: `OldTargetApi` (targetSdk 36), `Requ
 Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); each contract change goes first to `docs/`, with the Swift twin in the same change.
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
-2. **The helper client.** A WebSocket session, clock probes into `ClockEstimate` (§2), `acoustic.plan` verified by `PlanAcceptance` and executed by `DelayTrajectory`, and `acoustic.ack`. Plans now carry band gains (the appointment field's equalization, P2P §56.4): apply them through a six-band filter bank that reconstructs the program at 0 dB (P2P §18), change them smoothly, and never play above the level the user set; a `null` band is muted. The phone must also **learn its own planner state** (planned in PROTOCOL §10.2): today only the host gets `acoustic.status`, so a late phone cannot show `covered` by itself, nor a thinned one its reason.
+2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports and plan acknowledgements. Execute accepted plans with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level. Phone planner state still needs a message (PROTOCOL §10.2); `acoustic.status` goes to the host.
 3. **Playback and the delivery bound.** Receive frames, decode Opus, hold up to the 3 s budget, and schedule with `PlaybackSchedule` on the audio clock. Measure availability per frame (the 99.5 % bound over 30 s) and report it as the window minimum (§10.2); fade out on a missing frame, never play late. In the festival, a window that reflects real delivery is what keeps phones near the stage from freezing.
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On Android: BLE L2CAP connection-oriented channels, and `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) requested when the feature starts; a foreground service keeps a relay alive.

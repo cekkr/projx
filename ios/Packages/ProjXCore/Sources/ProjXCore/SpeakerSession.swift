@@ -1,0 +1,177 @@
+import Foundation
+
+/// The speaker's control messages on one helper connection (PROTOCOL §2, §6 and §9).
+/// The transport serializes calls, decodes complete text frames and supplies monotonic timestamps.
+public struct SpeakerSession: Sendable {
+    public enum Phase: Sendable {
+        case awaitingWelcome, joining, joined, closed
+    }
+
+    private static let protocolVersion: Int64 = 0
+    private static let sessionCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    public static let probeTimeoutNanos: Int64 = 2_000_000_000
+    public static let measurementMaxAgeNanos: Int64 = 3 * probeTimeoutNanos
+
+    public let sessionCode: String
+    private let usesLanReference: Bool
+    public private(set) var phase: Phase = .awaitingWelcome
+    public private(set) var peerId: String?
+    public private(set) var hostPeerId: String?
+    public private(set) var joinErrorCode: String?
+    public private(set) var acceptedPlan: SpeakerPlan?
+    private var capabilities: SpeakerCapabilities?
+
+    private var estimator = ClockSyncEstimator()
+    private var probeOrigin: Int64?
+    private var lastProbeSent: Int64?
+    private var pendingProbe: (wireTimestamp: Int64, sent: Int64)?
+    private var lastMeasurement: Int64?
+
+    /// Set `usesLanReference` only for an endpoint known to be the DJ's embedded helper.
+    public init?(sessionCode: String, usesLanReference: Bool) {
+        let code = sessionCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.utf8.count == 6, code.allSatisfy(Self.sessionCodeAlphabet.contains) else { return nil }
+        self.sessionCode = code
+        self.usesLanReference = usesLanReference
+    }
+
+    /// Handles a decoded helper frame and returns a follow-up message when one is required.
+    @discardableResult
+    public mutating func receive(_ message: Any?, atNanos received: Int64) -> [String: Any]? {
+        guard phase != .closed, let fields = message as? [String: Any],
+              let type = fields["type"] as? String, let version = SpeakerPlan.integer(fields["v"])
+        else { return nil }
+
+        if type == "welcome", phase == .awaitingWelcome {
+            guard let protocolVersion = SpeakerPlan.integer(fields["protocolVersion"]) else { return nil }
+            guard version == Self.protocolVersion, protocolVersion == Self.protocolVersion else {
+                joinErrorCode = "unsupported_version"
+                disconnect()
+                return nil
+            }
+            guard let id = Self.readPeerId(fields["peerId"]) else { return nil }
+            peerId = id
+            phase = .joining
+            return ["v": Self.protocolVersion, "type": "session.join", "sessionCode": sessionCode]
+        }
+
+        guard version == Self.protocolVersion else { return nil }
+        switch type {
+        case "session.joined":
+            if phase == .joining, fields["sessionCode"] as? String == sessionCode,
+               let id = Self.readPeerId(fields["peerId"]), id == peerId,
+               let host = Self.readPeerId(fields["hostPeerId"]), host != id {
+                hostPeerId = host
+                phase = .joined
+            }
+        case "session.closed":
+            if phase == .joined, fields["sessionCode"] as? String == sessionCode,
+               fields["reason"] as? String == "host_left" {
+                disconnect()
+            }
+        case "error":
+            if phase != .joined, let code = fields["code"] as? String, !code.isEmpty, code.utf16.count <= 64 {
+                joinErrorCode = code
+                disconnect()
+            }
+        case "clock.reply":
+            receiveProbe(fields, atNanos: received)
+        case "acoustic.plan":
+            return receivePlan(fields)
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// Records the capabilities advertised in the report the transport is about to send.
+    public mutating func report(_ report: AcousticReport) -> [String: Any]? {
+        guard phase == .joined else { return nil }
+        capabilities = report.capabilities
+        var message = report.message
+        message["v"] = Self.protocolVersion
+        return message
+    }
+
+    /// Discards local state immediately. Send the returned message before closing the connection.
+    public mutating func leave() -> [String: Any]? {
+        let joined = phase == .joined
+        disconnect()
+        return joined ? ["v": Self.protocolVersion, "type": "session.leave"] : nil
+    }
+
+    public mutating func disconnect() {
+        phase = .closed
+        peerId = nil
+        hostPeerId = nil
+        acceptedPlan = nil
+        capabilities = nil
+        resetClock()
+    }
+
+    /// Discards timing after wake while keeping the wire origin and retired probe timestamps.
+    public mutating func resetClock() {
+        estimator = ClockSyncEstimator()
+        pendingProbe = nil
+        lastMeasurement = nil
+    }
+
+    /// Call at send time. A pending exchange can be replaced once its deadline has passed.
+    public mutating func clockProbe(atNanos sent: Int64) -> [String: Any]? {
+        guard phase == .joined, lastProbeSent.map({ sent > $0 }) ?? true else { return nil }
+        if let pendingProbe, Self.isRecent(pendingProbe.sent, at: sent, limit: Self.probeTimeoutNanos) {
+            return nil
+        }
+        let origin = probeOrigin ?? sent
+        let (wireTimestamp, overflow) = sent.subtractingReportingOverflow(origin)
+        guard !overflow, wireTimestamp <= AcousticLimits.maxExactInteger else { return nil }
+        probeOrigin = origin
+        lastProbeSent = sent
+        pendingProbe = (wireTimestamp, sent)
+        return ["v": Self.protocolVersion, "type": "clock.probe", "t0": wireTimestamp]
+    }
+
+    public func clockEstimate(atNanos now: Int64) -> ClockEstimate? {
+        usesLanReference && hasFreshMeasurement(at: now) ? estimator.estimate : nil
+    }
+
+    public func helperRoundTripNanos(atNanos now: Int64) -> Int64? {
+        hasFreshMeasurement(at: now) ? estimator.bestSample?.roundTripNanos : nil
+    }
+
+    private mutating func receiveProbe(_ fields: [String: Any], atNanos received: Int64) {
+        guard let pending = pendingProbe,
+              SpeakerPlan.integer(fields["t0"]) == pending.wireTimestamp,
+              Self.isRecent(pending.sent, at: received, limit: Self.probeTimeoutNanos),
+              let t1 = SpeakerPlan.integer(fields["t1"]), let t2 = SpeakerPlan.integer(fields["t2"])
+        else { return }
+        let sample = ClockSample(clientSend: pending.sent, hostReceive: t1, hostSend: t2, clientReceive: received)
+        if !hasFreshMeasurement(at: received) { estimator = ClockSyncEstimator() }
+        guard estimator.add(sample) else { return }
+        pendingProbe = nil
+        lastMeasurement = received
+    }
+
+    private mutating func receivePlan(_ fields: [String: Any]) -> [String: Any]? {
+        guard phase == .joined, let capabilities else { return nil }
+        let decision = PlanAcceptance.decide(fields, currentVersion: acceptedPlan?.version ?? 0, capabilities: capabilities)
+        if let accepted = decision.accepted { acceptedPlan = accepted }
+        guard var message = decision.ack?.message else { return nil }
+        message["v"] = Self.protocolVersion
+        return message
+    }
+
+    private func hasFreshMeasurement(at now: Int64) -> Bool {
+        lastMeasurement.map { Self.isRecent($0, at: now, limit: Self.measurementMaxAgeNanos) } ?? false
+    }
+
+    private static func isRecent(_ timestamp: Int64, at now: Int64, limit: Int64) -> Bool {
+        let (age, overflow) = now.subtractingReportingOverflow(timestamp)
+        return !overflow && age >= 0 && age < limit
+    }
+
+    private static func readPeerId(_ value: Any?) -> String? {
+        guard let id = value as? String, !id.isEmpty, id.utf16.count <= AcousticLimits.maxPeerIdLength else { return nil }
+        return id
+    }
+}

@@ -1,5 +1,5 @@
 {
   "compilerOptions": { "target": "esnext", "module": "nodenext", "moduleResolution": "nodenext", "noEmit": true, "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true, "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true, "skipLibCheck": true, "lib": ["esnext", "dom", "dom.iterable"], "types": [] },
   "include": ["src/renderer", "src/shared"],
-  "exclude": ["src/renderer/audio/analyzer-worklet.ts"]
+  "exclude": ["src/renderer/audio/analyzer-worklet.ts", "src/renderer/audio/program-tap-worklet.ts", "src/renderer/audio/program-encoder-worker.ts"]
 }

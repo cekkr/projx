@@ -3,7 +3,7 @@
 **Status:** Draft v0.
 
 - §2–§4: the timing math is implemented and unit-tested in both native cores. The DJ app measures the remote helper connection and maps its output clock to the embedded LAN reference.
-- §6: the helper protocol is implemented in [`node/`](../node). The DJ app uses it as host (session create and peer list); the phone apps do not speak it yet.
+- §6: the helper protocol is implemented in [`node/`](../node). The DJ app uses it as host. Both phone cores implement the speaker's control messages. Connecting the app shells to the helper remains planned.
 - §5: the direct device-to-device transport is **Planned**.
 - §7: automatic calibration (microphone and location) is **Planned**. A prototype runs in the [simulator](../simulator/AGENTS.md), with the detection kernel in [`dsp/`](../dsp).
 - §8: nearby discovery and reach is **Planned**. The phone UI already displays it, using simulated data in desktop-browser previews only.
@@ -45,6 +45,8 @@ A client estimates `offset = referenceClock − localClock` with NTP-style (Netw
 
 For a LAN party whose PA plays through projX, the DJ renderer brackets a local IPC round trip with monotonic `performance.now()` readings. Main timestamps receipt and reply on the same clock as the embedded helper. The renderer selects the minimum-RTT sample from a fresh burst and applies its offset to the `performanceTime` in `AudioContext.getOutputTimestamp()`. The resulting pair associates the timestamp's audio-context stream position with a reference instant, both in integer nanoseconds. An unavailable, stopped or stale output clock has no mapping. Network shows the IPC half-RTT and Chromium's `outputLatency` estimate. These describe different parts of the timing path. Measuring the time to an acoustic arrival requires the loopback check in §7.
 
+The native speaker cores issue probes after joining, with one outstanding exchange per connection and a 2 s reply deadline. They subtract the first local send instant on that connection from each wire `t0`, and retain the absolute send instant for the local-domain calculation. Each `t0` on the connection is unique. After 6 s without an accepted reply, the estimate expires and the next accepted sample begins a fresh window. Waking the device clears the window and the outstanding exchange. Disconnecting also clears session state. An estimate is available for scheduling only when the transport has identified the endpoint as the DJ app's embedded LAN helper (§5). Other helpers provide RTT diagnostics only.
+
 ## 3. Acoustic compensation
 
 - Speed of sound in dry air: `c(T) = 331.3 · sqrt(1 + T / 273.15)` m/s, `T` in °C, `T > −273.15`. The default temperature is 20 °C (≈ 343.2 m/s).
@@ -78,7 +80,7 @@ Rules for every mode:
 
 - Enum values on the wire are lower-case strings: `"host"`, `"speaker"`.
 - Every message carries a protocol version (`"v"`), so mixed app versions can refuse incompatible peers.
-- **Embedded LAN clock authority:** the DJ app supplies its main process clock to the helper. `clock.probe` on that helper reads the DJ's clock directly, and the DJ renderer maps its audio output to it locally (§2). Phone probe clients are planned.
+- **Embedded LAN clock authority:** the DJ app supplies its main process clock to the helper. `clock.probe` on that helper reads the DJ's clock directly, and the DJ renderer maps its audio output to it locally (§2). The speaker cores validate these exchanges. App transport and physical-device measurements remain planned.
 - **Cloud clock authority remains open.** The DJ app probes its remote helper for connection diagnostics. Probe round trips over the internet can contain asymmetric delay, so these measurements do not establish a reference for scheduling playback. Relaying probes to the DJ would cross two network paths. The local booth link can provide a shorter timing path (§10.7).
 
 ## 6. Helper protocol v0 — implemented in `node/`
@@ -119,6 +121,8 @@ Helper → client:
 - `error` `{ code, message }`. Codes: `bad_message`, `unsupported_version`, `already_in_session`, `not_in_session`, `session_not_found`, `session_full`, `server_full`, `forbidden`, `unknown_peer`.
 
 The helper keeps no persistent state. Sessions live in memory and disappear when the host disconnects or the helper restarts. Authentication, rate limiting, and TLS termination are not implemented (see [`node/AGENTS.md`](../node/AGENTS.md)).
+
+The native speaker cores use one control session per WebSocket connection. A compatible `welcome` enables `session.join`. `session.joined` must match both the requested party code and the peer id from `welcome`. A rejected join, matching `session.closed`, local leave, or socket loss ends the control session. A subsequent join starts with a new connection and fresh state. The app shell owns connection timeouts, text framing, and the send/receive timestamps.
 
 ## 7. Automatic calibration — Planned
 
@@ -252,7 +256,7 @@ Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid
   2. `stale_version`: `version` is not above the last version it accepted.
   3. `out_of_window`: `delayNanos` is outside its delay window. A delay below the window's minimum fits when the member offers `bandLimited` (§9.3), the delay is at or after its `minNanos`, and every band outside its `bands` has a `null` gain: the plan puts it on its band-limited program (§10.7), which it then subscribes to.
   4. `unsupported_band`, `unsafe_gain`, `band_delay`: §9.2, against its own capabilities.
-- It then sends `acoustic.ack` `{ version, accepted, reason? }` (`reason` is the rejection code). An accepted plan becomes a delay transition from the member's realized state (§9.6).
+- It then sends `acoustic.ack` `{ version, accepted, reason? }` (`reason` is the rejection code). The speaker cores use the capabilities from the most recent report sent on the joined connection. They discard plans received before a report or without a readable plan version. An accepted plan becomes a delay transition from the member's realized state (§9.6) when native playback is wired.
 
 ### 9.6 Delay transitions
 
@@ -264,7 +268,7 @@ Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid
 
 ## 10. Delay budget, live zone, and hybrid delivery — Planned (planner side implemented)
 
-Status: the planner's side (`late`, `wavefront`, and the relay field's `relay`, §9.4 and §10.5) is implemented in the helper and the DJ app. Transmission (§4 and the codec) is not implemented, so the delivery rules below are **Planned**. The [simulator](../simulator/AGENTS.md) prototypes them with 130 phones (its festival scene) and 200 devices over 3 km (its countryside scene), and records its findings.
+Status: the planner's side (`late`, `wavefront`, and the relay field's `relay`, §9.4 and §10.5) is implemented in the helper and the DJ app. The DJ app can produce local Opus packets from its PA mix. Delivery and native playback (§4) remain **Planned**. The [simulator](../simulator/AGENTS.md) prototypes the delivery rules with 130 phones (its festival scene) and 200 devices over 3 km (its countryside scene), and records its findings.
 
 A DJ cannot wait for the network: the PA plays the music the moment the DJ does. Speakers near it play later, when the PA's sound reaches them, which gives the network the time sound takes to travel. Beyond the PA's reach they relay around a plateau instead (§10.5), so no delay grows with the size of the party.
 
@@ -276,13 +280,15 @@ A DJ cannot wait for the network: the PA plays the music the moment the DJ does.
 
 ### 10.2 Delivery bound and the live zone
 
-- **Content epoch:** the instant the PA plays a frame. A frame is captured, encoded (20 ms Opus frames plus look-ahead), and sent at once; the PA plays it after its own output latency.
+- **Content epoch:** the instant the PA plays a frame, including its realized delay and acoustic output path. The transport sends an encoded frame as soon as it is available.
 - **Availability:** from a frame's capture to its arrival in a speaker's buffer, over any route. A speaker measures it for every frame (on the reference clock, §2).
 - **Delivery bound:** the 99.5 % quantile of availability over the last 30 s of frames that arrived. A speaker that lost more than 5 % of them promises nothing.
 - **Window minimum:** bound + 20 ms margin + its output latency + decode − the PA's output latency. A speaker that cannot promise any delay reports `minNanos = maxNanos`.
 - **Never late:** a speaker plays a frame only when it arrives by its deadline. Short gaps are concealed (Opus packet-loss concealment, up to 2 frames). A longer one is a freeze: the speaker fades out and back in, rather than play late, which would be an echo.
 - **Live zone:** near the PA, the wavefront arrives before the program can unless the DJ set waits (§10.7). The planner marks those speakers `late` and they stay silent; the PA covers them. The phone's screen says so (`covered`, [`BRIDGE.md` §4](BRIDGE.md#partynearby)). **Planned:** a speaker learns its own planner state from the helper; today only the host receives `acoustic.status`, so a late speaker cannot tell itself apart from one still waiting for a plan. The zone's radius is about `c · window minimum`: in the simulator's festival with the DJ set playing at once (no look-ahead, no booth link), no phone played within 50 m and phones were late out to 131 m with Bluetooth offload over datagrams, 436 m over a cell alone with TCP; with them, the nearest playing phone is 20 m from the stage and the farthest late one 60 m (§10.7) ([`simulator/RESULTS.md`](../simulator/RESULTS.md)).
 - **Planned:** a speaker whose recent availability no longer fits its planned delay reports a new window, and the planner re-plans it (`late` if it no longer keeps up). Windows shrink slowly (hysteresis), so a speaker is not re-planned at every fluctuation.
+
+The DJ app's local encoder produces raw mono Opus packets at 64 kbit/s, 10 ms per packet, from the PA mix before its look-ahead delay. It numbers packets on the audio-context sample grid and uses a fresh LAN output-clock mapping (§2) to tag that grid in signed 64-bit nanoseconds. This tag is the **undelayed** hardware stream position. The PA's realized look-ahead and its measured acoustic path are needed to derive the acoustic presentation instant. An overrun drops complete packets, leaves a gap in the sequence, and starts a new Opus stream with decoder configuration so the codec cannot close the gap. This is an in-process interface. Wire framing, drift over long sets, codec delay in the playback clock, and delivery remain open.
 
 ### 10.3 Wavefront
 
@@ -342,5 +348,5 @@ Near the DJ set, the set's sound reaches listeners in tens of milliseconds while
 - **The booth link:** the DJ laptop serves the phones nearest it first, over its own Wi-Fi (the embedded LAN helper, §5), with low-latency frames (10 ms Opus frames or SWC) as datagrams. In the simulator (40 phones within 40 m, 40 Mbit/s, 3 ms one way) their bounds fall from 0.25–0.45 s to 0.09–0.12 s, so the DJ set's look-ahead is set by the phones' own output latency (0.05–0.24 s), not by the network.
 - **The band-limited program:** a lighter program with the same frames for a subset of the bands (proposed: §9 bands 0–3, 40 Hz–2 kHz, at 24 kbit/s) loads a crowded mesh or cell less, so a phone's bound for it can be shorter. A phone reports it (`bandLimited`, §9.3) when it is at least 10 ms earlier; the planner gives it to a speaker that would otherwise be `late`, muting the bands it lacks (§9.4 step 7, §9.5). The phone's screen says it plays the lighter stream (`details.playback.bandLimited`, [`BRIDGE.md` §4](BRIDGE.md#partynearby)).
 - **Audible fronts:** a phone that hears the DJ set loud but whose observation of it is too uncertain to verify a 1 ms alignment (clock sync near the DJ set: 0.4–1.4 ms in the simulator's festival) plays on its front when that uncertainty is at most 1 ms (§10.3), rather than wait.
-- **Planned phone probes to the DJ laptop.** Phones on the booth Wi-Fi can probe the embedded helper against the DJ app's main process clock (§5). Over a quiet local hop, the smallest round trip bounds the offset error and may let §9 verify alignment instead of falling back on the audible front. Half that round trip also provides an initial link-latency estimate. This needs physical-device measurements. Clock probes over a Bluetooth hop still need a timestamp design.
+- **Phone probes to the DJ laptop.** The native cores support probes to the embedded helper against the DJ app's main process clock (§2, §5). Over a quiet local hop, the smallest round trip bounds the offset error and may let §9 verify alignment. Half that round trip also provides an initial link-latency estimate. Connecting the app shells and measuring over booth Wi-Fi remain planned. Clock probes over a Bluetooth hop still need a timestamp design.
 - **Measured in the simulator** ([`simulator/RESULTS.md`](../simulator/RESULTS.md)): with a 0.3 s look-ahead, the booth link and the band-limited program, the festival's DJ set waits 0.21 s and 17 of the 18 phones within 50 m play (1 before), 121 of 130 in all (84); the countryside plays 355 of 398 phones (311); the plain's DJ set waits 0.22 s, 30 of its 33 speakers within 100 m play (2), 447 of 500 in all (395), 19 of them on the band-limited program.

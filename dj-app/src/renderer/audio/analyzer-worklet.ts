@@ -4,6 +4,7 @@
 
 import { Dsp, type BlockLevel } from 'projx-dsp';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
+import './program-tap-worklet.ts';
 
 class AnalyzerProcessor extends AudioWorkletProcessor {
   readonly #dsp: Dsp;

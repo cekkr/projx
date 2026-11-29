@@ -1,5 +1,6 @@
 import { ClockSyncEstimator, isInt64 } from '../../shared/clock-sync.ts';
 import type { DjClockReply } from '../../shared/ipc.ts';
+import { PROGRAM_FRAME_US } from './program-buffer.ts';
 
 const PROBES = 5;
 const MAX_AGE_MS = 1_000;
@@ -9,6 +10,14 @@ export interface OutputClock {
   referenceNanos: bigint;
   ipcUncertaintyNanos: bigint;
   outputLatencyS: number | null;
+}
+
+/** Maps the program's 10 ms grid to the undelayed hardware stream, before the PA's look-ahead. */
+export function programReferenceNanos(sequence: number, clock: OutputClock): bigint | undefined {
+  if (!Number.isSafeInteger(sequence) || sequence < 0) return undefined;
+  const contextNanos = BigInt(sequence) * BigInt(PROGRAM_FRAME_US) * 1_000n;
+  const referenceNanos = clock.referenceNanos + (contextNanos - clock.contextNanos);
+  return isInt64(contextNanos) && isInt64(referenceNanos) ? referenceNanos : undefined;
 }
 
 interface OutputClockSource {

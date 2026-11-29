@@ -38,6 +38,13 @@ await Promise.all([
     platform: 'browser',
     format: 'esm',
   }),
+  build({
+    ...common,
+    entryPoints: ['src/renderer/audio/program-encoder-worker.ts'],
+    outfile: 'dist/renderer/program-encoder-worker.js',
+    platform: 'browser',
+    format: 'esm',
+  }),
 ]);
 
 await Promise.all([

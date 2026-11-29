@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureOutputClock } from '../src/renderer/audio/output-clock.ts';
+import { captureOutputClock, programReferenceNanos } from '../src/renderer/audio/output-clock.ts';
 
 type Timestamp = ReturnType<Parameters<typeof captureOutputClock>[0]['getOutputTimestamp']>;
 
@@ -49,4 +49,16 @@ test('discards an exchange that outlives the running context or the measurement 
     return probe();
   };
   assert.equal(await captureOutputClock(context, delayed, () => now() + elapsed), null);
+});
+
+test('stamps the undelayed program grid with signed nanoseconds and preserves sequence gaps', () => {
+  const clock = {
+    contextNanos: 125_000_001n, referenceNanos: 3_000_000n, ipcUncertaintyNanos: 250_000n, outputLatencyS: 0.034,
+  };
+  assert.equal(programReferenceNanos(12, clock), -2_000_001n);
+  assert.equal(programReferenceNanos(15, clock), 27_999_999n);
+  assert.equal(programReferenceNanos(12.5, clock), undefined);
+  assert.equal(programReferenceNanos(-1, clock), undefined);
+  assert.equal(programReferenceNanos(Number.MAX_SAFE_INTEGER, clock), undefined);
+  assert.equal(programReferenceNanos(13, { ...clock, referenceNanos: (1n << 63n) - 1n }), undefined);
 });

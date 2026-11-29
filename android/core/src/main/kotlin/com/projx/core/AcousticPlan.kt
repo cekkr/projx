@@ -100,7 +100,8 @@ data class SpeakerPlan(
 
         /** A JSON integer that a double represents exactly. Booleans are not numbers. */
         internal fun jsonInteger(value: Any?): Long? = when (value) {
-            is Long, is Int, is Short, is Byte -> (value as Number).toLong().takeIf { abs(it) <= AcousticLimits.MAX_EXACT_INTEGER }
+            is Long, is Int, is Short, is Byte ->
+                (value as Number).toLong().takeIf { it in -AcousticLimits.MAX_EXACT_INTEGER..AcousticLimits.MAX_EXACT_INTEGER }
             is Double, is Float -> {
                 val double = value.toDouble()
                 if (double.isFinite() && double == floor(double) && abs(double) <= AcousticLimits.MAX_EXACT_INTEGER.toDouble()) {
@@ -121,7 +122,7 @@ data class PlanAck(val version: Long, val rejection: PlanRejection?) {
     val accepted: Boolean
         get() = rejection == null
 
-    /** The `acoustic.ack` message, without `v`, which the helper transport adds. */
+    /** The `acoustic.ack` message, without `v`, which [SpeakerSession] adds. */
     val message: Map<String, Any?>
         get() = buildMap {
             put("type", "acoustic.ack")
@@ -225,7 +226,7 @@ data class AcousticReport(
         }
     }
 
-    /** The `acoustic.report` message, without `v`, which the helper transport adds. */
+    /** The `acoustic.report` message, without `v`, which [SpeakerSession] adds. */
     val message: Map<String, Any?>
         get() = mapOf(
             "type" to "acoustic.report",

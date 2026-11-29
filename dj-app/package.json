@@ -13,7 +13,7 @@
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke-test",
     "test": "node --test \"test/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.worklet.json",
+    "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.worklet.json && tsc --noEmit -p tsconfig.worker.json",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
