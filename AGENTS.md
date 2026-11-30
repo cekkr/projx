@@ -32,6 +32,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
 
 - **Implemented and tested:**
   - Timing and acoustics math (Swift and Kotlin cores).
+  - Both native cores implement §7 time-of-flight estimates from probe detections, the coarse-location gate, and output-latency selection. The simulator exercises the same gates and route fallback during rendered calibration.
   - The web↔native bridge.
   - The helper protocol.
   - An embedded LAN party uses the DJ app's main-process clock. The DJ app measures remote-helper round trips in Network, and TypeScript, Swift and Kotlin run the same clock sample vectors.
@@ -176,6 +177,7 @@ Sound is not synchronized to one clock everywhere, and not to one wavefront eith
 - **Clock sample selection:** keep the latest 32 accepted samples and use the minimum round trip (the earliest wins ties). Reject impossible or overflowing differences, and compute the offset with truncating integer division and an overflow-safe sum. [`docs/clock-sync-vectors.tsv`](docs/clock-sync-vectors.tsv) exercises these cases in the three languages.
 - **Phone control session:** one `SpeakerSession` per WebSocket. Confirm the join against the welcome peer id and requested party code. Echoed probe timestamps are connection-relative, while estimates use the native local clock. Replies expire after 2 s and measurements after 6 s without an accepted reply. Reset timing on wake, and discard plans and timing on disconnect. Only the DJ app's embedded helper can provide a playback reference (§2 and §5). Reported capabilities govern plan acknowledgements (§9.5).
 - **Physics and alignment:** `c = 331.3·√(1+T/273.15)`. Delay is `(farthest − d)/c`. Gain is `20·log10(max(d,0.5)/max(farthest,0.5))`, clamped to `≥ −24 dB`. Owned by `AcousticModel` / `SpeakerAlignment`.
+- **Calibration estimates.** `AcousticRanging` combines two-way timestamps in signed integer nanoseconds before applying the two self paths. One-way ranging projects the arrival onto the reference clock with the receipt's clock estimate. Self latency subtracts its acoustic self path from command-to-arrival time. The coarse gate accepts distances within `max(15 m, 4σ)`; the output check wins when a valid self-announce disagrees by more than 20 ms. Invalid, negative or overflowing estimates are rejected.
 - **Spatial alignment plans ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)):**
   - Six bands (40–16 000 Hz). Band gains are `null` (muted) or `−24 ≤ g ≤ 0` dB. Active band delays are `≥ 0` with minimum 0, and their spread (with chain residuals) is at most `min(maxBandSpreadNanos, 3 ms)`. Owned by `BandControls` in both cores and `bands.ts` in `projx-node-helper/spatial`.
   - Host status (`acoustic.status`, §6) includes optional last-plan `bandGainDb` and `equalized`. The latter counts cuts or mutes only in bands supported by the selected program; older helpers omit these fields. The DJ overview counts only acknowledged playing plans as ready/equalized, and the inspector labels gains as last planned. Phone plans and acceptance are unchanged.
@@ -302,6 +304,10 @@ Normative synchronization model:
 ### [`docs/clock-sync-vectors.tsv`](docs/clock-sync-vectors.tsv)
 
 Shared signed 64-bit clock sample vectors for the DJ app, iOS and Android (§2). The table gives `t0`–`t3` and the exact offset and RTT, or a rejection expectation.
+
+### [`docs/acoustic-ranging-vectors.tsv`](docs/acoustic-ranging-vectors.tsv) and [`docs/calibration-check-vectors.tsv`](docs/calibration-check-vectors.tsv)
+
+Shared §7 calibration cases. For two-way ranging, timestamps are ordered A-hears-A, A-hears-B, B-hears-B, B-hears-A. For one-way they are local arrival, reference emission and offset. For self latency they are local arrival and command. The second table gives coarse-gate distances and uncertainty in metres, or the two latency candidates in nanoseconds.
 
 ### [`docs/playback-schedule-vectors.tsv`](docs/playback-schedule-vectors.tsv) and [`docs/delivery-window-vectors.tsv`](docs/delivery-window-vectors.tsv)
 
@@ -757,6 +763,8 @@ xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/plat
 
 Verification record:
 
+- **Native acoustic ranging (2026-11-30):** Swift and Kotlin implement two-way phone ranging, one-way PA ranging, self-path latency correction, the coarse-location gate and the output-check comparison. The 38 shared fixtures cover clock offsets, fractional nanoseconds and gate boundaries. The simulator exercises the checks with its rendered probes, including a guest subwoofer whose self-announce is a neighbour's echo. All 398 workspace tests passed, including the seeded simulator report, along with 69 Swift tests, 78 Kotlin tests, the iOS Simulator build and the Android debug build. Probe capture and emission in the apps remain planned.
+
 - **Private speaker planner state (2026-11-30):** helper and host planning send the addressed speaker its own state. The booth integration test verified that a playing speaker goes silent on `late` and resumes at the same plan version. Helper and DJ tests covered private routing, malformed messages and older helpers. All 396 workspace tests passed, along with 66 Swift tests, 75 Kotlin tests, the Electron smoke test, the iOS Simulator build and the Android debug build. The native cores consume the message, and the production WebSocket and bridge wiring remain planned.
 
 - **Native packet ordering and loss recovery (2026-11-30):** both cores buffer and deduplicate packets, measure availability from two clock domains, and choose concealment or fades after the playback deadline check. The shared trace covers 22 packet and playout steps, including recovery and a burst of losses. Another 10 vectors cover arrival-clock conversion and integer boundaries. All 64 Swift and 73 Kotlin tests passed. The iOS Simulator app and Android debug APK built successfully. Transport, Opus decoding and execution of the fade envelopes still need audio-engine integration.
@@ -842,6 +850,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Contract | Tests |
 | --- | --- |
 | Clock sync, acoustics, alignment, scheduling, bridge routing, band controls, delay transitions, plan acceptance | Swift [`ProjXCoreTests/`](ios/Packages/ProjXCore/Tests/ProjXCoreTests) ⇄ Kotlin [`core/src/test/`](android/core/src/test/kotlin/com/projx/core) (mirrored names) |
+| Acoustic ranging, location gate and output-latency selection | [Ranging vectors](docs/acoustic-ranging-vectors.tsv), [calibration checks](docs/calibration-check-vectors.tsv), the native `AcousticRanging` suites and [simulator estimator tests](simulator/test/estimate.test.ts) |
 | Clock vector parity, embedded LAN reference, remote probe validation and expiry, party startup and disconnect | [Shared vectors](docs/clock-sync-vectors.tsv), the Swift and Kotlin clock suites, [`clock-sync.test.ts`](dj-app/test/clock-sync.test.ts), and [`party.test.ts`](dj-app/test/party.test.ts) |
 | Speaker join and teardown, rebased probes and clock freshness, report capability checks and plan acknowledgements | [`SpeakerSessionTests.swift`](ios/Packages/ProjXCore/Tests/ProjXCoreTests/SpeakerSessionTests.swift) ⇄ [`SpeakerSessionTest.kt`](android/core/src/test/kotlin/com/projx/core/SpeakerSessionTest.kt) |
 | Private planner state, authorization, legacy helper support and playback gating | Both `SpeakerSession` suites, [helper server tests](node/test/server.test.ts), [DJ party tests](dj-app/test/party.test.ts), and [simulator booth tests](simulator/test/booth.test.ts) |
@@ -864,7 +873,7 @@ Known test gaps:
 
 - No full UI regression suite; the Electron smoke test covers shared graph interactions and the DJ network panel.
 - No phone WebView-host tests.
-- Acoustic and scheduling vectors still live in their language-specific tests.
+- The §3 alignment examples are still duplicated in language-specific tests.
 - No CI.
 
 ## Data, Security, Privacy, and Compatibility Boundaries
@@ -919,7 +928,7 @@ Known test gaps:
 ### Known Gaps
 
 - Audio transmission, phone playback, and native WebSocket wiring to exercise the phone cores against a venue helper remain planned.
-- No automatic calibration in the apps yet ([`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned)). The detection kernel exists in `dsp`, and a prototype runs in the simulator. The apps still need probe emission, phone microphone capture, and the estimators ported into the native cores.
+- The apps still need probe emission, phone microphone capture and calibration control messages ([`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned)). The detection kernel exists in `dsp`. Native ranging estimators are available for the captured probe observations, and the simulator runs the full prototype.
 - **Open decisions:**
   1. Cloud clock authority. In embedded LAN mode the reference is the DJ app's main-process clock, so the booth Wi-Fi path can probe it directly. Sub-millisecond sync on physical phones, probes over a Bluetooth hop, and any mapping to a cloud timing reference remain open.
   2. How to test reach without sharing precise coordinates: coarse cells, BLE or acoustic proximity, or a combination ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)).
@@ -955,7 +964,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 2. Wire the phone cores' clock probes to the embedded LAN reference in both app shells. The DJ renderer already maps its hardware output to that clock. Validate phone offset and link latency on booth Wi-Fi, then model the measured residuals to see which phones §9 can verify beyond its audible-front fallback. Resolve cloud authority and Bluetooth probe timestamps separately.
 3. The DJ zone on devices (PROTOCOL §10.7): the booth link (the DJ app's LAN helper on its own Wi-Fi, 10 ms frames as datagrams to its nearest phones first), the band-limited program (a rung with §9 bands 0–3; phones report `bandLimited` and subscribe to it when a plan says so), and measuring the selected DJ set output's acoustic latency.
 4. Automatic calibration:
-   - Port the simulator's prototype into product code, using the `dsp` `xcorr` kernel (done): two-way ranging between phones, one-way from the PA, a location gate, and program cancellation.
+   - Connect the native ranging estimators to `dsp` probe detections and report observations through `SpeakerSession`. Program cancellation and position estimation remain prototype work.
    - Probe emission from the DJ app, microphone capture on phones, and location-assisted grouping.
 5. Phone helper client and party join: connect the native control sessions to the WebSocket and the discovery bridge methods. Add location-based discovery with the reach rule and auto-join ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)) and the session code, QR code, and LAN discovery fallbacks.
 6. Phone DJ mode (hosting from a phone), reached from Settings.

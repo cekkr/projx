@@ -175,6 +175,12 @@ Bridge dispatcher. It mirrors [`BridgeRouter.swift`](../ios/Packages/ProjXCore/S
 
 - **Tests:** [`AcousticModelTest.kt`](core/src/test/kotlin/com/projx/core/AcousticModelTest.kt).
 
+### [`core/src/main/kotlin/com/projx/core/AcousticRanging.kt`](core/src/main/kotlin/com/projx/core/AcousticRanging.kt)
+
+`AcousticRanging` computes two-way and one-way propagation and self latency in integer nanoseconds. It keeps local clock differences exact and rounds the acoustic self-path correction once. `passesLocationGate` uses derived coarse distance and uncertainty. `selectOutputLatencyNanos` falls back to a valid output check when the announce is missing or differs by more than 20 ms.
+
+- **Tests:** [`AcousticRangingTest.kt`](core/src/test/kotlin/com/projx/core/AcousticRangingTest.kt) uses the [shared ranging vectors](../docs/acoustic-ranging-vectors.tsv) and [calibration checks](../docs/calibration-check-vectors.tsv).
+
 ### [`core/src/main/kotlin/com/projx/core/SpeakerAlignment.kt`](core/src/main/kotlin/com/projx/core/SpeakerAlignment.kt)
 
 `SpeakerPlacement`, `SpeakerCompensation`, and `SpeakerAlignment.compensate`. Delays are rounded with `roundToLong()`, which matches Swift `.rounded()` for non-negative values.
@@ -278,6 +284,6 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 3. **Playback and the delivery bound.** Receive datagrams into `ProgramFrameBuffer`, decode Opus and schedule ready frames on the hardware clock. Drive the audio engine's concealment and fades from `PlaybackGapTracker`. Feed finalized arrival times into `DeliveryWindowEstimator` and report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On Android: BLE L2CAP connection-oriented channels, and `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) requested when the feature starts; a foreground service keeps a relay alive.
-6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`.
+6. **Calibration capture (§7).** Capture and detect microphone probes, pass measured arrivals and route data to `AcousticRanging`, and send derived values through `acoustic.report`.
 7. **Host tests.** Espresso or UI Automator tests that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the insets fixed by hand: the page below the status bar and the code field above the keyboard.
 8. **Android specifics.** Guard the web message listener with an `if (!WebViewFeature.isFeatureSupported(…))` so lint sees it; replace `allowBackup` with `dataExtractionRules` (no data is backed up: nothing is persisted); read the simulator link in `onNewIntent` too; report the output route's kind (`AudioDeviceInfo` type: Bluetooth A2DP/LE, line, USB) for the output check, since guests plug in every kind of loudspeaker (the simulator's garden); `INTERNET` moves to the main manifest with the helper client; a foreground service with the `mediaPlayback` type for playback.

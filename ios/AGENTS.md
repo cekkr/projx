@@ -135,6 +135,12 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 
 - **Tests:** [`AcousticModelTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/AcousticModelTests.swift).
 
+### [`Packages/ProjXCore/Sources/ProjXCore/AcousticRanging.swift`](Packages/ProjXCore/Sources/ProjXCore/AcousticRanging.swift)
+
+`AcousticRanging` computes two-way and one-way propagation and self latency in integer nanoseconds. It keeps local clock differences exact and rounds the acoustic self-path correction once. `passesLocationGate` uses derived coarse distance and uncertainty. `selectOutputLatencyNanos` falls back to a valid output check when the announce is missing or differs by more than 20 ms.
+
+- **Tests:** [`AcousticRangingTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/AcousticRangingTests.swift) uses the [shared ranging vectors](../docs/acoustic-ranging-vectors.tsv) and [calibration checks](../docs/calibration-check-vectors.tsv).
+
 ### [`Packages/ProjXCore/Sources/ProjXCore/SpeakerAlignment.swift`](Packages/ProjXCore/Sources/ProjXCore/SpeakerAlignment.swift)
 
 `SpeakerPlacement`, `SpeakerCompensation` (`delayNanos`, `gainDb`, `linearGain`), and `SpeakerAlignment.compensate`, with `minimumDistanceMeters = 0.5` (applied to gain only) and `minimumGainDb = −24`.
@@ -251,6 +257,6 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 3. **Playback and the delivery bound.** Receive datagrams into `ProgramFrameBuffer`, decode Opus and schedule ready frames on the hardware clock. Drive the audio engine's concealment and fades from `PlaybackGapTracker`. Feed finalized arrival times into `DeliveryWindowEstimator` and report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On iOS: CoreBluetooth L2CAP channels, `NSBluetoothAlwaysUsageDescription`, and a background mode check (a backgrounded relay may be suspended).
-6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`. Guests plug in every kind of loudspeaker (the simulator's garden): read the route's kind from `AVAudioSession.currentRoute` (Bluetooth A2DP/LE, line out, USB, headphones) for the output check, never a model, and when the check and the phone's own announce disagree on a route's latency by more than 20 ms, trust the check (a subwoofer cannot play the announce).
+6. **Calibration capture (§7).** Capture and detect microphone probes, pass measured arrivals and route data to `AcousticRanging`, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute` for the output check. Its measured latency can replace a bad self-announce through the native estimator.
 7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the edges fixed by hand (no white safe areas, light and dark).
 8. **iOS specifics.** `NSLocalNetworkUsageDescription` and Bonjour for LAN mode; the `audio` background mode for playback; App Transport Security needed no exception for the loopback simulator link, but a LAN or cloud helper needs TLS.

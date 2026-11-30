@@ -34,6 +34,19 @@ export function selfLatency(arrivalLocal: number, commandLocal: number, self: nu
   return arrivalLocal - commandLocal - self / speedOfSound;
 }
 
+export function passesLocationGate(acousticDistanceM: number, coarseDistanceM: number, combinedSigmaM: number): boolean {
+  if (![acousticDistanceM, coarseDistanceM, combinedSigmaM].every((value) => Number.isFinite(value) && value >= 0)) return false;
+  return Math.abs(acousticDistanceM - coarseDistanceM) <= Math.max(15, 4 * combinedSigmaM);
+}
+
+/** Compare in integer nanoseconds, as the native cores do. Keep the selected time in simulator seconds. */
+export function selectOutputLatency(announceS: number | null, outputCheckS: number | null): number | null {
+  const announce = announceS !== null && Number.isFinite(announceS) && announceS >= 0 ? announceS : null;
+  const checked = outputCheckS !== null && Number.isFinite(outputCheckS) && outputCheckS >= 0 ? outputCheckS : null;
+  if (announce === null || checked === null) return announce ?? checked;
+  return Math.abs(Math.round(announce * 1e9) - Math.round(checked * 1e9)) > 20_000_000 ? checked : announce;
+}
+
 /** Source level back-computed from a received level: adds spreading and air absorption. */
 export function sourceLevel(receivedDb: number, distanceM: number, absorptionDbPerM: number): number {
   return receivedDb + 20 * Math.log10(Math.max(distanceM, 0.05)) + absorptionDbPerM * distanceM;

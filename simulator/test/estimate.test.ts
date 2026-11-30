@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { alignment, localize, oneWayDistance, procrustes, twoWayDistance } from '../src/calibration/estimate.ts';
+import {
+  alignment, localize, oneWayDistance, passesLocationGate, procrustes, selectOutputLatency, selfLatency, twoWayDistance,
+} from '../src/calibration/estimate.ts';
 import { speedOfSound } from '../src/world/atmosphere.ts';
 import { gaussian, mulberry32 } from '../src/world/random.ts';
 
@@ -19,6 +22,49 @@ test('two-way ranging cancels clock offsets and output latencies', () => {
 
 test('one-way ranging is the time of flight on the reference clock', () => {
   assert.ok(Math.abs(oneWayDistance(5.1, 5, 343) - 34.3) < 1e-9);
+});
+
+test('shared native ranging vectors agree in the simulator\'s timing range', async () => {
+  const fixture = await readFile(new URL('../../docs/acoustic-ranging-vectors.tsv', import.meta.url), 'utf8');
+  const safe = (delta: bigint) => Number.isSafeInteger(Number(delta));
+  const seconds = (nanos: bigint) => Number(nanos) / 1e9;
+  let tested = 0;
+  for (const line of fixture.trimEnd().split('\n').slice(1)) {
+    const [label, method, a, b, c, d, selfA, selfB, speed, expected] = line.split('\t');
+    // The simulator receives relative seconds. Rebase before conversion to preserve distant clock origins.
+    if (expected === 'reject' || !Number.isSafeInteger(Number(expected))) continue;
+    let delay: number;
+    if (method === 'two_way') {
+      const first = BigInt(b!) - BigInt(a!);
+      const second = BigInt(d!) - BigInt(c!);
+      if (!safe(first) || !safe(second)) continue;
+      delay = twoWayDistance(0, seconds(first), 0, seconds(second), Number(selfA), Number(selfB), Number(speed)) / Number(speed);
+    } else if (method === 'one_way') {
+      delay = oneWayDistance(seconds(BigInt(a!) + BigInt(c!) - BigInt(b!)), 0, 1);
+    } else {
+      assert.equal(method, 'self_latency');
+      delay = selfLatency(seconds(BigInt(a!) - BigInt(b!)), 0, Number(selfA), Number(speed));
+    }
+    // Compare the unrounded simulator time within one rounding cell of the native result.
+    assert.ok(Math.abs(delay * 1e9 - Number(expected)) <= 0.500001, label);
+    tested++;
+  }
+  assert.ok(tested >= 7, 'all three estimator paths should have matching cases');
+});
+
+test('shared calibration vectors cover the simulator location gate and route selection', async () => {
+  const fixture = await readFile(new URL('../../docs/calibration-check-vectors.tsv', import.meta.url), 'utf8');
+  const seconds = (nanos: string | undefined) => nanos === 'none' ? null : Number(nanos) / 1e9;
+  for (const line of fixture.trimEnd().split('\n').slice(1)) {
+    const [label, method, measured, check, sigma, expected] = line.split('\t');
+    if (method === 'location') {
+      assert.equal(passesLocationGate(Number(measured), Number(check), Number(sigma)), expected === 'true', label);
+    } else {
+      assert.equal(method, 'route');
+      const estimate = selectOutputLatency(seconds(measured), seconds(check));
+      assert.equal(estimate === null ? null : Math.round(estimate * 1e9), expected === 'none' ? null : Number(expected), label);
+    }
+  }
 });
 
 test('alignment matches the vectors of SpeakerAlignmentTests (Swift) and SpeakerAlignmentTest (Kotlin)', () => {

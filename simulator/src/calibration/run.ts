@@ -20,7 +20,8 @@ import { onGround } from '../world/terrain.ts';
 import { ANNOUNCE, announceWaveform, assignAnnounceColors, type AnnounceBand, type AnnounceColor } from './announce.ts';
 import { AnnounceDetector, dopplerRates, dopplerWindow, ProbeDetector, SELF_ECHO_S, SELF_LEAK_RATIO, subtractCopy, type AnnounceResult, type KnownSignal } from './detect.ts';
 import {
-  alignment, angleDifference, bearingDeg, localize, median, oneWayDistance, selfLatency, sourceLevel, twoWayDistance,
+  alignment, angleDifference, bearingDeg, localize, median, oneWayDistance, passesLocationGate, selectOutputLatency,
+  selfLatency, sourceLevel, twoWayDistance,
 } from './estimate.ts';
 import { probeWaveform, type Waveform } from './probe.ts';
 import { SOUNDING_BELOW_PROGRAM_DB, type SoundingReport } from './sounding.ts';
@@ -30,8 +31,6 @@ import { digitalToSpl, localTime, pathLengthRate, renderMix, signalPaths, type M
 const WINDOW_S = 1.5;
 const PRE_ROLL_S = 0.05;
 const SLOT_S = WINDOW_S + 0.2;
-/** A device's own announce and its output check time its route within this, or the check wins. */
-const SELF_LATENCY_AGREEMENT_S = 0.02;
 /**
  * How far a device's announce carries, from its level: about 60 m for a phone's 72 dB, plus 2.5 m per
  * extra dB (air takes about 0.4 dB/m near 19 kHz). Two devices closer than the sum of their ranges
@@ -405,7 +404,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
 
   // Location seeds the acoustic search (docs/PROTOCOL.md §7): a range that disagrees with the coarse
   // GPS distance by more than four combined standard deviations is a false detection.
-  const gateM = Math.max(15, 4 * Math.SQRT2 * scene.estimator.gpsSigmaM);
+  const combinedSigmaM = Math.SQRT2 * scene.estimator.gpsSigmaM;
   const checks = new Map((options.soundings?.devices ?? []).map((check) => [check.deviceId, check]));
   const latencyEstimate = devices.map((device, e) => {
     const heard = arrival[e]![e];
@@ -415,8 +414,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
     // A route that cannot carry the announce (a Bluetooth codec's cut, a subwoofer) is timed by its output
     // check. Its own code may still seem to be heard: a louder neighbour's cross-talk, hundreds of
     // milliseconds off. The check timed the route itself, so it wins when the two disagree.
-    if (announced === null || (checked !== null && Math.abs(announced - checked) > SELF_LATENCY_AGREEMENT_S)) return checked;
-    return announced;
+    return selectOutputLatency(announced, checked);
   });
   // A receiver converts its local arrival time to the reference clock with its §2 clock estimate,
   // which is off by its residual sync error.
@@ -468,7 +466,7 @@ export function runCalibration(scene: Scene, dsp: Dsp, options: CalibrationOptio
           margins = ways.flatMap((way) => way.margins);
         }
       }
-      const rejected = estimate !== null && Math.abs(estimate - gpsDistance(i, j)) > gateM;
+      const rejected = estimate !== null && !passesLocationGate(estimate, gpsDistance(i, j), combinedSigmaM);
       if (estimate !== null && !rejected) {
         estimatedM[i]![j] = estimate;
         estimatedM[j]![i] = estimate;

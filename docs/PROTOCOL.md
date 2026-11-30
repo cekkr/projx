@@ -130,7 +130,7 @@ The native speaker cores use one control session per WebSocket connection. A com
 
 ## 7. Automatic calibration — Planned
 
-Status: **Planned** (design intent). In product code, only the `dsp` kernels exist: the FFT, and the band-limited cross-correlation that detects probes. The [simulator](../simulator/AGENTS.md) runs a prototype of everything below on a simulated hill, and its findings are recorded under "Ranging design" below.
+Status: the `dsp` kernels detect probes, and both native cores implement the time-of-flight estimators, location gate and output-latency selection. Probe emission and capture, calibration messages, and scheduling from measured observations remain **Planned**. The [simulator](../simulator/AGENTS.md) renders and detects probes and exercises the ranging design below.
 
 Speaker placement and the per-speaker delay and gain MUST be detected automatically. Manual entry is a fallback for failures and a debugging aid, never the normal flow.
 
@@ -141,12 +141,13 @@ Speaker placement and the per-speaker delay and gain MUST be detected automatica
   4. `arrival − emission` gives the acoustic delay from the PA to that phone. Converted with `c(T)` (§3), it gives the distance.
   5. The same method with each phone emitting a short probe measures that device's actual output latency (§4). Bluetooth latency varies too much to trust nominal values.
   - Accuracy target: < 1 ms (≈ 34 cm).
-- **Ranging design (from the simulator; still Planned):**
+- **Ranging design:**
   - **Two-way ranging** between devices whose microphone sits at their loudspeaker (phones). Each device emits the probe in its own slot, and every device timestamps every arrival on its own clock. Then `d = c/2 · ((t_A←B − t_A←A) − (t_B←B − t_B←A)) + (self_A + self_B)/2`, where `self` is the loudspeaker-to-microphone distance. Clock offsets and output latency cancel.
   - **One-way ranging from the PA.** The DJ app holds the reference clock, and its microphone is not at the PA, so PA pairs use `c · (arrival on the reference clock − estimated emission)`. The receiver's §2 clock-sync residual enters the result.
   - **Output latency** comes from each device hearing its own probe: `arrival − command − self/c`.
+  - **Native timing uses integer nanoseconds.** The two-way estimator forms the signed integer timestamp combination before adding the self-path correction. One-way estimation uses the §2 clock estimate at arrival to compute `local arrival + offset − reference emission` exactly in nanoseconds. Missing clock authority, negative results, invalid geometry or an unrepresentable timestamp combination give no estimate. The two-way and output-latency estimators round their nonnegative results once to the nearest nanosecond, with half-nanosecond ties rounded up.
   - **Detection:** a band-limited matched filter on the correlation envelope. An arrival must exceed 5 × the envelope's mean noise floor, and the first arrival is the earliest peak at or above 0.3 × the strongest peak. GCC-PHAT suits reverberant rooms, but outdoors it discards the time-bandwidth gain and fails.
-  - **Location gate:** a range that disagrees with the coarse location distance by more than 4σ (at least 15 m) is a false detection.
+  - **Location gate:** a range that disagrees with the coarse location distance by more than 4σ (at least 15 m) is a false detection. σ is the combined uncertainty of the coarse distance. The gate takes derived distances and uncertainty. Location remains on the device.
   - **Masking:** every device knows the program audio, so it subtracts it before detection, like acoustic echo cancellation.
   - **Range:** air absorbs about 0.38 dB/m at 19 kHz, so a phone's near-ultrasonic probe reaches about 50 m. See the open decision in §8.
 - **Coded announces (from the simulator; still Planned, not a wire contract):** instead of one device per slot, devices sound in a few shared slots and a microphone tells them apart by code. The simulator's design and findings:
@@ -158,6 +159,7 @@ Speaker placement and the per-speaker delay and gain MUST be detected automatica
 - **Routes, orientation, and motion (from the simulator; still Planned, not a wire contract; P2P §52–§53):**
   - A device playing through a Bluetooth speaker has its microphone metres from its loudspeaker, so it ranges one-way from its route, like the PA. Its latency estimate is high by the route distance over `c`, and so is its playback, so the two cancel. A codec's low-pass (SBC often near 16 kHz) can remove the announce band entirely.
   - **Output check:** when a device joins it sounds one soft chirp per §9 band (0.1 s each, 15 dB under its program level) through its route. Its own microphone gives the route latency and the bands the route plays. Its neighbours give per-band levels (per-band relevance for §9.3, and the loudspeaker's axis) and audible-band arrival times for routes the announces cannot use.
+  - **Latency selection.** Use the output check when a self-announce is unavailable or differs from the output check by more than 20 ms. Keep the announce when they differ by exactly 20 ms or less, or only the announce is available. Negative estimates are invalid. This handles routes whose apparent self-announce is a neighbour's echo.
   - Loudspeakers point anywhere: a phone lying face up loses about 6 dB of announce level towards its neighbours, and costs calibration coverage.
   - **Movement:** an announce 300 ppm off its reference (0.1 m/s) no longer peaks at its lag, and at walking speed detections come out wrong rather than missing. A microphone that is moving, or that hears a moving device (from its accelerometer), reads its recording at candidate rates with the `dsp` resampler before correlating: 200 ppm apart, within ±3σ of the path speed the devices' shared GNSS velocities predict. The matching rate gives the radial speed.
 - **Location (coarse, secondary):** OS location and proximity signals (GPS, Wi-Fi/BLE ranging, UWB where available) group devices, detect when a phone has moved enough to need recalibration, and seed the acoustic search window. GPS alone (≈ 5 m, i.e. ≈ 15 ms) is too coarse to set delays.
