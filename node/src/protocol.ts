@@ -37,6 +37,7 @@ export type ClientMessage =
   | { type: 'session.leave' }
   | { type: 'clock.probe'; t0: number }
   | { type: 'relay'; to: string; payload: Record<string, unknown> }
+  | ({ type: 'program.stream' } & ProgramStream)
   | ({ type: 'acoustic.report' } & AcousticReport)
   | ({ type: 'acoustic.ack' } & AcousticAck)
   | ({ type: 'acoustic.plan'; to: string } & SpeakerPlan)
@@ -48,15 +49,22 @@ export interface PeerSummary {
   name: string;
 }
 
+export interface ProgramStream {
+  epoch: number;
+  firstSequence: string;
+  opusHead: string;
+}
+
 export type ServerMessage =
   | { type: 'welcome'; peerId: string; protocolVersion: number }
-  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind; speakerState?: true }
+  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind; speakerState?: true; programStream?: true }
   | { type: 'session.joined'; sessionCode: string; peerId: string; hostPeerId: string }
   | { type: 'session.peers'; sessionCode: string; peers: PeerSummary[] }
   | { type: 'session.left'; sessionCode: string }
   | { type: 'session.closed'; sessionCode: string; reason: 'host_left' }
   | { type: 'clock.reply'; t0: number; t1: number; t2: number }
   | { type: 'relay'; from: string; payload: Record<string, unknown> }
+  | ({ type: 'program.stream' } & ProgramStream)
   | ({ type: 'acoustic.plan' } & SpeakerPlan)
   | ({ type: 'acoustic.state' } & SpeakerPlanningState)
   | ({ type: 'acoustic.report'; from: string } & AcousticReport)
@@ -124,6 +132,10 @@ export function parseClientMessage(text: string): ParseResult {
         return fail('bad_message', 'payload must be a JSON object');
       }
       return ok({ type: 'relay', to: value.to, payload: value.payload });
+    case 'program.stream': {
+      const stream = parseProgramStream(value);
+      return stream ? ok({ type: 'program.stream', ...stream }) : fail('bad_message', 'invalid program stream announcement');
+    }
     case 'acoustic.report': {
       const report = parseAcousticReport(value);
       return report.ok ? ok({ type: 'acoustic.report', ...report.value }) : fail('bad_message', report.message);
@@ -149,6 +161,20 @@ export function parseClientMessage(text: string): ParseResult {
     default:
       return fail('bad_message', `unknown message type ${JSON.stringify(value.type)}`);
   }
+}
+
+export function parseProgramStream(value: unknown): ProgramStream | undefined {
+  if (!isObject(value)) return undefined;
+  const { epoch, firstSequence, opusHead } = value;
+  if (typeof epoch !== 'number' || !Number.isInteger(epoch) || epoch < 1 || epoch > 0xffff_ffff) return undefined;
+  if (typeof firstSequence !== 'string' || firstSequence.length > 19 || !/^[0-9]+$/.test(firstSequence)) return undefined;
+  const sequence = BigInt(firstSequence);
+  if (sequence > 0x7fff_ffff_ffff_ffffn || sequence.toString() !== firstSequence) return undefined;
+  // Magic, version 1 and mono, then pre-skip and input rate, then zero gain and mapping family 0.
+  if (typeof opusHead !== 'string' || opusHead.length !== 38 || !/^4f707573486561640101[0-9a-f]{12}000000$/.test(opusHead)) {
+    return undefined;
+  }
+  return { epoch, firstSequence, opusHead };
 }
 
 export function isSessionCode(code: string): boolean {

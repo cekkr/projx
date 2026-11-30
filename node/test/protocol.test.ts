@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { encode, isSessionCode, MAX_NAME_LENGTH, parseClientMessage, PROTOCOL_VERSION } from '../src/protocol.ts';
 
@@ -73,6 +74,22 @@ describe('parseClientMessage', () => {
       const result = parseClientMessage(text);
       assert.equal(result.ok, false, text);
       assert.equal(!result.ok && result.code, code, text);
+    }
+  });
+
+  test('validates the shared program stream announcements and strips unknown fields', () => {
+    const vectors = readFileSync(new URL('../../docs/program-stream-vectors.tsv', import.meta.url), 'utf8');
+    for (const row of vectors.trimEnd().split('\n').slice(1)) {
+      const [name, epoch, firstSequence, opusHead, expected] = row.split('\t');
+      const stream = { type: 'program.stream', epoch: Number(epoch), firstSequence, opusHead };
+      const result = parseClientMessage(frame({ ...stream, extra: true }));
+      if (expected === 'accept') {
+        assert.deepEqual(result, { ok: true, message: stream }, name);
+        assert.equal(parseClientMessage(frame({ ...stream, firstSequence: 0 })).ok, false);
+        assert.equal(parseClientMessage(frame({ ...stream, epoch: true })).ok, false);
+      } else {
+        assert.equal(result.ok, false, name);
+      }
     }
   });
 });

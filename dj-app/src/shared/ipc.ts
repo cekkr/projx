@@ -8,6 +8,7 @@ export const IPC = {
   partyStop: 'party:stop',
   partyStatus: 'party:status',
   partyStatusChanged: 'party:status-changed',
+  programStream: 'program:stream',
   smokeReport: 'smoke:report',
 } as const;
 
@@ -127,6 +128,10 @@ export interface DjApi {
     status(): Promise<PartyStatus>;
     /** Subscribes to status pushes; returns the unsubscribe function. */
     onStatus(listener: (status: PartyStatus) => void): () => void;
+  };
+  program: {
+    /** Returns the assigned epoch, or null when the helper predates stream announcements. */
+    announceStream(hostPeerId: string, firstSequence: string, opusHead: string): Promise<number | null>;
   };
   smoke: {
     report(report: SmokeReport): void;

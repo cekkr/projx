@@ -2,6 +2,33 @@ package com.projx.core
 
 import java.nio.ByteBuffer
 
+/** Reliable decoder configuration for one program epoch (PROTOCOL §10.4). */
+class ProgramStream private constructor(
+    val epoch: Long,
+    val firstSequence: Long,
+    val opusHead: String,
+) {
+    /** Late joiners may start at a later slot of the same epoch. */
+    fun makeBuffer(startingAt: Long): ProgramDatagramBuffer? =
+        if (startingAt >= firstSequence) ProgramDatagramBuffer.start(epoch, startingAt) else null
+
+    companion object {
+        private val OPUS_HEAD = Regex("4f707573486561640101[0-9a-f]{12}000000")
+
+        internal fun parse(fields: Map<*, *>): ProgramStream? {
+            val epoch = SpeakerPlan.jsonInteger(fields["epoch"]) ?: return null
+            if (epoch !in 1..ProgramDatagram.MAX_EPOCH) return null
+            val wireSequence = fields["firstSequence"] as? String ?: return null
+            if (wireSequence.length > 19) return null
+            val firstSequence = wireSequence.toLongOrNull() ?: return null
+            if (firstSequence < 0 || firstSequence.toString() != wireSequence) return null
+            val opusHead = fields["opusHead"] as? String ?: return null
+            if (opusHead.length != 38 || !OPUS_HEAD.matches(opusHead)) return null
+            return ProgramStream(epoch, firstSequence, opusHead)
+        }
+    }
+}
+
 /** One raw Opus frame and its two reference-clock positions (PROTOCOL §10.4). */
 class ProgramDatagram private constructor(
     val epoch: Long,

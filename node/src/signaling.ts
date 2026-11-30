@@ -151,7 +151,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           acousticPlanner.addMember(peerId, 'host');
           planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '', status: null });
         }
-        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner, speakerState: true });
+        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner, speakerState: true, programStream: true });
         broadcastPeers(result.session);
         return;
       }
@@ -167,6 +167,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           peerId,
           hostPeerId: result.session.hostPeerId,
         });
+        if (result.session.programStream) send(peerId, { type: 'program.stream', ...result.session.programStream });
         broadcastPeers(result.session);
         planning.get(result.session.code)?.planner.addMember(peerId, 'speaker');
         sendPlanningStatus(result.session);
@@ -188,6 +189,23 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
       case 'relay':
         relay(peerId, message.to, message.payload);
         return;
+      case 'program.stream': {
+        const session = registry.sessionOf(peerId);
+        if (!session || session.hostPeerId !== peerId) {
+          send(peerId, { type: 'error', code: 'forbidden', message: 'only a session host may announce a program stream' });
+          return;
+        }
+        if (message.epoch <= (session.programStream?.epoch ?? 0)) {
+          send(peerId, { type: 'error', code: 'bad_message', message: 'program stream epochs must increase' });
+          return;
+        }
+        const { type: _type, ...stream } = message;
+        session.programStream = stream;
+        for (const memberId of session.members.keys()) {
+          if (memberId !== peerId) send(memberId, message);
+        }
+        return;
+      }
       case 'acoustic.report':
       case 'acoustic.ack':
         acousticFromMember(peerId, message);

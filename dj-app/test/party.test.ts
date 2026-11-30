@@ -265,6 +265,48 @@ function reportHearing(hostId: string, speakerId: string) {
 const hostOf = (status: PartyStatus) => status.peers.find((peer) => peer.role === 'host')!.peerId;
 const alignmentOf = (status: PartyStatus, peerId: string) => status.alignment?.speakers.find((speaker) => speaker.peerId === peerId);
 
+const opusHead = '4f707573486561640101380180bb0000000000';
+
+test('the DJ announces increasing epochs and rejects stale callers across party restarts', async () => {
+  const service = newService();
+  const mode = { kind: 'lan', port: 0 } as const;
+  const live = await service.start(mode);
+  const speaker = await speakerClient(live.joinUrls[0]!, live.sessionCode!);
+  const hostId = hostOf(await waitFor(service, (status) => status.peers.length === 2));
+  assert.throws(() => service.announceProgramStream(speaker.peerId, '99', opusHead), /does not belong/);
+  assert.throws(() => service.announceProgramStream(hostId, 99, opusHead), /Invalid program stream/);
+  assert.equal(service.announceProgramStream(hostId, '9007199254740993', opusHead), 1);
+  assert.deepEqual(await speaker.next('program.stream'), { v: 0, type: 'program.stream', epoch: 1, firstSequence: '9007199254740993', opusHead });
+  assert.equal(service.announceProgramStream(hostId, '100', opusHead), 2);
+  assert.deepEqual(await speaker.next('program.stream'), { v: 0, type: 'program.stream', epoch: 2, firstSequence: '100', opusHead });
+  await service.stop();
+
+  await service.start(mode);
+  const newHostId = hostOf(await waitFor(service, (status) => status.peers.length === 1));
+  assert.throws(() => service.announceProgramStream(hostId, '100', opusHead), /does not belong/);
+  assert.equal(service.announceProgramStream(newHostId, '0', opusHead), 1);
+  await service.stop();
+});
+
+test('the DJ keeps older helpers free of program announcements', async (t) => {
+  const { server, url } = await serveFixture(t);
+  const received: string[] = [];
+  server.on('connection', (socket) => {
+    const send = (message: Record<string, unknown>) => socket.send(JSON.stringify({ v: 0, ...message }));
+    send({ type: 'welcome', peerId: 'legacy-host', protocolVersion: 0 });
+    socket.on('message', (data) => {
+      const { type } = JSON.parse(data.toString());
+      received.push(type);
+      if (type === 'session.create') send({ type: 'session.created', sessionCode: 'ABCDEF', peerId: 'legacy-host', planner: 'helper' });
+    });
+  });
+  const service = newService();
+  assert.equal((await service.start({ kind: 'remote', url })).state, 'live');
+  assert.equal(service.announceProgramStream('legacy-host', '42', opusHead), null);
+  await service.stop();
+  assert.ok(!received.includes('program.stream'));
+});
+
 test('by default the helper plans: the PA accepts 0 ms, the speaker is told to wait', async () => {
   const service = newService();
   const live = await service.start({ kind: 'lan', port: 0 });

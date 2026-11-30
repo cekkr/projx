@@ -123,6 +123,8 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 
 `SpeakerSession` processes decoded helper messages on one connection. It validates the welcome and join, builds probe and report messages, verifies plans against the advertised capabilities, and returns acknowledgements. The caller serializes access and stamps sends and receives with `HostTimeClock`. Pass LAN reference authority only for the DJ app's embedded helper. Reset the clock on wake and create a fresh session after closing the socket.
 
+While joined it accepts a validated `program.stream` descriptor when its epoch is newer than the current one. The descriptor is cleared on disconnect and survives a clock reset on the same connection.
+
 - **Tests:** [`SpeakerSessionTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/SpeakerSessionTests.swift), mirrored in Kotlin.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/SpeakerPlanningState.swift`](Packages/ProjXCore/Sources/ProjXCore/SpeakerPlanningState.swift)
@@ -187,6 +189,8 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramDatagram.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramDatagram.swift)
 
 `ProgramDatagram.parse` validates the binary header and exposes the Opus payload, sequence and both reference-clock instants. `ProgramDatagramBuffer` wraps `ProgramFrameBuffer` and admits only packets from its configured stream epoch.
+
+`ProgramStream` validates the [control announcement](../docs/PROTOCOL.md#program-stream-announcement). `makeBuffer(startingAt:)` anchors a fresh buffer at the first intended slot at or beyond the announced sequence. The [shared announcement vectors](../docs/program-stream-vectors.tsv) cover exact sequences and header validation.
 
 - **Tests:** [`ProgramDatagramTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramDatagramTests.swift) checks the [shared byte vectors](../docs/program-datagram-vectors.tsv), epoch resets and the two timing inputs through delivery measurement and the playback deadline.
 
@@ -260,7 +264,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
-3. **Playback and the delivery bound.** Configure `ProgramDatagramBuffer` from the stream's epoch announcement, feed it network packets, decode Opus and schedule ready frames on the hardware clock. Drive the audio engine's concealment and fades from `PlaybackGapTracker`. Feed finalized arrival times into `DeliveryWindowEstimator` and report the resulting window minimum (§10.2).
+3. **Playback and the delivery bound.** Create the buffer from `SpeakerSession.programStream`, feed it network packets, decode Opus and schedule ready frames on the hardware clock. Drive the audio engine's concealment and fades from `PlaybackGapTracker`. Feed finalized arrival times into `DeliveryWindowEstimator` and report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On iOS: CoreBluetooth L2CAP channels, `NSBluetoothAlwaysUsageDescription`, and a background mode check (a backgrounded relay may be suspended).
 6. **Calibration capture (§7).** Capture and detect microphone probes, pass measured arrivals and route data to `AcousticRanging`, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute` for the output check. Its measured latency can replace a bad self-announce through the native estimator.

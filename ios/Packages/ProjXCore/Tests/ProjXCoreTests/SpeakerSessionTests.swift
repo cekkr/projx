@@ -227,6 +227,36 @@ struct SpeakerSessionTests {
         #expect(session.playablePlan == nil)
     }
 
+    @Test func acceptsOnlyNewProgramEpochsWhileJoined() throws {
+        let stream: [String: Any] = [
+            "v": 0, "type": "program.stream", "epoch": 7, "firstSequence": "99",
+            "opusHead": "4f707573486561640101380180bb0000000000",
+        ]
+        var session = try #require(SpeakerSession(sessionCode: "ABC234", usesLanReference: true))
+        session.receive(welcome, atNanos: 0)
+        session.receive(stream, atNanos: 0)
+        #expect(session.programStream == nil)
+        session.receive(joined, atNanos: 0)
+        session.receive(changing(stream, "epoch", to: true), atNanos: 0)
+        session.receive(changing(stream, "firstSequence", to: 99), atNanos: 0)
+        #expect(session.programStream == nil)
+        session.receive(stream, atNanos: 0)
+        let initial = try #require(session.programStream)
+        #expect(initial.epoch == 7)
+        #expect(initial.makeBuffer(startingAt: 98) == nil)
+        #expect(initial.makeBuffer(startingAt: 800)?.nextSequence == 800)
+        session.receive(changing(stream, "firstSequence", to: "1"), atNanos: 0)
+        session.receive(changing(stream, "epoch", to: 6), atNanos: 0)
+        #expect(session.programStream == initial)
+
+        session.receive(changing(stream, "epoch", to: 8), atNanos: 0)
+        #expect(session.programStream?.makeBuffer(startingAt: 99)?.epoch == 8)
+        session.resetClock()
+        #expect(session.programStream?.epoch == 8)
+        session.receive(["v": 0, "type": "session.closed", "sessionCode": "ABC234", "reason": "host_left"], atNanos: 0)
+        #expect(session.programStream == nil)
+    }
+
     private func planningState(_ state: String, _ version: Int64) -> [String: Any] {
         ["type": "acoustic.state", "v": 0, "state": state, "planVersion": version]
     }

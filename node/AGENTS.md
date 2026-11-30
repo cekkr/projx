@@ -11,6 +11,7 @@ It provides:
 
 - session rendezvous with 6-character codes;
 - peer signaling and a control-message relay between the DJ and speakers;
+- host-authorized Opus configuration and stream-epoch announcements, with a snapshot for late joiners;
 - a clock-probe responder;
 - fan-out of the DJ's binary audio frames to speakers;
 - spatial-alignment planning ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): by default it collects members' reports, solves their common delays and band gains (masking, the relay guard, lowering, and level regulation), and sends each member its plan. In host-planner sessions it only forwards.
@@ -122,6 +123,7 @@ Process entry.
   - `acousticFromMember`: reports and acks go to the session's planner, or are forwarded to the host with `from` when the host plans (the host itself gets `forbidden`).
   - `alignmentFromHost`: only the host of a host-planner session may send `acoustic.plan` or `acoustic.state`. The helper advertises state forwarding as `session.created.speakerState`, checks the target is a speaker in the session, and sends only the validated fields to that recipient.
   - `relay`: a speaker may address only `"host"` or the host id. The host may address `"all"` or a speaker id; otherwise `unknown_peer`.
+  - `program.stream` requires the host and a strictly increasing epoch in either planner mode. It publishes the current configuration to speakers and replays it immediately after `session.joined`.
   - `fanOutAudio`: binary frames from the host only, skipping speakers above `maxBufferedBytes` (counted in `droppedFrames`).
   - `leave`: when the host leaves, remaining members get `session.closed`. Otherwise `session.peers` is re-broadcast.
   - Heartbeat interval: ping/pong liveness; `unref()`'d and cleared on WebSocket server close.
@@ -135,6 +137,7 @@ Process entry.
 
 - **Key symbols:**
   - `create` (the host is the first member; records the effective `planner`).
+  - Each live session holds its latest validated `programStream` descriptor. `list()` omits it.
   - `join` (the speaker role; enforces `maxPeersPerSession`).
   - `leave` (a host leaving removes everyone and returns `closed: true`).
   - `sessionOf` and `sessionCount`.
@@ -151,6 +154,7 @@ Wire types and validation.
   - `ClientMessage`, `ServerMessage`, and `ErrorCode` unions.
   - `parseClientMessage(text)`: never throws. It checks JSON, the object shape, `v`, and each type's fields, uppercases and validates session codes, requires `t0` to be a safe integer, defaults `session.create`'s `planner` to `helper`, and validates `acoustic.*` bodies with the `spatial` parsers.
   - `encode(message)` adds `v`. `parseSpeakerPlanningState` validates the `acoustic.state` body. `speakerPlanningState` projects a host status entry to the private state, plan version and optional lighter-program marker.
+  - `parseProgramStream` validates the epoch, canonical 64-bit sequence string and the fixed mono Opus header, and copies only those fields. The DJ app also uses it at the IPC boundary.
   - `isSessionCode`.
 - **Tests:** [`test/protocol.test.ts`](test/protocol.test.ts).
 
@@ -207,6 +211,7 @@ End-to-end suite. It starts a helper on port 0 with a deterministic clock and dr
 
 - **Covers:** `/health`, 404, an occupied port and cleanup after a failed bind, create/join/peers (and the `sessions()` snapshot), the in-process `plannerStatus` matching the last `acoustic.status`, unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
 - The speaker-state tests cover a late transition and recovery on the same accepted plan version, per-speaker privacy, rejection of malformed flags, and forwarding limited to the session host in host-planner mode.
+- The program-stream test covers updates, stale epochs, authorization, late-join replay and separation between parties in both planner modes. [`test/protocol.test.ts`](test/protocol.test.ts) checks the [shared announcement vectors](../docs/program-stream-vectors.tsv).
 
 ### [`test/spatial.test.ts`](test/spatial.test.ts)
 
@@ -232,7 +237,7 @@ Cloud deployment (not yet verified): install production dependencies for this wo
 - No authentication or session secrets: anyone who knows a session code can join. Add tokens before any public deployment.
 - No rate limiting or connection caps per IP address.
 - No TLS in-process (use a proxy). No mDNS/Bonjour advertisement for LAN mode.
-- Audio frames are opaque. No codec, sequencing, or presentation timestamps are defined yet (planned in `PROTOCOL.md`).
+- The legacy WebSocket fan-out treats binary frames as opaque. The [program datagram format](../docs/PROTOCOL.md#program-datagram-v1) and reliable stream announcements are defined. A media transport for those datagrams remains planned.
 - Embedded LAN sessions use the DJ clock. Cloud timing authority and scheduling plan activation remain open ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)).
 - The planner's cost grows with members and observations (at most 32 per report). The simulator's countryside (400 members, about 2 400 microphone points) solves in about 4 s over about 300 passes, after three changes made for it: microphone points eliminated before the windows are enforced (the cold solver needed over ten minutes: thousands of cold conjugate-gradient solves of 1 800 unknowns, one per pinned speaker), warm starts, and separate conflicts lowered in parallel. The simulator's plain (502 members within 1 km) takes about 10 s per plan; level regulation adds well under a second (with and without it the countryside plans in about 4 s). There is no per-session CPU budget yet.
 - Sessions do not survive a helper restart, and there is no horizontal scaling: one process holds all sessions.

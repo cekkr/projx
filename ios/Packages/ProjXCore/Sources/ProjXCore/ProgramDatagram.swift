@@ -1,5 +1,29 @@
 import Foundation
 
+/// Reliable decoder configuration for one program epoch (PROTOCOL §10.4).
+public struct ProgramStream: Sendable, Equatable {
+    public let epoch: UInt32
+    public let firstSequence: Int64
+    public let opusHead: String
+
+    static func parse(_ fields: [String: Any]) -> Self? {
+        guard let wireEpoch = SpeakerPlan.integer(fields["epoch"]),
+              let epoch = UInt32(exactly: wireEpoch), epoch > 0,
+              let wireSequence = fields["firstSequence"] as? String, wireSequence.utf8.count <= 19,
+              let firstSequence = Int64(wireSequence), firstSequence >= 0, String(firstSequence) == wireSequence,
+              let opusHead = fields["opusHead"] as? String, opusHead.utf8.count == 38,
+              opusHead.wholeMatch(of: /4f707573486561640101[0-9a-f]{12}000000/) != nil
+        else { return nil }
+        return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead)
+    }
+
+    /// Late joiners may start at a later slot of the same epoch.
+    public func makeBuffer(startingAt sequence: Int64) -> ProgramDatagramBuffer? {
+        guard sequence >= firstSequence else { return nil }
+        return ProgramDatagramBuffer(epoch: epoch, firstSequence: sequence)
+    }
+}
+
 /// One raw Opus frame and its two reference-clock positions (PROTOCOL §10.4).
 public struct ProgramDatagram: Sendable, Equatable {
     private static let format: UInt32 = 0x5058_4101

@@ -7,6 +7,7 @@ import {
   SESSION_CODE_LENGTH,
   type ErrorCode,
   type PeerSummary,
+  type ProgramStream,
   type Role,
 } from './protocol.ts';
 
@@ -17,6 +18,7 @@ export interface Session {
   readonly planner: PlannerKind;
   /** Members in join order; the host is always first. */
   readonly members: Map<string, PeerSummary>;
+  programStream?: ProgramStream;
 }
 
 /** Plain copy of a session, detached from the registry's live state. */

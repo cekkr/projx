@@ -74,7 +74,10 @@ struct ProgramDatagramTests {
         )
         #expect(deadline == 2_110_000_001)
 
-        var reset = try #require(ProgramDatagramBuffer(epoch: 8, firstSequence: 100))
+        let resetStream = try #require(ProgramStream.parse([
+            "epoch": 8, "firstSequence": "99", "opusHead": "4f707573486561640101380180bb0000000000",
+        ]))
+        var reset = try #require(resetStream.makeBuffer(startingAt: 100))
         let staleEpoch = reset.offer(ordinary)
         let newEpoch = reset.offer(resetFrame)
         let current = reset.takeNext()
@@ -83,9 +86,24 @@ struct ProgramDatagramTests {
         #expect(current?.payload == Data([0xfb, 1, 0xff]))
     }
 
-    private func vectors() throws -> [[Substring]] {
+    @Test func sharedProgramStreamVectors() throws {
+        for fields in try vectors("program-stream-vectors.tsv") {
+            let epoch = try #require(Double(fields[1]))
+            let stream = ProgramStream.parse(["epoch": epoch, "firstSequence": String(fields[2]), "opusHead": String(fields[3])])
+            if fields[4] == "reject" {
+                #expect(stream == nil, Comment(rawValue: String(fields[0])))
+            } else {
+                let accepted = try #require(stream)
+                #expect(accepted.epoch == UInt32(fields[1]))
+                #expect(accepted.firstSequence == Int64(fields[2]))
+                #expect(accepted.opusHead == fields[3])
+            }
+        }
+    }
+
+    private func vectors(_ name: String = "program-datagram-vectors.tsv") throws -> [[Substring]] {
         let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
-        let text = try String(contentsOf: repo.appending(path: "docs/program-datagram-vectors.tsv"), encoding: .utf8)
+        let text = try String(contentsOf: repo.appending(path: "docs/\(name)"), encoding: .utf8)
         return text.split(whereSeparator: \.isNewline).dropFirst().map { $0.split(separator: "\t") }
     }
 

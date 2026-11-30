@@ -215,6 +215,37 @@ class SpeakerSessionTest {
         assertNull(session.playablePlan)
     }
 
+    @Test
+    fun acceptsOnlyNewProgramEpochsWhileJoined() {
+        val stream = mapOf(
+            "v" to 0, "type" to "program.stream", "epoch" to 7, "firstSequence" to "99",
+            "opusHead" to "4f707573486561640101380180bb0000000000",
+        )
+        val session = requireNotNull(SpeakerSession.start("ABC234", usesLanReference = true))
+        session.receive(welcome, atNanos = 0)
+        session.receive(stream, atNanos = 0)
+        assertNull(session.programStream)
+        session.receive(joined, atNanos = 0)
+        session.receive(stream + ("epoch" to true), atNanos = 0)
+        session.receive(stream + ("firstSequence" to 99), atNanos = 0)
+        assertNull(session.programStream)
+        session.receive(stream, atNanos = 0)
+        val initial = requireNotNull(session.programStream)
+        assertEquals(7L, initial.epoch)
+        assertNull(initial.makeBuffer(startingAt = 98))
+        assertEquals(800L, initial.makeBuffer(startingAt = 800)?.nextSequence)
+        session.receive(stream + ("firstSequence" to "1"), atNanos = 0)
+        session.receive(stream + ("epoch" to 6), atNanos = 0)
+        assertEquals(initial, session.programStream)
+
+        session.receive(stream + ("epoch" to 8), atNanos = 0)
+        assertEquals(8L, session.programStream?.makeBuffer(startingAt = 99)?.epoch)
+        session.resetClock()
+        assertEquals(8L, session.programStream?.epoch)
+        session.receive(mapOf("v" to 0, "type" to "session.closed", "sessionCode" to "ABC234", "reason" to "host_left"), atNanos = 0)
+        assertNull(session.programStream)
+    }
+
     private fun planningState(state: String, version: Long) =
         mapOf("type" to "acoustic.state", "v" to 0, "state" to state, "planVersion" to version)
 

@@ -101,6 +101,7 @@ Client → helper:
 | `session.leave` | none | Leaves. Replies `session.left`. If the host leaves, the session closes. |
 | `clock.probe` | `t0` (integer ns, sender's clock) | Replies `clock.reply` with `t1`/`t2` on the helper clock. |
 | `relay` | `to`, `payload` (object) | Forwards `{ type: "relay", from, payload }`. A speaker may address only `"host"` or the host's peer id. The host may address a speaker's peer id or `"all"`. |
+| `program.stream` | `epoch`, `firstSequence`, `opusHead` (§10.4) | Host only, in either planner mode. Send only when `session.created.programStream` is true. The helper keeps and forwards the latest valid announcement to speakers in the session. A non-increasing epoch is `bad_message`. |
 | *(binary frame)* | audio bytes | Host only. Forwarded unchanged to every speaker. A speaker whose send buffer exceeds 1 MiB misses that frame (counted in `/health`). |
 | `acoustic.report` | §9.3 fields | Any member. Helper planner: replaces the member's previous report and schedules a solve. Host planner: forwarded to the host with `from`; the host itself gets `forbidden`. |
 | `acoustic.ack` | `version`, `accepted`, `reason?` (§9.5) | Any member. Helper planner: recorded in `acoustic.status`. Host planner: forwarded to the host with `from`; the host itself gets `forbidden`. |
@@ -110,13 +111,14 @@ Client → helper:
 Helper → client:
 
 - `welcome` `{ peerId, protocolVersion }`: first message on every connection.
-- `session.created` `{ sessionCode, peerId, planner, speakerState? }`: `planner` is the effective planner (§9.1). `speakerState: true` advertises support for forwarding the host's speaker state updates. Missing means the host continues with plans and acknowledgements.
+- `session.created` `{ sessionCode, peerId, planner, speakerState?, programStream? }`: `planner` is the effective planner (§9.1). `speakerState: true` advertises support for forwarding the host's speaker state updates. Missing means the host continues with plans and acknowledgements. `programStream: true` advertises support for program announcements.
 - `session.joined` `{ sessionCode, peerId, hostPeerId }`
 - `session.peers` `{ sessionCode, peers: [{ peerId, role, name }] }`: sent to every member after each membership change. The host is listed first.
 - `session.left` `{ sessionCode }`
 - `session.closed` `{ sessionCode, reason: "host_left" }`
 - `clock.reply` `{ t0, t1, t2 }`: each wire timestamp must be a safe JSON integer (absolute value below 2⁵³). `t0` is echoed verbatim. A probing client stamps `t3` at receipt, accepts a reply only for its current outstanding `t0` on the same connection, and discards expired or already consumed replies. A client whose local clock exceeds the safe wire range can subtract a fixed local origin before sending `t0` and use the same origin for `t3` during that exchange.
 - `relay` `{ from, payload }`
+- `program.stream` `{ epoch, firstSequence, opusHead }`: sent to current speakers on each accepted announcement and to a late joiner immediately after `session.joined` if an announcement exists. Older speakers can ignore it.
 - `acoustic.plan` §9.5 fields: the recipient's own plan entry, from the helper planner or forwarded from the host.
 - `acoustic.state` `{ state, planVersion, bandLimited? }`: the recipient's own planner state, sent after plans on the ordered control connection and also when the state changes without a new plan. `state` uses the same names as `acoustic.status`. `planVersion` is the recipient's last published plan version, or zero before its first plan. `bandLimited: true` is present only for a playing state on the lighter program. The helper sends changed snapshots only, including silence, and omits peer ids and host telemetry. Older speakers can ignore this message.
 - `acoustic.report` `{ from, …§9.3 fields }` and `acoustic.ack` `{ from, version, accepted, reason? }`: to the host of a host-planner session.
@@ -274,7 +276,7 @@ Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid
 
 ## 10. Delay budget, live zone, and hybrid delivery — Planned (planner side implemented)
 
-Status: the planner's side (`late`, `wavefront`, and the relay field's `relay`, §9.4 and §10.5) is implemented in the helper and the DJ app. The DJ app can produce local Opus packets from its PA mix, and the program datagram format (§10.4) has a DJ writer and native readers. Both native cores implement delivery measurements, packet ordering, the frame deadline check (§4) and gap decisions. The transport and audio-engine wiring remain **Planned**. The [simulator](../simulator/AGENTS.md) prototypes the delivery rules with 130 phones (its festival scene) and 200 devices over 3 km (its countryside scene), and records its findings.
+Status: the planner's side (`late`, `wavefront`, and the relay field's `relay`, §9.4 and §10.5) is implemented in the helper and the DJ app. The DJ app can produce local Opus packets from its PA mix, and the program datagram format (§10.4) has a DJ writer and native readers. The DJ, helper and native cores support reliable stream announcements. Both native cores implement delivery measurements, packet ordering, the frame deadline check (§4) and gap decisions. The transport and audio-engine wiring remain **Planned**. The [simulator](../simulator/AGENTS.md) prototypes the delivery rules with 130 phones (its festival scene) and 200 devices over 3 km (its countryside scene), and records its findings.
 
 A DJ cannot wait for the network: the PA plays the music the moment the DJ does. Speakers near it play later, when the PA's sound reaches them, which gives the network the time sound takes to travel. Beyond the PA's reach they relay around a plateau instead (§10.5), so no delay grows with the size of the party.
 
@@ -338,7 +340,19 @@ One datagram carries one 10 ms raw mono Opus packet. Integer fields use big-endi
 
 Reject unknown versions, wrong magic, invalid sizes, epoch zero, negative sequences and presentation instants earlier than capture. The reader checks framing and leaves Opus validation to the decoder. Use capture for delivery measurement and presentation for the playback deadline. The local encoder's undelayed output position (§10.2) needs timing corrections before it can supply these fields.
 
-The epoch belongs to one program in one party and increases on each encoder reset, without wrap. Configure the receiver's buffer from an announced epoch and first intended sequence. A packet can fill a slot only in that epoch. A reset starts a new buffer; media packets alone cannot reset it. The reliable path for announcing epochs and Opus decoder configuration, and the measurement of the two send-side clock positions, remain planned. The existing WebSocket relay still forwards its opaque binary frames unchanged.
+#### Program stream announcement
+
+Before sending packets for an encoder instance, the host announces its configuration on the reliable helper connection (§6). The DJ allocates a new epoch on each encoder start or reset. Epochs are ordered within a party and never wrap. The announcement describes one full program with 10 ms packets and 48 kHz mono decoded output.
+
+| Field | Encoding |
+| --- | --- |
+| `epoch` | JSON integer in 1–4,294,967,295, matching the datagram header |
+| `firstSequence` | Canonical decimal string for the encoder's first nonnegative signed 64-bit sequence. Zero is `"0"` and other values have no leading zeroes. |
+| `opusHead` | Exactly 38 lowercase hexadecimal digits for the 19-byte mono `OpusHead` version 1. The output gain and channel mapping family must be zero. The header's pre-skip describes the start of the epoch. |
+
+The helper keeps only the latest announcement in the owning session. A joined speaker accepts only a newer epoch and forgets it on connection teardown. On a new epoch the receiver starts a fresh decoder, packet buffer and gap state. It chooses the first sequence it intends to decode at or after `firstSequence`. A late joiner can start at a current slot of the announced epoch instead of waiting for expired slots. A packet can fill a slot only in the configured epoch. Media packets alone cannot change it.
+
+The live media transport and the measurement of the two send-side clock positions remain planned. The existing WebSocket relay still forwards its opaque binary frames unchanged.
 
 ### 10.5 The relay field: a plateau and waves beyond the PA's reach (P2P §57)
 

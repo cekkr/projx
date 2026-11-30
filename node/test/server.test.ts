@@ -11,8 +11,8 @@ type Message = Record<string, any>;
 interface TestPeer {
   send(message: Message): void;
   sendRaw(data: string | Uint8Array): void;
-  /** Next message of `type`, skipping others (for example `session.peers` broadcasts). */
-  next(type: string): Promise<Message | ArrayBuffer>;
+  /** Next message, or next of `type` if given. */
+  next(type?: string): Promise<Message | ArrayBuffer>;
   close(): void;
 }
 
@@ -51,7 +51,8 @@ async function connect(url = wsUrl): Promise<TestPeer & { peerId: string }> {
     async next(type) {
       const deadline = Date.now() + 2_000;
       for (;;) {
-        const index = inbox.findIndex((m) => (type === 'binary' ? m instanceof ArrayBuffer : (m as Message).type === type));
+        const index = type === undefined ? (inbox.length ? 0 : -1)
+          : inbox.findIndex((m) => type === 'binary' ? m instanceof ArrayBuffer : (m as Message).type === type);
         if (index >= 0) {
           return inbox.splice(index, 1)[0]!;
         }
@@ -165,6 +166,42 @@ describe('clock probes', () => {
     assert.ok(reply.t2 > reply.t1);
     peer.close();
   });
+});
+
+test('only the host announces streams, with late-join replay scoped to the party', async () => {
+  const { host, speaker, code, created } = await session();
+  const other = await session(wsUrl, 'host');
+  const late = await connect();
+  const stream = { type: 'program.stream', epoch: 7, firstSequence: '9007199254740993', opusHead: '4f707573486561640101380180bb0000000000' };
+  try {
+    assert.equal(created.programStream, true);
+    assert.equal(other.created.programStream, true);
+    speaker.send(stream);
+    assert.equal(((await speaker.next('error')) as Message).code, 'forbidden');
+    host.send({ ...stream, extra: 'discarded' });
+    assert.deepEqual(await speaker.next('program.stream'), { v: 0, ...stream });
+    for (const epoch of [7, 6]) {
+      host.send({ ...stream, epoch, firstSequence: '1' });
+      assert.equal(((await host.next('error')) as Message).code, 'bad_message');
+    }
+    late.send({ type: 'session.join', sessionCode: code });
+    assert.equal(((await late.next()) as Message).type, 'session.joined');
+    assert.deepEqual(await late.next(), { v: 0, ...stream });
+
+    const reset = { ...stream, epoch: 8, firstSequence: '22' };
+    host.send(reset);
+    for (const peer of [speaker, late]) assert.deepEqual(await peer.next('program.stream'), { v: 0, ...reset });
+    late.send({ type: 'session.leave' });
+    await late.next('session.left');
+    late.send({ type: 'session.join', sessionCode: code });
+    await late.next('session.joined');
+    assert.deepEqual(await late.next('program.stream'), { v: 0, ...reset });
+    const otherStream = { ...stream, epoch: 1 };
+    other.host.send(otherStream);
+    assert.deepEqual(await other.speaker.next('program.stream'), { v: 0, ...otherStream });
+  } finally {
+    for (const peer of [host, speaker, late, other.host, other.speaker]) peer.close();
+  }
 });
 
 describe('relay', () => {

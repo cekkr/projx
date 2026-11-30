@@ -7,7 +7,7 @@ import { networkInterfaces } from 'node:os';
 import WebSocket from 'ws';
 import { createHelperServer, WEBSOCKET_PATH, type HelperServer } from 'projx-node-helper/app';
 import { DEFAULT_CONFIG } from 'projx-node-helper/config';
-import { isSessionCode, PROTOCOL_VERSION } from 'projx-node-helper/protocol';
+import { isSessionCode, parseProgramStream, PROTOCOL_VERSION } from 'projx-node-helper/protocol';
 import {
   acceptPlan,
   AcousticPlanner,
@@ -146,6 +146,8 @@ export class PartyService {
   #receiveClockReply: ((reply: Record<string, unknown>, received: bigint) => void) | undefined;
   /** This app's peer id in the session. */
   #selfId: string | undefined;
+  #supportsProgramStream = false;
+  #programEpoch = 0;
   /** Host-planner sessions only. */
   #planner: AcousticPlanner | undefined;
   #forwardsSpeakerState = false;
@@ -167,6 +169,20 @@ export class PartyService {
   onStatus(listener: (status: PartyStatus) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** Queues a decoder configuration on the current host connection and returns its new epoch. */
+  announceProgramStream(hostPeerId: unknown, firstSequence: unknown, opusHead: unknown): number | null {
+    const socket = this.#socket;
+    if (this.#status.state !== 'live' || !this.#selfId || hostPeerId !== this.#selfId || socket?.readyState !== WebSocket.OPEN) {
+      throw new Error('The program announcement does not belong to the live party');
+    }
+    const stream = parseProgramStream({ epoch: this.#programEpoch + 1, firstSequence, opusHead });
+    if (!stream) throw new Error('Invalid program stream configuration or exhausted epochs');
+    if (!this.#supportsProgramStream) return null;
+    socket.send(encode({ type: 'program.stream', ...stream }));
+    this.#programEpoch = stream.epoch;
+    return stream.epoch;
   }
 
   async start(mode: PartyMode): Promise<PartyStatus> {
@@ -283,6 +299,7 @@ export class PartyService {
           case 'session.created':
             if (sessionCode || !peerId || message.peerId !== peerId || typeof message.sessionCode !== 'string' || !isSessionCode(message.sessionCode)) return;
             sessionCode = message.sessionCode;
+            this.#supportsProgramStream = message.programStream === true;
             cleanHandshake();
             // A helper that predates planning, or has it turned off, leaves the planning to the host.
             this.#startAlignment(socket, peerId, message.planner === 'helper' ? 'helper' : 'host', message.speakerState === true);
@@ -498,6 +515,8 @@ export class PartyService {
     this.#stopClockProbes = undefined;
     this.#receiveClockReply = undefined;
     this.#stopPlanning();
+    this.#supportsProgramStream = false;
+    this.#programEpoch = 0;
     const socket = this.#socket;
     this.#socket = undefined;
     const helper = this.#helper;

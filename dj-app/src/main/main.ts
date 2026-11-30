@@ -89,6 +89,10 @@ function registerIpc(): void {
     assertTrustedSender(event);
     return party.status;
   });
+  ipcMain.handle(IPC.programStream, (event, hostPeerId: unknown, firstSequence: unknown, opusHead: unknown) => {
+    assertTrustedSender(event);
+    return party.announceProgramStream(hostPeerId, firstSequence, opusHead);
+  });
   party.onStatus((status) => {
     for (const window of BrowserWindow.getAllWindows()) {
       window.webContents.send(IPC.partyStatusChanged, status);

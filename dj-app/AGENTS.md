@@ -12,6 +12,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
   - For a LAN party that plays through this app, Network shows the audio hardware clock's link to the DJ reference and Chromium's output latency estimate.
   - An on-demand local encoder produces 10 ms mono Opus packets from the PA mix with undelayed LAN clock timestamps. The Electron smoke test runs this path.
   - The program datagram writer can package the codec output when given its stream epoch and both reference-clock instants. The smoke test serializes, parses and decodes real packets with test timing values.
+  - An explicit encoder consumer can announce its decoder configuration. `PartyService` allocates an epoch and sends the metadata to a helper that advertises support.
   - Live session code, join URLs, the graph-js network view, a speaker-state overview with the longest planned delay, and an expandable speaker list with each speaker's alignment.
   - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay, unless the DJ set plays through this computer.
   - The DJ set through this computer ([`PROTOCOL.md` §10.7](../docs/PROTOCOL.md#107-the-dj-zone-look-ahead-the-booth-link-the-band-limited-program--planner-side-implemented)): with a look-ahead chosen in Network (up to 0.1–0.5 s), every input is mixed into a delay line to this computer's output, the PA's window becomes `{0, look-ahead}`, the planner makes it wait only as long as its nearest speakers need, and the delay line moves to each accepted delay along the §9.6 ramp. The DJ's headphones and the mixer's booth out stay live. Off by default (the mixer drives the DJ set).
@@ -98,7 +99,7 @@ esbuild bundles five entries: main (CJS, `electron` external, plus `ws`'s option
 
 The IPC contract.
 
-- `IPC` channel names, including `clock:probe` with a `DjClockReply` of two main-process clock timestamps.
+- `IPC` channel names, including `clock:probe` with a `DjClockReply` of two main-process clock timestamps and `program:stream` for the live host's Opus descriptor.
 - `PartyMode` (`lan` + port | `remote` + URL, each with an optional `planner` and `djSetLookaheadMs`, at most `MAX_DJ_SET_LOOKAHEAD_MS` 500), `PlannerChoice`, `PartyState`, `PartyStatus` (with `alignment`, and `djSet`: the look-ahead and the delay of the last plan the PA accepted, null when the mixer drives the DJ set), `AlignmentStatus`, `SpeakerAlignment`, `PartyPeer`, `AppInfo`, and `SmokeReport`.
 - `DjApi`: the `window.projxDj` shape.
 - `idleStatus()`.
@@ -112,7 +113,7 @@ The contract has no Node or DOM references.
   - `serveAppProtocol`: reads files via `resolveAppFile` and adds `SECURITY_HEADERS`.
   - `restrictPermissions`: permission request and check handlers.
   - `assertTrustedSender`.
-  - `registerIpc`: app info, local clock probe, party start/stop/status, and status broadcast.
+  - `registerIpc`: app info, local clock probe, party start/stop/status, program announcements, and status broadcast.
   - `registerSmokeHarness`: forwards the renderer console, exits with code 0 (pass), 1 (fail), 2 (timeout after 30 s), or 3 (renderer crash).
   - `createWindow`: hidden until `ready-to-show`; never shown in the smoke test.
   - `web-contents-created` navigation guards.
@@ -147,6 +148,7 @@ Pure protocol helpers.
   - `#applyOwnPlan`: `acceptPlan` against the party's PA report, then the acknowledgement (to the helper, or to the local planner), and `djSet.delayMs` for the renderer.
   - `#schedulePlanning`: host-planner sessions only; solves at the planner's `dueAt()` with a monotonic `process.hrtime` clock.
   - `#publishHostAlignment` updates the DJ's view and sends changed per-speaker state after the plans when the helper advertised `session.created.speakerState`. Older helpers receive the existing plan messages.
+  - `announceProgramStream` validates the live host peer id, the first sequence and the Opus header. It allocates a strictly increasing epoch per party and sends `program.stream` when the helper advertised support. An encoder consumer calls `projxDj.program.announceStream` on start or reset.
   - `parsePartyMode(unknown)`: IPC validation; the port is 0–65535, URLs must be `ws:`/`wss:`, `planner` is `helper` (default) or `host`, and `djSetLookaheadMs` an integer 0–500 (default 0).
   - `plannerOptions`: planner tuning for this app's planner and the embedded helper's (tests set no debounce).
 - **Tests:** [`test/party.test.ts`](test/party.test.ts) covers the look-ahead with both planners, LAN joins and clock probes across restarts, remote clock diagnostics and expiry, helper loss, protocol-version mismatch, an unreachable helper followed by a retry, stop during startup and alignment in both planner modes.
@@ -277,7 +279,7 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 6. The speaker overview shows equalized ready counts and chips, six last-planned gains in the inspector, and pending relay acknowledgement; it counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
 7. The DJ set through this computer: its delay line, a ramp to 145 ms scheduled over §9.6's limit (271.9 s), and silence after cancelling a pending output start. The smoke test covers output selection, a failed route and default recovery, simulated route loss, and the real hardware clock mapping through IPC. The Network panel shows the LAN reference and a remote measurement and clears an unavailable measurement.
 8. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar, two f64 lanes, four f32 lanes) and on WebGPU (`projx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the four timings. A second line times one equalizer fit's batch (144 values on a 2048-sample window) on four f32 lanes and as a WebGPU round trip. A third runs the component equalizer over 10 s of music-like sound three ways (the stream; `equalizeBatch` with WebAssembly values, which must be bit-identical; with WebGPU values, whose band levels must agree within 0.1 dB and output within 1e-2 of its RMS), with the timings, and a GPU round trip's floor. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
-9. The live PA mix produces decodable 10 ms Opus packets with LAN-clock timestamps and source levels. Stopping the PA ends the stream. A separate 44.1 kHz input test verifies 48 kHz Opus output and keeps the frame positions across an input gap.
+9. The live PA mix produces decodable 10 ms Opus packets with LAN-clock timestamps and source levels. Stopping the party ends the stream. A separate 44.1 kHz input test verifies 48 kHz Opus output and keeps the frame positions across an input gap. Both checks send the encoder's real `OpusHead` over the announcement IPC and use a new epoch on each start and reset.
 
 ### [`tsconfig.main.json`](tsconfig.main.json), [`tsconfig.renderer.json`](tsconfig.renderer.json), [`tsconfig.worklet.json`](tsconfig.worklet.json), [`tsconfig.worker.json`](tsconfig.worker.json)
 
@@ -318,7 +320,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 The speaker overview is implemented (2026-09-27): acknowledged plans are "Ready to play", silent and unsuccessful states have separate counts, the longest planned delay is shown, and individual chips expand on demand. Infeasible plans are labelled "Cannot align" because infeasibility can also mean an incompatible window or non-convergence, not only exceeding the budget. Verified with 19 DJ tests/typechecks, the Electron smoke test and a 900 px browser review of 130 simulated speaker states without horizontal overflow. Native shells were not rerun for the shared mobile changes.
 
-1. **Transmission (§10).** Use the local 10 ms Opus producer and program datagram writer with the future datagram transport (WebTransport or WebRTC data channels). Measure capture and presentation with codec delay and a clock anchor that tracks drift. Signal stream resets and their decoder configuration on the reliable control path. At the simulated festival, the Bluetooth mesh with datagrams reduced freezes from 15.0 s per phone-minute on TCP to 0.74 s.
+1. **Transmission (§10).** Connect the local 10 ms Opus producer, program datagram writer and reliable announcement path to the future datagram transport (WebTransport or WebRTC data channels). Measure capture and presentation with codec delay and a clock anchor that tracks drift. At the simulated festival, the Bluetooth mesh with datagrams reduced freezes from 15.0 s per phone-minute on TCP to 0.74 s.
 2. **The DJ set's output.** Output selection and a LAN clock mapping are implemented. Measure the selected PA route with a loopback chirp (§7) before using its latency in the delivery model. The first look-ahead ramps for minutes (§9.6). The DJ set's cone remains the appointment field's reference (P2P §56).
 3. **Show equalization — implemented (2026-10-09).** Optional `bandGainDb` and `equalized` in host status (§6) carry the last plan's gains and whether the planner cut supported bands, with both planner modes. Acknowledged playing speakers are counted as "Ready · equalized" separately from "Ready to play"; chips mark equalization, and the connection inspector lists six last-planned gains. Unsupported bands and the lighter program's omitted bands alone do not count. Older helpers keep their existing display; pending or rejected plans never count as ready.
 4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).

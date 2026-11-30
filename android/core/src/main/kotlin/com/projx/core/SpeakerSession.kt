@@ -1,7 +1,7 @@
 package com.projx.core
 
 /**
- * The speaker's control messages on one helper connection (PROTOCOL §2, §6 and §9).
+ * The speaker's control messages on one helper connection (PROTOCOL §2, §6, §9 and §10).
  * The transport serializes calls, decodes complete text frames and supplies monotonic timestamps.
  */
 class SpeakerSession private constructor(
@@ -21,6 +21,8 @@ class SpeakerSession private constructor(
     var acceptedPlan: SpeakerPlan? = null
         private set
     var plannerState: SpeakerPlanningState? = null
+        private set
+    var programStream: ProgramStream? = null
         private set
     private var capabilities: SpeakerCapabilities? = null
 
@@ -90,6 +92,11 @@ class SpeakerSession private constructor(
                     plannerState = state
                 }
             }
+            "program.stream" -> {
+                if (phase != Phase.JOINED) return null
+                val stream = ProgramStream.parse(fields) ?: return null
+                if (stream.epoch > (programStream?.epoch ?: 0)) programStream = stream
+            }
         }
         return null
     }
@@ -114,6 +121,7 @@ class SpeakerSession private constructor(
         hostPeerId = null
         acceptedPlan = null
         plannerState = null
+        programStream = null
         capabilities = null
         resetClock()
     }

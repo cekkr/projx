@@ -20,6 +20,10 @@ const api: DjApi = {
       return () => ipcRenderer.removeListener(IPC.partyStatusChanged, handler);
     },
   },
+  program: {
+    announceStream: (hostPeerId, firstSequence, opusHead) =>
+      ipcRenderer.invoke(IPC.programStream, hostPeerId, firstSequence, opusHead),
+  },
   smoke: {
     report: (report) => ipcRenderer.send(IPC.smokeReport, report),
   },

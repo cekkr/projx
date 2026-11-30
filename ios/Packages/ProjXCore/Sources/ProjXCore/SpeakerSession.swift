@@ -1,6 +1,6 @@
 import Foundation
 
-/// The speaker's control messages on one helper connection (PROTOCOL §2, §6 and §9).
+/// The speaker's control messages on one helper connection (PROTOCOL §2, §6, §9 and §10).
 /// The transport serializes calls, decodes complete text frames and supplies monotonic timestamps.
 public struct SpeakerSession: Sendable {
     public enum Phase: Sendable {
@@ -20,6 +20,7 @@ public struct SpeakerSession: Sendable {
     public private(set) var joinErrorCode: String?
     public private(set) var acceptedPlan: SpeakerPlan?
     public private(set) var plannerState: SpeakerPlanningState?
+    public private(set) var programStream: ProgramStream?
     private var capabilities: SpeakerCapabilities?
 
     /// The accepted plan can be used only while the latest planner snapshot permits it.
@@ -90,6 +91,10 @@ public struct SpeakerSession: Sendable {
                state.planVersion >= max(plannerState?.planVersion ?? 0, acceptedPlan?.version ?? 0) {
                 plannerState = state
             }
+        case "program.stream":
+            if phase == .joined, let stream = ProgramStream.parse(fields), stream.epoch > (programStream?.epoch ?? 0) {
+                programStream = stream
+            }
         default:
             break
         }
@@ -118,6 +123,7 @@ public struct SpeakerSession: Sendable {
         hostPeerId = nil
         acceptedPlan = nil
         plannerState = nil
+        programStream = nil
         capabilities = nil
         resetClock()
     }

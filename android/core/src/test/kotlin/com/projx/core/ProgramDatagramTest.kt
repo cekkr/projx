@@ -76,7 +76,10 @@ class ProgramDatagramTest {
         )
         assertEquals(2_110_000_001L, deadline)
 
-        val reset = requireNotNull(ProgramDatagramBuffer.start(8, 100))
+        val resetStream = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 8, "firstSequence" to "99", "opusHead" to "4f707573486561640101380180bb0000000000",
+        )))
+        val reset = requireNotNull(resetStream.makeBuffer(startingAt = 100))
         assertFalse(reset.offer(ordinary))
         assertTrue(reset.offer(resetFrame))
         val current = requireNotNull(reset.takeNext())
@@ -84,8 +87,23 @@ class ProgramDatagramTest {
         assertArrayEquals(byteArrayOf(0xfb.toByte(), 1, 0xff.toByte()), current.payload)
     }
 
-    private fun vectors(): List<List<String>> =
-        File("../../docs/program-datagram-vectors.tsv").readLines().drop(1).map { it.split('\t') }
+    @Test
+    fun sharedProgramStreamVectors() {
+        for ((name, epoch, firstSequence, opusHead, expected) in vectors("program-stream-vectors.tsv")) {
+            val stream = ProgramStream.parse(mapOf("epoch" to epoch.toDouble(), "firstSequence" to firstSequence, "opusHead" to opusHead))
+            if (expected == "reject") {
+                assertNull(name, stream)
+            } else {
+                val accepted = requireNotNull(stream) { name }
+                assertEquals(name, epoch.toLong(), accepted.epoch)
+                assertEquals(name, firstSequence.toLong(), accepted.firstSequence)
+                assertEquals(name, opusHead, accepted.opusHead)
+            }
+        }
+    }
+
+    private fun vectors(name: String = "program-datagram-vectors.tsv"): List<List<String>> =
+        File("../../docs/$name").readLines().drop(1).map { it.split('\t') }
 
     private fun ordinaryDatagram(): ByteArray = bytes(vectors().first { it[0] == "ordinary-frame" }[1])
 

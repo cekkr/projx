@@ -43,7 +43,7 @@ async function waitFor(check: () => boolean | Promise<boolean>): Promise<boolean
   return false;
 }
 
-async function decodeProgramRms(packets: readonly ProgramPacket[]): Promise<number> {
+async function decodeProgramRms(packets: readonly ProgramPacket[], epoch: number): Promise<number> {
   const config = packets[0]?.decoderConfig;
   if (!config) throw new Error('No Opus decoder configuration was returned');
   let decoded = 0;
@@ -67,7 +67,7 @@ async function decodeProgramRms(packets: readonly ProgramPacket[]): Promise<numb
     for (const packet of packets) {
       // Exercise the transport format with distinct timing inputs. These offsets are test data.
       const frame = {
-        epoch: 1,
+        epoch,
         sequence: BigInt(packet.sequence),
         captureReferenceNanos: packet.referenceNanos - 15_000_000n,
         presentationReferenceNanos: packet.referenceNanos + 100_000_000n,
@@ -92,7 +92,15 @@ async function decodeProgramRms(packets: readonly ProgramPacket[]): Promise<numb
   }
 }
 
-async function verifyProgramGap(): Promise<boolean> {
+async function announceProgramStream(api: DjApi, hostPeerId: string, packet: Pick<ProgramPacket, 'sequence' | 'decoderConfig'>): Promise<number> {
+  if (!packet.decoderConfig || packet.decoderConfig.sampleRate !== 48_000) throw new Error('No 48 kHz Opus decoder configuration');
+  const opusHead = Array.from(packet.decoderConfig.description, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const epoch = await api.program.announceStream(hostPeerId, String(packet.sequence), opusHead);
+  if (epoch === null) throw new Error('The embedded helper did not advertise program announcements');
+  return epoch;
+}
+
+async function verifyProgramGap(api: DjApi, hostPeerId: string): Promise<boolean> {
   const sampleRate = 44_100;
   const buffer = createProgramBuffer(sampleRate);
   const writer = new ProgramBufferWriter(buffer);
@@ -123,8 +131,11 @@ async function verifyProgramGap(): Promise<boolean> {
     if (!await waitFor(() => packets.some((packet) => packet.sequence > 20) || error !== undefined) || error) {
       throw new Error(error ?? 'No packets from the restarted Opus stream');
     }
-    return packets[0]?.sequence === 5 && packets[0].decoderConfig?.sampleRate === 48_000
-      && packets.find((packet) => packet.sequence === 20)?.decoderConfig?.sampleRate === 48_000
+    const restarted = packets.find((packet) => packet.sequence === 20);
+    if (packets[0]?.sequence !== 5 || !restarted) return false;
+    const firstEpoch = await announceProgramStream(api, hostPeerId, packets[0]);
+    const resetEpoch = await announceProgramStream(api, hostPeerId, restarted);
+    return firstEpoch === 1 && resetEpoch === 2
       && packets.every((packet) => packet.sequence < 9 || packet.sequence >= 20);
   } finally {
     worker.terminate();
@@ -423,6 +434,11 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     const { hostReceive } = await api.clock.probe();
     check(clock !== null && clock.referenceNanos > hostReceive - 1_000_000_000n && clock.referenceNanos < hostReceive + 1_000_000_000n,
       `hardware output timestamp is on the LAN clock${clock ? `, IPC half-RTT ${(Number(clock.ipcUncertaintyNanos) / 1e6).toFixed(2)} ms` : ''}`);
+    const hostPeerId = (await api.party.status()).peers.find((peer) => peer.role === 'host')?.peerId;
+    if (!hostPeerId) throw new Error('The live party has no host peer');
+    check(await verifyProgramGap(api, hostPeerId),
+      '44.1 kHz input encodes to 48 kHz and announces a new epoch at the original sequence after a gap');
+    const { hostReceive: beforeEncoding } = await api.clock.probe();
     const programTone = await engine.addTestTone(1_000, 0.05);
     try {
       const packets: ProgramPacket[] = [];
@@ -432,15 +448,17 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
         throw encoderError ?? new Error('No Opus packets from the PA mix');
       }
       const batch = packets.slice(0, 16);
-      const decodedRms = await decodeProgramRms(batch);
+      const epoch = await announceProgramStream(api, hostPeerId, batch[0]!);
+      check(epoch === 3, 'Starting the PA encoder announces its own epoch on the control connection');
+      const decodedRms = await decodeProgramRms(batch, epoch);
       const expectedRms = 20 * Math.log10(0.05 / Math.SQRT2);
       const spaced = batch.every((packet, index) => index === 0 || (
         packet.sequence === batch[index - 1]!.sequence + 1
         && packet.referenceNanos - batch[index - 1]!.referenceNanos === 10_000_000n
       ));
       check(spaced && Math.abs(decodedRms - expectedRms) < 1
-        && batch[0]!.referenceNanos > hostReceive - 1_000_000_000n
-        && batch[0]!.referenceNanos < hostReceive + 1_000_000_000n,
+        && batch[0]!.referenceNanos > beforeEncoding - 1_000_000_000n
+        && batch[0]!.referenceNanos < beforeEncoding + 1_000_000_000n,
       `PA mix encoded and decoded on the LAN clock at 10 ms per Opus packet (${decodedRms.toFixed(2)} dBFS RMS)`);
       const stopped = await api.party.stop();
       check(stopped.state === 'idle', `party stopped (${stopped.state})`);
@@ -455,12 +473,6 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     }
   } catch (error) {
     check(false, `party: ${String(error)}`);
-  }
-
-  try {
-    check(await verifyProgramGap(), '44.1 kHz input encodes to 48 kHz and restarts with its original sequence after an input gap');
-  } catch (error) {
-    check(false, `Opus input gap: ${String(error)}`);
   }
 
   try {
