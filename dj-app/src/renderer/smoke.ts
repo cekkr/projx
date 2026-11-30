@@ -10,6 +10,7 @@ import type { ProgramPacket } from './audio/program-encoder.ts';
 import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
+import { encodeProgramDatagram, parseProgramDatagram } from '../shared/program-datagram.ts';
 import { renderPlayer } from 'projx-mobile-ui/www/js/views/player.js';
 import { renderParty } from './ui/party-panel.ts';
 
@@ -63,9 +64,25 @@ async function decodeProgramRms(packets: readonly ProgramPacket[]): Promise<numb
   });
   try {
     decoder.configure(config);
-    for (const { sequence, payload } of packets) {
+    for (const packet of packets) {
+      // Exercise the transport format with distinct timing inputs. These offsets are test data.
+      const frame = {
+        epoch: 1,
+        sequence: BigInt(packet.sequence),
+        captureReferenceNanos: packet.referenceNanos - 15_000_000n,
+        presentationReferenceNanos: packet.referenceNanos + 100_000_000n,
+        payload: packet.payload,
+      };
+      const wire = encodeProgramDatagram(frame);
+      const received = wire && parseProgramDatagram(wire);
+      if (!received || received.epoch !== frame.epoch || received.sequence !== frame.sequence
+        || received.captureReferenceNanos !== frame.captureReferenceNanos
+        || received.presentationReferenceNanos !== frame.presentationReferenceNanos) {
+        throw new Error('The Opus datagram did not preserve its timing fields');
+      }
       decoder.decode(new EncodedAudioChunk({
-        type: 'key', timestamp: sequence * PROGRAM_FRAME_US, duration: PROGRAM_FRAME_US, data: payload,
+        type: 'key', timestamp: Number(received.sequence) * PROGRAM_FRAME_US,
+        duration: PROGRAM_FRAME_US, data: received.payload,
       }));
     }
     await decoder.flush();

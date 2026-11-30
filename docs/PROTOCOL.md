@@ -274,7 +274,7 @@ Planner defaults: tolerance `ε_t` = 1 ms, `κ` = 2, `σ₀` = 100 µs, `T_valid
 
 ## 10. Delay budget, live zone, and hybrid delivery — Planned (planner side implemented)
 
-Status: the planner's side (`late`, `wavefront`, and the relay field's `relay`, §9.4 and §10.5) is implemented in the helper and the DJ app. The DJ app can produce local Opus packets from its PA mix. Both native cores implement delivery measurements, packet ordering, the frame deadline check (§4) and gap decisions. The transport and audio-engine wiring remain **Planned**. The [simulator](../simulator/AGENTS.md) prototypes the delivery rules with 130 phones (its festival scene) and 200 devices over 3 km (its countryside scene), and records its findings.
+Status: the planner's side (`late`, `wavefront`, and the relay field's `relay`, §9.4 and §10.5) is implemented in the helper and the DJ app. The DJ app can produce local Opus packets from its PA mix, and the program datagram format (§10.4) has a DJ writer and native readers. Both native cores implement delivery measurements, packet ordering, the frame deadline check (§4) and gap decisions. The transport and audio-engine wiring remain **Planned**. The [simulator](../simulator/AGENTS.md) prototypes the delivery rules with 130 phones (its festival scene) and 200 devices over 3 km (its countryside scene), and records its findings.
 
 A DJ cannot wait for the network: the PA plays the music the moment the DJ does. Speakers near it play later, when the PA's sound reaches them, which gives the network the time sound takes to travel. Beyond the PA's reach they relay around a plateau instead (§10.5), so no delay grows with the size of the party.
 
@@ -317,10 +317,28 @@ Every speaker takes the program over two networks at once.
   - **Repair:** a neighbour sends a frame the phone still lacks 60 ms after the neighbour got it.
   - **Offload:** in a crowded cell, only elected **feeders** take the internet stream (best signal first, until every phone has two feeders within two hops). The others get it from feeders over Bluetooth, forwarded at once. A relay takes each frame from the first of its feeders, and that path diversity, not the saved bandwidth alone, is what stops freezes in a saturated cell.
 - **Transport:** frames go as datagrams (QUIC or WebRTC data channels, unordered and unreliable, with sequence numbers), and a lost frame is asked for again once. A TCP stream (the helper's WebSocket fan-out today) holds every frame behind a lost one, so a single retransmission freezes the speaker.
-- **Open design:** the Bluetooth link layer (BLE L2CAP channels or classic RFCOMM), feeder election on the devices, and the helper's datagram transport and frame format (sequence, presentation timestamp on the reference clock) are not designed yet. Bluetooth needs its own permission and purpose string on both platforms.
+- **Open design:** the Bluetooth link layer (BLE L2CAP channels or classic RFCOMM), feeder election on the devices, and the helper's datagram transport. Bluetooth needs its own permission and purpose string on both platforms.
 - **Privacy:** mesh links use random per-session identifiers, and have-maps carry frame numbers only. No location crosses the mesh.
 
 The simulator has an **opt-in have-map experiment**, not a wire contract: forwarding is scheduled after receipt plus queue/repair wait, and a copy is suppressed only after the neighbour's receipt plus an inventory delay. In-flight copies still count as transmissions. The paired no-inventory and 0/20/60 ms runs, at two radio capacities and stream sizes, are in [`PHONE_EXPERIMENTS.md` §4](../simulator/PHONE_EXPERIMENTS.md#4-delayed-have-maps-avoiding-redundant-bluetooth-payloads). Inventory bytes, loss and contention remain unmodelled, so the reported payload savings do not establish net capacity. Default simulator scenes retain the previous model.
+
+#### Program datagram v1
+
+One datagram carries one 10 ms raw mono Opus packet. Integer fields use big-endian byte order. The transport supplies the exact datagram boundary. The packet is 33–1,024 bytes including the 32-byte header.
+
+| Offset | Bytes | Field |
+| --- | ---: | --- |
+| 0 | 3 | ASCII `PXA` |
+| 3 | 1 | Format version `1` |
+| 4 | 4 | Unsigned stream epoch, 1–4,294,967,295 |
+| 8 | 8 | Nonnegative signed 64-bit sequence on the stream's 10 ms grid |
+| 16 | 8 | Signed 64-bit capture instant in reference-clock ns |
+| 24 | 8 | Signed 64-bit PA presentation instant in reference-clock ns, including its realized delay and acoustic output path |
+| 32 | rest | Encoded Opus bytes |
+
+Reject unknown versions, wrong magic, invalid sizes, epoch zero, negative sequences and presentation instants earlier than capture. The reader checks framing and leaves Opus validation to the decoder. Use capture for delivery measurement and presentation for the playback deadline. The local encoder's undelayed output position (§10.2) needs timing corrections before it can supply these fields.
+
+The epoch belongs to one program in one party and increases on each encoder reset, without wrap. Configure the receiver's buffer from an announced epoch and first intended sequence. A packet can fill a slot only in that epoch. A reset starts a new buffer; media packets alone cannot reset it. The reliable path for announcing epochs and Opus decoder configuration, and the measurement of the two send-side clock positions, remain planned. The existing WebSocket relay still forwards its opaque binary frames unchanged.
 
 ### 10.5 The relay field: a plateau and waves beyond the PA's reach (P2P §57)
 
