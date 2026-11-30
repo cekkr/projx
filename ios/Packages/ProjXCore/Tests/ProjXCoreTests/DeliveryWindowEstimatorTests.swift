@@ -3,6 +3,38 @@ import Testing
 @testable import ProjXCore
 
 struct DeliveryWindowEstimatorTests {
+    @Test func sharedFrameAvailabilityVectors() throws {
+        let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let vectors = try String(contentsOf: repo.appending(path: "docs/frame-availability-vectors.tsv"), encoding: .utf8)
+        let zeroOffset = ClockEstimate(offsetNanos: 0, uncertaintyNanos: 0)
+        for line in vectors.split(whereSeparator: \.isNewline).dropFirst() {
+            let fields = line.split(separator: "\t")
+            let capture = try #require(Int64(fields[1]))
+            let arrival = try #require(Int64(fields[2]))
+            let clock = Int64(fields[3]).map { ClockEstimate(offsetNanos: $0, uncertaintyNanos: 0) }
+            let expected = Int64(fields[4])
+            if fields[4] != "reject" { try #require(expected != nil) }
+
+            var estimator = DeliveryWindowEstimator()
+            let first = estimator.finalizeFrame(sequence: 24, availabilityNanos: 0)
+            let accepted = estimator.finalizeReceivedFrame(
+                sequence: 25, captureReferenceNanos: capture, arrivalLocalNanos: arrival, clock: clock
+            )
+            let comment = Comment(rawValue: String(line))
+            #expect(first)
+            #expect(accepted == (expected != nil), comment)
+            #expect(estimator.estimate().availabilityNanos == (expected ?? 0), comment)
+            if expected == nil {
+                #expect(estimator.estimate().frameCount == 1, comment)
+                let recovered = estimator.finalizeReceivedFrame(
+                    sequence: 25, captureReferenceNanos: 10, arrivalLocalNanos: 11, clock: zeroOffset
+                )
+                #expect(recovered, comment)
+                #expect(estimator.estimate().availabilityNanos == 1, comment)
+            }
+        }
+    }
+
     @Test func quantileUsesSortedArrivalsAndTheSpecifiedRank() {
         var estimator = DeliveryWindowEstimator()
         for sequence in 0..<1_000 {

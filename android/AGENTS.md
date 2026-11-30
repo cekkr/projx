@@ -210,9 +210,19 @@ The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachab
 
 ### [`core/src/main/kotlin/com/projx/core/DeliveryWindowEstimator.kt`](core/src/main/kotlin/com/projx/core/DeliveryWindowEstimator.kt)
 
-`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset.
+`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `finalizeReceivedFrame` accepts the capture reference time and local arrival with the receipt's clock estimate. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset.
 
-- **Tests:** [`DeliveryWindowEstimatorTest.kt`](core/src/test/kotlin/com/projx/core/DeliveryWindowEstimatorTest.kt) runs the [shared delivery vectors](../docs/delivery-window-vectors.tsv) and checks rollover and invalid slots.
+- **Tests:** [`DeliveryWindowEstimatorTest.kt`](core/src/test/kotlin/com/projx/core/DeliveryWindowEstimatorTest.kt) uses the [shared delivery vectors](../docs/delivery-window-vectors.tsv) and [arrival-clock vectors](../docs/frame-availability-vectors.tsv), and checks rollover and invalid slots.
+
+### [`core/src/main/kotlin/com/projx/core/ProgramFrameBuffer.kt`](core/src/main/kotlin/com/projx/core/ProgramFrameBuffer.kt)
+
+`ProgramFrameBuffer.start` anchors a 300-slot, first-copy buffer for validated packets in one epoch. The receiver serializes access and calls `takeNext` at the decode decision to consume each slot once. The delivery estimator finalizes outcomes independently.
+
+- **Tests:** [`ProgramFrameBufferTest.kt`](core/src/test/kotlin/com/projx/core/ProgramFrameBufferTest.kt) checks wraparound, exhaustion and the [shared playout trace](../docs/program-playback-vectors.tsv).
+
+### [`core/src/main/kotlin/com/projx/core/PlaybackGapTracker.kt`](core/src/main/kotlin/com/projx/core/PlaybackGapTracker.kt)
+
+`PlaybackGapTracker.advance(frameReady)` makes the per-frame concealment and fade decision after the submission check. The audio engine owns PCM and gain envelopes. The shared playout trace covers all five actions.
 
 ## Commands
 
@@ -261,7 +271,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports and plan acknowledgements. Execute accepted plans with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level. Phone planner state still needs a message (PROTOCOL §10.2); `acoustic.status` goes to the host.
-3. **Playback and the delivery bound.** Receive frames, decode Opus, and use the native `PlaybackSchedule` deadline check to schedule decoded frames on the hardware clock. Feed finalized availability into `DeliveryWindowEstimator`, report the resulting window minimum (§10.2), and conceal or fade gaps.
+3. **Playback and the delivery bound.** Receive datagrams into `ProgramFrameBuffer`, decode Opus and schedule ready frames on the hardware clock. Drive the audio engine's concealment and fades from `PlaybackGapTracker`. Feed finalized arrival times into `DeliveryWindowEstimator` and report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On Android: BLE L2CAP connection-oriented channels, and `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) requested when the feature starts; a foreground service keeps a relay alive.
 6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`.

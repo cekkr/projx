@@ -9,6 +9,27 @@ import org.junit.Test
 
 class DeliveryWindowEstimatorTest {
     @Test
+    fun sharedFrameAvailabilityVectors() {
+        val zeroOffset = ClockEstimate(offsetNanos = 0, uncertaintyNanos = 0)
+        for (line in File("../../docs/frame-availability-vectors.tsv").readLines().drop(1)) {
+            val fields = line.split('\t')
+            val capture = fields[1].toLong()
+            val arrival = fields[2].toLong()
+            val clock = fields[3].toLongOrNull()?.let { ClockEstimate(it, 0) }
+            val expected = if (fields[4] == "reject") null else fields[4].toLong()
+            val estimator = DeliveryWindowEstimator()
+            assertTrue(estimator.finalizeFrame(24, 0))
+            assertEquals(line, expected != null, estimator.finalizeReceivedFrame(25, capture, arrival, clock))
+            assertEquals(line, expected ?: 0L, estimator.estimate().availabilityNanos)
+            if (expected == null) {
+                assertEquals(line, 1, estimator.estimate().frameCount)
+                assertTrue(line, estimator.finalizeReceivedFrame(25, 10, 11, zeroOffset))
+                assertEquals(1L, estimator.estimate().availabilityNanos)
+            }
+        }
+    }
+
+    @Test
     fun quantileUsesSortedArrivalsAndTheSpecifiedRank() {
         val estimator = DeliveryWindowEstimator()
         for (sequence in 0L until 1_000) {

@@ -61,6 +61,16 @@ public struct ClockEstimate: Sendable, Equatable {
     }
 }
 
+/// Computes (a + b) − (c + d) exactly, including cancellation across signed 64-bit boundaries.
+func differenceOfSums(_ a: Int64, _ b: Int64, minus c: Int64, _ d: Int64 = 0) -> Int64? {
+    // Split into two 32-bit parts so all intermediate sums fit.
+    let mask: Int64 = 0xffff_ffff
+    let low = (a & mask) + (b & mask) - (c & mask) - (d & mask)
+    let high = (a >> 32) + (b >> 32) - (c >> 32) - (d >> 32) + (low >> 32)
+    guard Int32(exactly: high) != nil else { return nil }
+    return (high << 32) | (low & mask)
+}
+
 /// Keeps a sliding window of clock samples and estimates the host offset from the least-delayed one.
 ///
 /// The sample with the smallest round trip has the least queuing delay and therefore the smallest possible

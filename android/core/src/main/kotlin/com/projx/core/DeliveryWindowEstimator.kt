@@ -52,6 +52,21 @@ class DeliveryWindowEstimator {
         return true
     }
 
+    /**
+     * Finalizes a received slot using the first arrival and the clock estimate valid at receipt.
+     * Invalid timing leaves the slot open for a valid observation or explicit loss.
+     */
+    fun finalizeReceivedFrame(
+        sequence: Long,
+        captureReferenceNanos: Long,
+        arrivalLocalNanos: Long,
+        clock: ClockEstimate?,
+    ): Boolean {
+        if (clock == null) return false
+        val availability = differenceOfSums(arrivalLocalNanos, clock.offsetNanos, captureReferenceNanos) ?: return false
+        return finalizeFrame(sequence, availability)
+    }
+
     /** Queries the current window. Call when preparing reports, outside the audio callback. */
     fun estimate(): DeliveryBound {
         val availabilityNanos = if (frameCount > 0 && missingFrameCount * 20 <= frameCount) {

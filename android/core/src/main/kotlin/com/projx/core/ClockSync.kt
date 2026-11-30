@@ -51,6 +51,16 @@ data class ClockEstimate(
     fun localToHost(localNanos: Long): Long = localNanos + offsetNanos
 }
 
+/** Computes (a + b) − (c + d) exactly, including cancellation across signed 64-bit boundaries. */
+internal fun differenceOfSums(a: Long, b: Long, c: Long, d: Long = 0): Long? {
+    // Split into two 32-bit parts so all intermediate sums fit.
+    val mask = 0xffff_ffffL
+    val low = (a and mask) + (b and mask) - (c and mask) - (d and mask)
+    val high = (a shr 32) + (b shr 32) - (c shr 32) - (d shr 32) + (low shr 32)
+    if (high < Int.MIN_VALUE || high > Int.MAX_VALUE) return null
+    return (high shl 32) or (low and mask)
+}
+
 /**
  * Keeps a sliding window of clock samples and estimates the host offset from the least-delayed one.
  *

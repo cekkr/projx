@@ -30,15 +30,7 @@ object PlaybackSchedule {
         earliestSubmitNanos: Long,
     ): Long? {
         if (clock == null || outputLatencyNanos < 0) return null
-
-        // Compute the signed sum in two 32-bit parts. Terms may cancel across a 64-bit boundary.
-        val mask = 0xffff_ffffL
-        val low = (hostStartNanos and mask) - (clock.offsetNanos and mask) +
-            (compensationDelayNanos and mask) - (outputLatencyNanos and mask)
-        val high = (hostStartNanos shr 32) - (clock.offsetNanos shr 32) +
-            (compensationDelayNanos shr 32) - (outputLatencyNanos shr 32) + (low shr 32)
-        if (high < Int.MIN_VALUE || high > Int.MAX_VALUE) return null
-        val deadline = (high shl 32) or (low and mask)
+        val deadline = differenceOfSums(hostStartNanos, compensationDelayNanos, clock.offsetNanos, outputLatencyNanos) ?: return null
         return deadline.takeIf { it >= earliestSubmitNanos }
     }
 }

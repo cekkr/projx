@@ -59,6 +59,20 @@ public struct DeliveryWindowEstimator: Sendable {
         return true
     }
 
+    /// Finalizes a received slot using the first arrival and the clock estimate valid at receipt.
+    /// Invalid timing leaves the slot open for a valid observation or explicit loss.
+    @discardableResult
+    public mutating func finalizeReceivedFrame(
+        sequence: Int64,
+        captureReferenceNanos: Int64,
+        arrivalLocalNanos: Int64,
+        clock: ClockEstimate?
+    ) -> Bool {
+        guard let clock, let availability = differenceOfSums(arrivalLocalNanos, clock.offsetNanos, minus: captureReferenceNanos)
+        else { return false }
+        return finalizeFrame(sequence: sequence, availabilityNanos: availability)
+    }
+
     /// Queries the current window. Call when preparing reports, outside the audio callback.
     public func estimate() -> DeliveryBound {
         var availabilityNanos: Int64?

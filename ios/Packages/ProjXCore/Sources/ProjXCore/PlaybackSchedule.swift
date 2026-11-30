@@ -26,16 +26,9 @@ public enum PlaybackSchedule {
         outputLatencyNanos: Int64,
         earliestSubmitNanos: Int64
     ) -> Int64? {
-        guard let clock, outputLatencyNanos >= 0 else { return nil }
-
-        // Compute the signed sum in two 32-bit parts. Terms may cancel across a 64-bit boundary.
-        let mask: Int64 = 0xffff_ffff
-        let low = (hostStartNanos & mask) - (clock.offsetNanos & mask)
-            + (compensationDelayNanos & mask) - (outputLatencyNanos & mask)
-        let high = (hostStartNanos >> 32) - (clock.offsetNanos >> 32)
-            + (compensationDelayNanos >> 32) - (outputLatencyNanos >> 32) + (low >> 32)
-        guard Int32(exactly: high) != nil else { return nil }
-        let deadline = (high << 32) | (low & mask)
+        guard let clock, outputLatencyNanos >= 0,
+              let deadline = differenceOfSums(hostStartNanos, compensationDelayNanos, minus: clock.offsetNanos, outputLatencyNanos)
+        else { return nil }
         return deadline >= earliestSubmitNanos ? deadline : nil
     }
 }
