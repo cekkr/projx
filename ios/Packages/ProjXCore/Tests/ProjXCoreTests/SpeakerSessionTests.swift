@@ -157,6 +157,7 @@ struct SpeakerSessionTests {
         #expect(accepted?["version"] as? Int64 == 1)
         #expect(accepted?["accepted"] as? Bool == true)
         #expect(session.acceptedPlan?.delayNanos == 100)
+        #expect(session.playablePlan == session.acceptedPlan)
         let stale = session.receive(plan, atNanos: 0)
         #expect(stale?["reason"] as? String == "stale_version")
         _ = session.report(acousticReport(minDelayNanos: 150))
@@ -174,6 +175,60 @@ struct SpeakerSessionTests {
         _ = reconnect.report(acousticReport(minDelayNanos: 50))
         let fresh = reconnect.receive(plan, atNanos: 0)
         #expect(fresh?["accepted"] as? Bool == true)
+    }
+
+    @Test func plannerStateGatesAnAcceptedPlanAndCanResumeTheSameVersion() throws {
+        var session = try joinedSession()
+        _ = session.report(acousticReport(minDelayNanos: 50))
+        let plan: [String: Any] = [
+            "type": "acoustic.plan", "v": 0, "version": 1, "delayNanos": 100,
+            "bandGainDb": Array(repeating: 0, count: FrequencyBands.count),
+            "bandDelayNanos": Array(repeating: 0, count: FrequencyBands.count),
+        ]
+        session.receive(planningState("waiting", 0), atNanos: 0)
+        session.receive(plan, atNanos: 0)
+        #expect(session.acceptedPlan?.version == 1)
+        #expect(session.playablePlan == nil)
+        session.receive(planningState("aligned", 1), atNanos: 0)
+        #expect(session.playablePlan?.version == 1)
+        session.receive(planningState("late", 1), atNanos: 0)
+        #expect(session.plannerState?.state == .late)
+        #expect(session.acceptedPlan?.version == 1)
+        #expect(session.playablePlan == nil)
+        session.receive(planningState("aligned", 0), atNanos: 0)
+        #expect(session.playablePlan == nil)
+        session.receive(planningState("wavefront", 1), atNanos: 0)
+        #expect(session.playablePlan?.version == 1)
+        session.receive(planningState("relay", 2), atNanos: 0)
+        #expect(session.playablePlan == nil)
+        session.disconnect()
+        #expect(session.plannerState == nil)
+        #expect(session.playablePlan == nil)
+    }
+
+    @Test func plannerStateRejectsMalformedOrOutOfSessionMessages() throws {
+        let state = changing(planningState("wavefront", 1), "bandLimited", to: true)
+        var session = try #require(SpeakerSession(sessionCode: "ABC234", usesLanReference: true))
+        session.receive(state, atNanos: 0)
+        #expect(session.plannerState == nil)
+        session.receive(welcome, atNanos: 0)
+        session.receive(joined, atNanos: 0)
+        for invalid in [
+            changing(state, "v", to: 1), changing(state, "state", to: "unknown"),
+            changing(state, "planVersion", to: -1), changing(state, "planVersion", to: true),
+            changing(state, "bandLimited", to: 1), changing(state, "bandLimited", to: false),
+            changing(state, "state", to: "late"),
+        ] {
+            session.receive(invalid, atNanos: 0)
+            #expect(session.plannerState == nil)
+        }
+        session.receive(state, atNanos: 0)
+        #expect(session.plannerState == SpeakerPlanningState(state: .wavefront, planVersion: 1, bandLimited: true))
+        #expect(session.playablePlan == nil)
+    }
+
+    private func planningState(_ state: String, _ version: Int64) -> [String: Any] {
+        ["type": "acoustic.state", "v": 0, "state": state, "planVersion": version]
     }
 
     private func joinedSession(usesLanReference: Bool = true) throws -> SpeakerSession {

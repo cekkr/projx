@@ -252,6 +252,8 @@ describe('spatial alignment planning', () => {
   test('the helper plans by default: reports in, plans and status out, acks recorded', async () => {
     const { host, speaker, created } = await session(planningUrl);
     assert.equal(created.planner, 'helper');
+    assert.equal(created.speakerState, true);
+    assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'waiting', planVersion: 0 });
 
     // The undelayable PA, and a phone that hears the PA 20 ms after its own 5 ms self path.
     host.send(report([], 0));
@@ -267,6 +269,7 @@ describe('spatial alignment planning', () => {
       bandDelayNanos: [0, 0, 0, 0, 0, 0],
     });
     assert.equal(hostPlan.delayNanos, 0);
+    assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'aligned', planVersion: 1 });
 
     let status = (await host.next('acoustic.status')) as Message;
     while (status.planVersion !== 1) status = (await host.next('acoustic.status')) as Message;
@@ -286,13 +289,42 @@ describe('spatial alignment planning', () => {
     assert.deepEqual(planning.plannerStatus(created.sessionCode), sent);
     assert.equal(planning.plannerStatus('NOSUCH'), null);
 
+    speaker.send({ ...report([observe(host.peerId, 20 * MS)]), delayWindow: { minNanos: 2_000 * MS, maxNanos: 2_000 * MS } });
+    assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'late', planVersion: 1 });
+    speaker.send(report([observe(host.peerId, 20 * MS), observe(speaker.peerId, 5 * MS)]));
+    assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'aligned', planVersion: 1 });
+
     const { v: _v, type: _type, ...entry } = speakerPlan;
     for (const peer of [speaker, host]) {
       peer.send({ type: 'acoustic.plan', to: speaker.peerId, ...entry });
       assert.equal(((await peer.next('error')) as Message).code, 'forbidden');
+      peer.send({ type: 'acoustic.state', to: speaker.peerId, state: 'late', planVersion: 1 });
+      assert.equal(((await peer.next('error')) as Message).code, 'forbidden');
     }
     host.close();
     speaker.close();
+  });
+
+  test('only an authorized host can send a validated state privately to a speaker in its session', async () => {
+    const { host, speaker, code } = await session(planningUrl, 'host');
+    const other = await connect(planningUrl);
+    const outside = await connect(planningUrl);
+    other.send({ type: 'session.join', sessionCode: code });
+    await other.next('session.joined');
+    const state = { type: 'acoustic.state', to: speaker.peerId, state: 'wavefront', planVersion: 7, bandLimited: true };
+    for (const malformed of [{ planVersion: -1 }, { planVersion: true }, { state: 'late' }, { bandLimited: 1 }]) {
+      host.send({ ...state, ...malformed });
+      assert.equal(((await host.next('error')) as Message).code, 'bad_message');
+    }
+    speaker.send(state);
+    assert.equal(((await speaker.next('error')) as Message).code, 'forbidden');
+    host.send({ ...state, to: outside.peerId });
+    assert.equal(((await host.next('error')) as Message).code, 'unknown_peer');
+    host.send({ ...state, unrelated: { peerId: other.peerId } });
+    assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'wavefront', planVersion: 7, bandLimited: true });
+    host.send({ type: 'acoustic.state', to: other.peerId, state: 'waiting', planVersion: 0 });
+    assert.deepEqual(await other.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'waiting', planVersion: 0 });
+    for (const peer of [host, speaker, other, outside]) peer.close();
   });
 
   test('host-planner sessions: reports and acks are forwarded to the host, plans to one speaker', async () => {

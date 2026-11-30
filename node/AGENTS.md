@@ -101,7 +101,7 @@ Process entry.
 - `listen()` rejects bind errors through the WebSocket server, which forwards the HTTP server's bind failure. `close()` also cleans up a helper whose bind failed.
 
 - `sessions()` is an **in-process** snapshot (`SessionSnapshot[]`) for an embedding program; the simulator uses it to place the DJ app's party. It is deliberately never served over HTTP or the WebSocket.
-- `plannerStatus(code)` is likewise **in-process** only: the last `acoustic.status` the helper planner sent that session's host (null for a host-planner session, before the first plan, or an unknown code), from `SignalingStats.plannerStatus`. The simulator uses it so phones in the DJ app's party show their planner states.
+- `plannerStatus(code)` is likewise **in-process** only: the last `acoustic.status` the helper planner sent that session's host (null for a host-planner session, before the first plan, or an unknown code), from `SignalingStats.plannerStatus`. The simulator uses it for the host alignment view.
 
 - **Key subparts:**
   - `SessionRegistry` instance.
@@ -118,9 +118,9 @@ Process entry.
 - **Key symbols:**
   - Connection handler: assigns a `randomUUID()` peer id, sends `welcome`, and stamps `receivedAt = now()` **before** parsing (this becomes `t1` for clock probes).
   - `handleMessage`: covers `session.create` (the effective planner is `helper` only when asked for and `planner` is on), `session.join`, `session.leave`, `clock.probe` (replies with `t1 = receivedAt`, `t2 = now()` at send time), `relay`, and the `acoustic.*` messages.
-  - `planning`: one `AcousticPlanner` per helper-planner session, kept in step with joins and leaves. `schedulePlanning` arms a timer for `dueAt()`; the solve sends each changed entry as `acoustic.plan`, then `sendPlanningStatus` pushes `acoustic.status` to the host when it changed.
+  - `planning`: one `AcousticPlanner` per helper-planner session, kept in step with joins and leaves. `schedulePlanning` arms a timer for `dueAt()`. The solve sends each changed `acoustic.plan` first, then `sendPlanningStatus` pushes the host snapshot and each changed private `acoustic.state`. `sendSpeakerState` deduplicates per recipient and leave clears that cache.
   - `acousticFromMember`: reports and acks go to the session's planner, or are forwarded to the host with `from` when the host plans (the host itself gets `forbidden`).
-  - `planFromHost`: only the host of a host-planner session may send `acoustic.plan`; it is forwarded to `to` without `to`.
+  - `alignmentFromHost`: only the host of a host-planner session may send `acoustic.plan` or `acoustic.state`. The helper advertises state forwarding as `session.created.speakerState`, checks the target is a speaker in the session, and sends only the validated fields to that recipient.
   - `relay`: a speaker may address only `"host"` or the host id. The host may address `"all"` or a speaker id; otherwise `unknown_peer`.
   - `fanOutAudio`: binary frames from the host only, skipping speakers above `maxBufferedBytes` (counted in `droppedFrames`).
   - `leave`: when the host leaves, remaining members get `session.closed`. Otherwise `session.peers` is re-broadcast.
@@ -150,7 +150,7 @@ Wire types and validation.
   - `PROTOCOL_VERSION = 0`, `MAX_NAME_LENGTH = 40`, and the session code alphabet and length.
   - `ClientMessage`, `ServerMessage`, and `ErrorCode` unions.
   - `parseClientMessage(text)`: never throws. It checks JSON, the object shape, `v`, and each type's fields, uppercases and validates session codes, requires `t0` to be a safe integer, defaults `session.create`'s `planner` to `helper`, and validates `acoustic.*` bodies with the `spatial` parsers.
-  - `encode(message)`: adds `v`.
+  - `encode(message)` adds `v`. `parseSpeakerPlanningState` validates the `acoustic.state` body. `speakerPlanningState` projects a host status entry to the private state, plan version and optional lighter-program marker.
   - `isSessionCode`.
 - **Tests:** [`test/protocol.test.ts`](test/protocol.test.ts).
 
@@ -206,6 +206,7 @@ Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-p
 End-to-end suite. It starts a helper on port 0 with a deterministic clock and drives it with Node's built-in `WebSocket` client.
 
 - **Covers:** `/health`, 404, an occupied port and cleanup after a failed bind, create/join/peers (and the `sessions()` snapshot), the in-process `plannerStatus` matching the last `acoustic.status`, unknown session, host-leave close, malformed and wrong-version frames, clock probes, relay permissions, binary fan-out, and alignment planning: the helper planner (plans, status, acks), host-planner forwarding and permissions, and `planner: false`. The planning suite runs its own helper with `debounceNanos` and `minIntervalNanos` at 0.
+- The speaker-state tests cover a late transition and recovery on the same accepted plan version, per-speaker privacy, rejection of malformed flags, and forwarding limited to the session host in host-planner mode.
 
 ### [`test/spatial.test.ts`](test/spatial.test.ts)
 

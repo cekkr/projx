@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { HelperPeer } from '../src/party/helper-peer.ts';
 import { startSimulator, type Simulator } from '../src/server/app.ts';
 import { simulateDelivery } from '../src/transport/delivery.ts';
 import { BOOTH_PHONES, boothScene } from '../src/world/booth.ts';
@@ -33,6 +34,44 @@ async function eventually<T>(read: () => T, accept: (value: T) => boolean, timeo
 }
 
 const ids = BOOTH_PHONES.map((entry) => entry.id);
+
+test('a host-planned late update silences the phone until its accepted plan is active again', async (t) => {
+  const scene = boothScene();
+  scene.calibrationMode = 'oracle';
+  scene.network.mode = 'ideal';
+  const fixture = await startSimulator({ scene, port: 0, helperPort: 0, calibrationDebounceMs: 600_000 });
+  t.after(() => fixture.close());
+  const host = await HelperPeer.connect(fixture.helperUrl);
+  t.after(() => host.close());
+  const created = await host.request({ type: 'session.create', planner: 'host', name: 'Test DJ' }, 'session.created');
+  const device = scene.devices.find((entry) => entry.id === 'b1')!;
+  let peerId: string | undefined;
+  host.onMessage((message) => {
+    if (message.type !== 'session.peers' || !Array.isArray(message.peers)) return;
+    peerId = message.peers.find((peer) => peer.name === device.name)?.peerId;
+  });
+  const simulation = fixture.simulation;
+  const to = await eventually(() => peerId, (value) => value !== undefined);
+  simulation.calibrate();
+  assert.equal(simulation.alignment().planner, null, 'host-only telemetry stays with the DJ');
+  host.send({ type: 'acoustic.plan', to, version: 1, delayNanos: 100_000_000,
+    bandGainDb: [null, null, null, 0, null, null], bandDelayNanos: [0, 0, 0, 0, 0, 0] });
+  const state = (value: string) => host.send({ type: 'acoustic.state', to, planVersion: 1, state: value });
+  const nearby = () => simulation.nearby(device.id).joined as { sessionCode: string; sync: string } | null;
+  const audible = () => simulation.listen(device.x, device.y, 'planned').speakers.some((speaker) => speaker.deviceId === device.id);
+  state('wavefront');
+  const playing = await eventually(nearby, (snapshot) => snapshot?.sync === 'in_sync');
+  assert.equal(playing?.sessionCode, created.sessionCode);
+  assert.ok(audible());
+  state('late');
+  await eventually(nearby, (snapshot) => snapshot?.sync === 'covered');
+  assert.equal(audible(), false);
+  assert.equal(simulation.details(device.id)?.playback, null);
+  assert.equal(simulation.alignment().devices[device.id]?.planVersion, 1);
+  state('wavefront');
+  await eventually(nearby, (snapshot) => snapshot?.sync === 'in_sync');
+  assert.ok(audible());
+});
 
 test('the laptop seeds a chain: each booth phone at its hop, and Bluetooth halves the delivery bound', () => {
   const scene = boothScene();

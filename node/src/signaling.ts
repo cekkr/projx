@@ -6,7 +6,10 @@ import { randomUUID } from 'node:crypto';
 import type { RawData, WebSocket, WebSocketServer } from 'ws';
 import { encode, parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
-import { AcousticPlanner, type AcousticStatus, type PlannerOptions } from './spatial/index.ts';
+import {
+  AcousticPlanner, sameSpeakerPlanningState, speakerPlanningState,
+  type AcousticStatus, type PlannerOptions, type SpeakerPlanningState,
+} from './spatial/index.ts';
 
 export interface SignalingOptions {
   registry: SessionRegistry;
@@ -30,6 +33,7 @@ export interface SignalingStats {
 interface PeerSocket {
   socket: WebSocket;
   alive: boolean;
+  lastPlanningState?: SpeakerPlanningState;
 }
 
 /** Helper-side planning state of one helper-planner session. */
@@ -66,12 +70,16 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     if (!outcome) {
       return;
     }
+    const peer = peers.get(peerId);
+    if (peer) delete peer.lastPlanningState;
     const plan = planning.get(outcome.session.code);
     if (outcome.closed) {
       clearTimeout(plan?.timer);
       planning.delete(outcome.session.code);
       for (const memberId of outcome.session.members.keys()) {
         if (memberId !== peerId) {
+          const member = peers.get(memberId);
+          if (member) delete member.lastPlanningState;
           send(memberId, { type: 'session.closed', sessionCode: outcome.session.code, reason: 'host_left' });
         }
       }
@@ -116,7 +124,17 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
       plan.sentStatus = text;
       plan.status = status;
       send(session.hostPeerId, { type: 'acoustic.status', ...status });
+      for (const entry of status.speakers) {
+        if (entry.peerId !== session.hostPeerId) sendSpeakerState(entry.peerId, speakerPlanningState(entry));
+      }
     }
+  }
+
+  function sendSpeakerState(peerId: string, state: SpeakerPlanningState): void {
+    const peer = peers.get(peerId);
+    if (!peer || sameSpeakerPlanningState(peer.lastPlanningState, state)) return;
+    peer.lastPlanningState = state;
+    send(peerId, { type: 'acoustic.state', ...state });
   }
 
   function handleMessage(peerId: string, message: ClientMessage, receivedAt: number): void {
@@ -133,7 +151,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           acousticPlanner.addMember(peerId, 'host');
           planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '', status: null });
         }
-        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner });
+        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner, speakerState: true });
         broadcastPeers(result.session);
         return;
       }
@@ -175,7 +193,8 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
         acousticFromMember(peerId, message);
         return;
       case 'acoustic.plan':
-        planFromHost(peerId, message);
+      case 'acoustic.state':
+        alignmentFromHost(peerId, message);
         return;
     }
   }
@@ -210,19 +229,25 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     }
   }
 
-  /** In a host-planner session, the host sends each speaker its plan entry through the helper. */
-  function planFromHost(peerId: string, message: Extract<ClientMessage, { type: 'acoustic.plan' }>): void {
+  /** In a host-planner session, forward only the addressed speaker's plan or state. */
+  function alignmentFromHost(peerId: string, message: Extract<ClientMessage, { type: 'acoustic.plan' | 'acoustic.state' }>): void {
     const session = registry.sessionOf(peerId);
     if (!session || session.hostPeerId !== peerId || session.planner !== 'host') {
-      send(peerId, { type: 'error', code: 'forbidden', message: 'only the host of a host-planner session sends plans' });
+      send(peerId, { type: 'error', code: 'forbidden', message: 'only the host of a host-planner session sends plans and states' });
       return;
     }
-    const { to, type: _type, ...entry } = message;
+    const { to } = message;
     if (to === peerId || !session.members.has(to)) {
       send(peerId, { type: 'error', code: 'unknown_peer', message: `no speaker ${to} in this session` });
       return;
     }
-    send(to, { type: 'acoustic.plan', ...entry });
+    if (message.type === 'acoustic.state') {
+      const { type: _type, to: _to, ...state } = message;
+      sendSpeakerState(to, state);
+    } else {
+      const { to: _to, ...plan } = message;
+      send(to, plan);
+    }
   }
 
   /** Speakers may only address the host; the host may address one speaker or "all" speakers. */

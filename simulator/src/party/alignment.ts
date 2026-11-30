@@ -7,12 +7,17 @@ import {
   acceptPlan,
   BAND_COUNT,
   BAND_EDGES_HZ,
+  isPlayingAlignmentState,
   MAX_OBSERVATIONS,
   parseSpeakerPlan,
+  parseSpeakerPlanningState,
+  sameSpeakerPlanningState,
   type ArrivalObservation,
   type SpeakerCapabilities,
   type SpeakerPlan,
+  type SpeakerPlanningState,
 } from 'projx-node-helper/spatial';
+import { PROTOCOL_VERSION } from 'projx-node-helper/protocol';
 import type { Observation } from '../calibration/run.ts';
 import { speakerResponseDb } from '../world/propagation.ts';
 import type { Device } from '../world/scene.ts';
@@ -131,6 +136,7 @@ export class AlignmentClient {
   #acceptedVersion = 0;
   #acceptedBelowFullWindow = false;
   #lastPlan: SpeakerPlan | null = null;
+  #plannerState: SpeakerPlanningState | undefined;
   #acceptedGainsDb: Array<number | null> | null = null;
   #rejection: string | null = null;
   #trajectory: DelayTrajectory | null = null;
@@ -146,6 +152,14 @@ export class AlignmentClient {
     this.#onChange = onChange;
     this.#unsubscribe = peer.onMessage((message) => {
       if (message.type === 'acoustic.plan') this.#onPlan(message);
+      if (message.type === 'acoustic.state' && message.v === PROTOCOL_VERSION) {
+        const parsed = parseSpeakerPlanningState(message);
+        if (parsed.ok && parsed.value.planVersion >= Math.max(this.#plannerState?.planVersion ?? 0, this.#acceptedVersion) &&
+            !sameSpeakerPlanningState(this.#plannerState, parsed.value)) {
+          this.#plannerState = parsed.value;
+          this.#onChange();
+        }
+      }
     });
   }
 
@@ -209,9 +223,20 @@ export class AlignmentClient {
     return this.#trajectory ? this.#trajectory.targetDelayNanos / 1e9 : null;
   }
 
+  get plannerState(): SpeakerPlanningState | undefined {
+    return this.#plannerState;
+  }
+
+  /** The accepted target, gated by the speaker's current planner state when supplied. */
+  playableDelayS(): number | null {
+    const state = this.#plannerState;
+    if (state && (!isPlayingAlignmentState(state.state) || state.planVersion !== this.#acceptedVersion)) return null;
+    return this.targetDelayS();
+  }
+
   /** A matching helper status can mark lighter plans even inside the full window. */
-  usesBandLimited(planned?: { planVersion: number; bandLimited?: boolean }): boolean {
-    return this.#acceptedBelowFullWindow || (planned?.planVersion === this.#acceptedVersion && planned.bandLimited === true);
+  usesBandLimited(): boolean {
+    return this.#acceptedBelowFullWindow || this.#plannerState?.bandLimited === true;
   }
 
   /** The band gains of the plan it accepted last (dB, null when muted); null before one. */

@@ -19,7 +19,14 @@ public struct SpeakerSession: Sendable {
     public private(set) var hostPeerId: String?
     public private(set) var joinErrorCode: String?
     public private(set) var acceptedPlan: SpeakerPlan?
+    public private(set) var plannerState: SpeakerPlanningState?
     private var capabilities: SpeakerCapabilities?
+
+    /// The accepted plan can be used only while the latest planner snapshot permits it.
+    public var playablePlan: SpeakerPlan? {
+        guard let plannerState else { return acceptedPlan }
+        return plannerState.state.isPlaying && plannerState.planVersion == acceptedPlan?.version ? acceptedPlan : nil
+    }
 
     private var estimator = ClockSyncEstimator()
     private var probeOrigin: Int64?
@@ -78,6 +85,11 @@ public struct SpeakerSession: Sendable {
             receiveProbe(fields, atNanos: received)
         case "acoustic.plan":
             return receivePlan(fields)
+        case "acoustic.state":
+            if phase == .joined, let state = SpeakerPlanningState.parse(fields),
+               state.planVersion >= max(plannerState?.planVersion ?? 0, acceptedPlan?.version ?? 0) {
+                plannerState = state
+            }
         default:
             break
         }
@@ -105,6 +117,7 @@ public struct SpeakerSession: Sendable {
         peerId = nil
         hostPeerId = nil
         acceptedPlan = nil
+        plannerState = nil
         capabilities = nil
         resetClock()
     }

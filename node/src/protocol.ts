@@ -4,11 +4,13 @@ import {
   parseAcousticAck,
   parseAcousticReport,
   parseSpeakerPlan,
+  parseSpeakerPlanningState,
   type AcousticAck,
   type AcousticReport,
   type AcousticStatus,
   type PlannerKind,
   type SpeakerPlan,
+  type SpeakerPlanningState,
 } from './spatial/index.ts';
 
 export const PROTOCOL_VERSION = 0;
@@ -37,7 +39,8 @@ export type ClientMessage =
   | { type: 'relay'; to: string; payload: Record<string, unknown> }
   | ({ type: 'acoustic.report' } & AcousticReport)
   | ({ type: 'acoustic.ack' } & AcousticAck)
-  | ({ type: 'acoustic.plan'; to: string } & SpeakerPlan);
+  | ({ type: 'acoustic.plan'; to: string } & SpeakerPlan)
+  | ({ type: 'acoustic.state'; to: string } & SpeakerPlanningState);
 
 export interface PeerSummary {
   peerId: string;
@@ -47,7 +50,7 @@ export interface PeerSummary {
 
 export type ServerMessage =
   | { type: 'welcome'; peerId: string; protocolVersion: number }
-  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind }
+  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind; speakerState?: true }
   | { type: 'session.joined'; sessionCode: string; peerId: string; hostPeerId: string }
   | { type: 'session.peers'; sessionCode: string; peers: PeerSummary[] }
   | { type: 'session.left'; sessionCode: string }
@@ -55,6 +58,7 @@ export type ServerMessage =
   | { type: 'clock.reply'; t0: number; t1: number; t2: number }
   | { type: 'relay'; from: string; payload: Record<string, unknown> }
   | ({ type: 'acoustic.plan' } & SpeakerPlan)
+  | ({ type: 'acoustic.state' } & SpeakerPlanningState)
   | ({ type: 'acoustic.report'; from: string } & AcousticReport)
   | ({ type: 'acoustic.ack'; from: string } & AcousticAck)
   | ({ type: 'acoustic.status' } & AcousticStatus)
@@ -134,6 +138,13 @@ export function parseClientMessage(text: string): ParseResult {
       }
       const plan = parseSpeakerPlan(value);
       return plan.ok ? ok({ type: 'acoustic.plan', to: value.to, ...plan.value }) : fail('bad_message', plan.message);
+    }
+    case 'acoustic.state': {
+      if (typeof value.to !== 'string' || value.to.length === 0) {
+        return fail('bad_message', 'to must be a peer id');
+      }
+      const state = parseSpeakerPlanningState(value);
+      return state.ok ? ok({ type: 'acoustic.state', to: value.to, ...state.value }) : fail('bad_message', state.message);
     }
     default:
       return fail('bad_message', `unknown message type ${JSON.stringify(value.type)}`);

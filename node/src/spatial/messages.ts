@@ -237,6 +237,36 @@ const ALIGNMENT_STATES: readonly AlignmentState[] = [
   'rejected',
 ];
 
+/** The only planner data published to a speaker independently of its plan. */
+export type SpeakerPlanningState = Pick<SpeakerAlignment, 'state' | 'planVersion'> & { bandLimited?: true };
+
+export function isPlayingAlignmentState(state: AlignmentState): boolean {
+  return state === 'aligned' || state === 'wavefront' || state === 'relay';
+}
+
+export function speakerPlanningState(entry: SpeakerAlignment): SpeakerPlanningState {
+  const { state, planVersion } = entry;
+  return { state, planVersion, ...(entry.bandLimited && isPlayingAlignmentState(state) ? { bandLimited: true } : {}) };
+}
+
+export function sameSpeakerPlanningState(previous: SpeakerPlanningState | undefined, current: SpeakerPlanningState): boolean {
+  return previous?.state === current.state && previous.planVersion === current.planVersion && previous.bandLimited === current.bandLimited;
+}
+
+export function parseSpeakerPlanningState(value: unknown): Parsed<SpeakerPlanningState> {
+  if (!isObject(value) || !ALIGNMENT_STATES.includes(value.state as AlignmentState) ||
+      !isInteger(value.planVersion, 0, Number.MAX_SAFE_INTEGER)) {
+    return fail('speaker state must have a known state and a non-negative integer planVersion');
+  }
+  const state = value.state as AlignmentState;
+  const planVersion = value.planVersion as number;
+  if (value.bandLimited !== undefined &&
+      (value.bandLimited !== true || planVersion === 0 || !isPlayingAlignmentState(state))) {
+    return fail('bandLimited may be true only for a playing plan');
+  }
+  return { ok: true, value: { state, planVersion, ...(value.bandLimited === true ? { bandLimited: true } : {}) } };
+}
+
 /** Validates an `acoustic.status` body from the helper (the host treats the helper as untrusted). */
 export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
   if (!isObject(value) || !Array.isArray(value.speakers)) {

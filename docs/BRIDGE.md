@@ -88,6 +88,8 @@ A joined set may additionally contain `peerMap: { "nearby": [{ "peerId": string,
 
 These optional shapes (`peerMap`, and `details` under `party.nearby`) are implemented by the browser preview and simulator. Native bridge v1 still answers `unknown_method` to `party.*`; implementing native discovery remains a version-2 change across both platform hosts, routers and tests. This addition does not activate those methods or weaken that parity requirement.
 
+The simulator receives each speaker's own `acoustic.state` from the helper and uses it to report planner-dependent sync states in both planner modes. The native control cores accept the same message. The production shell's WebSocket and bridge wiring remain planned. [Helper protocol](PROTOCOL.md#6-helper-protocol-v0--implemented-in-node)
+
 ### `party.nearby`
 
 - **Params:** none.

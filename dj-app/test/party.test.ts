@@ -294,22 +294,55 @@ test('host-planner sessions: this app solves the forwarded reports and sends the
   assert.equal(live.alignment?.planner, 'host');
 
   const speaker = await speakerClient(live.joinUrls[0]!, live.sessionCode!);
+  assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'waiting', planVersion: 0 });
   const hostId = hostOf(await waitFor(service, (s) => s.peers.length === 2));
   speaker.send(reportHearing(hostId, speaker.peerId));
 
   const plan = await speaker.next('acoustic.plan');
   assert.deepEqual(plan, { v: 0, type: 'acoustic.plan', version: 1, delayNanos: 15 * MS, bandGainDb: [null, 0, 0, 0, 0, 0], bandDelayNanos: [0, 0, 0, 0, 0, 0] });
+  assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'aligned', planVersion: 1 });
   speaker.send({ type: 'acoustic.ack', version: 1, accepted: false, reason: 'out_of_window' });
   const rejected = await waitFor(service, (s) => alignmentOf(s, speaker.peerId)?.state === 'rejected');
   assert.equal(alignmentOf(rejected, speaker.peerId)?.reason, 'out_of_window');
   assert.deepEqual(alignmentOf(rejected, speaker.peerId)?.bandGainDb, plan.bandGainDb);
   assert.equal(alignmentOf(rejected, speaker.peerId)?.equalized, false);
   assert.equal(alignmentOf(rejected, hostId)?.ackedVersion, 1);
+  assert.deepEqual(await speaker.next('acoustic.state'), { v: 0, type: 'acoustic.state', state: 'rejected', planVersion: 1 });
 
   speaker.socket.close();
   const left = await waitFor(service, (s) => s.alignment?.speakers.length === 1);
   assert.equal(left.alignment?.speakers[0]?.peerId, hostId);
   await service.stop();
+});
+
+test('host planning keeps sending plans on a helper that does not advertise speaker state', async (t) => {
+  const { server, url } = await serveFixture(t);
+  const received: string[] = [];
+  server.on('connection', (socket) => {
+    const send = (message: Record<string, unknown>) => socket.send(JSON.stringify({ v: 0, ...message }));
+    send({ type: 'welcome', peerId: 'dj', protocolVersion: 0 });
+    socket.on('message', (data) => {
+      const message = JSON.parse(data.toString());
+      received.push(message.type);
+      if (message.type === 'session.create') {
+        send({ type: 'session.created', sessionCode: 'ABCDEF', peerId: 'dj', planner: 'host' });
+        send({ type: 'session.peers', sessionCode: 'ABCDEF', peers: [
+          { peerId: 'dj', role: 'host', name: 'DJ' }, { peerId: 'phone', role: 'speaker', name: 'Phone' },
+        ] });
+        send({ ...reportHearing('dj', 'phone'), from: 'phone' });
+      }
+      if (message.type === 'acoustic.plan') {
+        send({ type: 'acoustic.ack', from: 'phone', accepted: true, version: message.version });
+      }
+    });
+  });
+  const service = newService();
+  const live = await service.start({ kind: 'remote', url, planner: 'host' });
+  assert.equal(live.state, 'live');
+  await waitFor(service, (status) => (alignmentOf(status, 'phone')?.ackedVersion ?? 0) > 0);
+  await service.stop();
+  assert.ok(received.includes('acoustic.plan'));
+  assert.ok(!received.includes('acoustic.state'));
 });
 
 test('a DJ set through this app waits for a speaker whose delivery needs it, within its look-ahead (§10.7)', async () => {

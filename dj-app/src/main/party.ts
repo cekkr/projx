@@ -15,10 +15,13 @@ import {
   parseAcousticReport,
   parseAcousticStatus,
   parseSpeakerPlan,
+  sameSpeakerPlanningState,
+  speakerPlanningState,
   type AcousticAck,
   type AcousticReport,
   type PlannerOptions,
   type SpeakerPlan,
+  type SpeakerPlanningState,
 } from 'projx-node-helper/spatial';
 import {
   idleStatus,
@@ -145,6 +148,8 @@ export class PartyService {
   #selfId: string | undefined;
   /** Host-planner sessions only. */
   #planner: AcousticPlanner | undefined;
+  #forwardsSpeakerState = false;
+  #sentSpeakerStates = new Map<string, SpeakerPlanningState>();
   #planTimer: ReturnType<typeof setTimeout> | undefined;
   /** Last plan version the PA accepted. */
   #acceptedVersion = 0;
@@ -280,7 +285,7 @@ export class PartyService {
             sessionCode = message.sessionCode;
             cleanHandshake();
             // A helper that predates planning, or has it turned off, leaves the planning to the host.
-            this.#startAlignment(socket, peerId, message.planner === 'helper' ? 'helper' : 'host');
+            this.#startAlignment(socket, peerId, message.planner === 'helper' ? 'helper' : 'host', message.speakerState === true);
             resolve({ sessionCode, socket });
             break;
           case 'session.peers':
@@ -318,7 +323,7 @@ export class PartyService {
           case 'acoustic.ack': {
             const ack = parseAcousticAck(message);
             if (ack.ok && this.#planner && typeof message.from === 'string' && this.#planner.ack(message.from, ack.value)) {
-              this.#setAlignment({ planner: 'host', ...this.#planner.status() });
+              this.#publishHostAlignment(socket, this.#planner);
             }
             break;
           }
@@ -384,9 +389,10 @@ export class PartyService {
   }
 
   /** The PA joins the alignment: reported to the helper planner, or to this app's own planner. */
-  #startAlignment(socket: WebSocket, selfId: string, planner: PlannerChoice): void {
+  #startAlignment(socket: WebSocket, selfId: string, planner: PlannerChoice, forwardsSpeakerState: boolean): void {
     this.#selfId = selfId;
     this.#acceptedVersion = 0;
+    this.#forwardsSpeakerState = forwardsSpeakerState;
     if (planner === 'host') {
       this.#planner = new AcousticPlanner(this.#options.plannerOptions);
       this.#planner.addMember(selfId, 'host');
@@ -414,7 +420,7 @@ export class PartyService {
     for (const peer of peers) {
       planner.addMember(peer.peerId, peer.role);
     }
-    this.#setAlignment({ planner: 'host', ...planner.status() });
+    this.#publishHostAlignment(socket, planner);
     this.#schedulePlanning(socket);
   }
 
@@ -438,8 +444,25 @@ export class PartyService {
           socket.send(encode({ type: 'acoustic.plan', to: peerId, ...plan }));
         }
       }
-      this.#setAlignment({ planner: 'host', ...planner.status() });
+      this.#publishHostAlignment(socket, planner);
     }, Math.max(0, (due - nowNanos()) / 1e6));
+  }
+
+  #publishHostAlignment(socket: WebSocket, planner: AcousticPlanner): void {
+    const status = planner.status();
+    if (this.#forwardsSpeakerState) {
+      const current = new Map<string, SpeakerPlanningState>();
+      for (const entry of status.speakers) {
+        if (entry.peerId === this.#selfId) continue;
+        const state = speakerPlanningState(entry);
+        if (!sameSpeakerPlanningState(this.#sentSpeakerStates.get(entry.peerId), state)) {
+          socket.send(encode({ type: 'acoustic.state', to: entry.peerId, ...state }));
+        }
+        current.set(entry.peerId, state);
+      }
+      this.#sentSpeakerStates = current;
+    }
+    this.#setAlignment({ planner: 'host', ...status });
   }
 
   /** Verifies the PA's plan entry against what the PA can do (§9.5) and acknowledges it. */
@@ -466,6 +489,8 @@ export class PartyService {
     this.#planTimer = undefined;
     this.#planner = undefined;
     this.#selfId = undefined;
+    this.#forwardsSpeakerState = false;
+    this.#sentSpeakerStates.clear();
   }
 
   #teardown(): Promise<void> | undefined {

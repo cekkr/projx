@@ -145,6 +145,7 @@ class SpeakerSessionTest {
         val accepted = session.receive(plan, atNanos = 0)
         assertEquals(mapOf("type" to "acoustic.ack", "v" to 0L, "version" to 1L, "accepted" to true), accepted)
         assertEquals(100L, session.acceptedPlan?.delayNanos)
+        assertEquals(session.acceptedPlan, session.playablePlan)
         assertEquals("stale_version", session.receive(plan, atNanos = 0)?.get("reason"))
         session.report(acousticReport(minDelayNanos = 150))
         val outside = session.receive(plan + ("version" to 2), atNanos = 0)
@@ -161,6 +162,61 @@ class SpeakerSessionTest {
         reconnect.report(acousticReport(minDelayNanos = 50))
         assertEquals(true, reconnect.receive(plan, atNanos = 0)?.get("accepted"))
     }
+
+    @Test
+    fun plannerStateGatesAnAcceptedPlanAndCanResumeTheSameVersion() {
+        val session = joinedSession()
+        session.report(acousticReport(minDelayNanos = 50))
+        val plan = mapOf(
+            "type" to "acoustic.plan", "v" to 0, "version" to 1, "delayNanos" to 100,
+            "bandGainDb" to List(FrequencyBands.COUNT) { 0 },
+            "bandDelayNanos" to List(FrequencyBands.COUNT) { 0 },
+        )
+        session.receive(planningState("waiting", 0), atNanos = 0)
+        session.receive(plan, atNanos = 0)
+        assertEquals(1L, session.acceptedPlan?.version)
+        assertNull(session.playablePlan)
+        session.receive(planningState("aligned", 1), atNanos = 0)
+        assertEquals(1L, session.playablePlan?.version)
+        session.receive(planningState("late", 1), atNanos = 0)
+        assertEquals(SpeakerPlanningState.State.LATE, session.plannerState?.state)
+        assertEquals(1L, session.acceptedPlan?.version)
+        assertNull(session.playablePlan)
+        session.receive(planningState("aligned", 0), atNanos = 0)
+        assertNull(session.playablePlan)
+        session.receive(planningState("wavefront", 1), atNanos = 0)
+        assertEquals(1L, session.playablePlan?.version)
+        session.receive(planningState("relay", 2), atNanos = 0)
+        assertNull(session.playablePlan)
+        session.disconnect()
+        assertNull(session.plannerState)
+        assertNull(session.playablePlan)
+    }
+
+    @Test
+    fun plannerStateRejectsMalformedOrOutOfSessionMessages() {
+        val state = planningState("wavefront", 1) + ("bandLimited" to true)
+        val session = checkNotNull(SpeakerSession.start("ABC234", usesLanReference = true))
+        session.receive(state, atNanos = 0)
+        assertNull(session.plannerState)
+        session.receive(welcome, atNanos = 0)
+        session.receive(joined, atNanos = 0)
+        for (invalid in listOf(
+            state + ("v" to 1), state + ("state" to "unknown"),
+            state + ("planVersion" to -1), state + ("planVersion" to true),
+            state + ("bandLimited" to 1), state + ("bandLimited" to false),
+            state + ("state" to "late"),
+        )) {
+            session.receive(invalid, atNanos = 0)
+            assertNull(session.plannerState)
+        }
+        session.receive(state, atNanos = 0)
+        assertEquals(SpeakerPlanningState(SpeakerPlanningState.State.WAVEFRONT, 1, true), session.plannerState)
+        assertNull(session.playablePlan)
+    }
+
+    private fun planningState(state: String, version: Long) =
+        mapOf("type" to "acoustic.state", "v" to 0, "state" to state, "planVersion" to version)
 
     private fun joinedSession(usesLanReference: Boolean = true): SpeakerSession {
         val session = checkNotNull(SpeakerSession.start("ABC234", usesLanReference))

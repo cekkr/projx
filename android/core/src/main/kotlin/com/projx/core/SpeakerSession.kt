@@ -20,7 +20,16 @@ class SpeakerSession private constructor(
         private set
     var acceptedPlan: SpeakerPlan? = null
         private set
+    var plannerState: SpeakerPlanningState? = null
+        private set
     private var capabilities: SpeakerCapabilities? = null
+
+    /** The accepted plan can be used only while the latest planner snapshot permits it. */
+    val playablePlan: SpeakerPlan?
+        get() {
+            val state = plannerState ?: return acceptedPlan
+            return acceptedPlan?.takeIf { state.state.isPlaying && state.planVersion == it.version }
+        }
 
     private data class PendingProbe(val wireTimestamp: Long, val sent: Long)
 
@@ -74,6 +83,13 @@ class SpeakerSession private constructor(
             }
             "clock.reply" -> receiveProbe(fields, atNanos)
             "acoustic.plan" -> return receivePlan(fields)
+            "acoustic.state" -> {
+                if (phase != Phase.JOINED) return null
+                val state = SpeakerPlanningState.parse(fields) ?: return null
+                if (state.planVersion >= maxOf(plannerState?.planVersion ?: 0, acceptedPlan?.version ?: 0)) {
+                    plannerState = state
+                }
+            }
         }
         return null
     }
@@ -97,6 +113,7 @@ class SpeakerSession private constructor(
         peerId = null
         hostPeerId = null
         acceptedPlan = null
+        plannerState = null
         capabilities = null
         resetClock()
     }

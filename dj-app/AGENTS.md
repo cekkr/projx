@@ -44,7 +44,7 @@ Data flow:
 - **Local program encoding:** an explicit consumer taps the PA mix before its delay line. A silent worklet writes complete 10 ms mono blocks into a bounded shared buffer. The encoder worker reads them and posts Opus packets to the consumer. Stopping the PA closes the tap and worker.
 - **Alignment:** on `session.created`, the PA's report (`paReport(look-ahead)`, `PA_REPORT` without one) goes to the helper planner, or into this app's own `AcousticPlanner` when `planner` is `host`.
   - Helper planner: `acoustic.status` → `PartyStatus.alignment`; the PA's `acoustic.plan` → `acceptPlan` → `acoustic.ack`.
-  - Host planner: forwarded `acoustic.report` / `acoustic.ack` → planner → a timer at `dueAt()` → `acoustic.plan` per speaker through the helper, and the PA's own entry verified locally.
+  - Host planner: forwarded `acoustic.report` / `acoustic.ack` → planner → a timer at `dueAt()` → `acoustic.plan` and private `acoustic.state` per speaker through the helper. The PA's own entry is verified locally.
 
 ## Local Rules
 
@@ -145,6 +145,7 @@ Pure protocol helpers.
   - `PA_REPORT`: the PA's capabilities when the mixer drives it, with the delay window `{0, 0}`; `paReport(lookaheadMs)`: `{0, look-ahead}` when the DJ set plays through this app (§10.7).
   - `#applyOwnPlan`: `acceptPlan` against the party's PA report, then the acknowledgement (to the helper, or to the local planner), and `djSet.delayMs` for the renderer.
   - `#schedulePlanning`: host-planner sessions only; solves at the planner's `dueAt()` with a monotonic `process.hrtime` clock.
+  - `#publishHostAlignment` updates the DJ's view and sends changed per-speaker state after the plans when the helper advertised `session.created.speakerState`. Older helpers receive the existing plan messages.
   - `parsePartyMode(unknown)`: IPC validation; the port is 0–65535, URLs must be `ws:`/`wss:`, `planner` is `helper` (default) or `host`, and `djSetLookaheadMs` an integer 0–500 (default 0).
   - `plannerOptions`: planner tuning for this app's planner and the embedded helper's (tests set no debounce).
 - **Tests:** [`test/party.test.ts`](test/party.test.ts) covers the look-ahead with both planners, LAN joins and clock probes across restarts, remote clock diagnostics and expiry, helper loss, protocol-version mismatch, an unreachable helper followed by a retry, stop during startup and alignment in both planner modes.

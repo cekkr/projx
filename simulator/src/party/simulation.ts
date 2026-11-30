@@ -336,7 +336,7 @@ export class Simulation {
 
   /**
    * The booth planner's status: the simulated DJ's, or, when the DJ app holds the booth and the helper
-   * plans its party, the status the helper last sent the DJ app (so phones there name their states too).
+   * plans its party, the status the helper last sent the DJ app. Phones have their own wire state.
    */
   #boothStatus(booth = this.#booth()): AcousticStatus | null {
     if (this.#plannerStatus) return this.#plannerStatus;
@@ -396,21 +396,19 @@ export class Simulation {
         if (autoJoinCode) await this.join(id, autoJoinCode).catch(() => phone.declined.add(autoJoinCode));
       }
     }
-    const status = this.#boothStatus(booth);
     for (const [id, phone] of this.#phones) {
       if (phone.sessionCode && phone.sessionCode === booth?.sessionCode) {
         // In the booth party a phone plays only once it has accepted a plan (docs/PROTOCOL.md §8–§9),
         // or, when following, once it follows the leaders' flow.
         const follows = this.#following() && this.#followers.has(id);
-        const peerId = phone.peer?.peerId;
-        const state = status?.speakers.find((speaker) => speaker.peerId === peerId)?.state;
+        const state = phone.alignment?.plannerState?.state;
         const delivery = this.#delivery?.devices.find((entry) => entry.deviceId === id);
         const undelivered = this.settings.delivery !== 'ideal' && delivery !== undefined
           && delivery.boundS === null && delivery.limitedBoundS === null;
         phone.sync = undelivered ? 'no_signal'
           : state && SILENCED.has(state) ? 'standby'
-            : follows || phone.alignment?.status().state === 'accepted' ? 'in_sync'
-              : state === 'late' ? 'covered' : 'calibrating';
+            : state === 'late' ? 'covered'
+              : follows || phone.alignment?.playableDelayS() != null ? 'in_sync' : 'calibrating';
       }
     }
     await this.#reconcileListener(booth?.sessionCode ?? null);
@@ -634,7 +632,8 @@ export class Simulation {
   /**
    * How the booth plays with the delays its devices accepted. A DJ-app PA plays at 0: the DJ app does
    * not feed it, so that is the only delay it accepts. The booth PA is the DJ's live sound, so it plays
-   * at its window minimum before any plan. Each plays its accepted plan's band gains (P2P §56.4).
+   * at its window minimum before any plan. A phone uses its accepted plan's band gains only when
+   * its own planner state permits playback (P2P §56.4, PROTOCOL §6).
    */
   #plannedPlayback(): Map<string, Playback> {
     const playback = new Map<string, Playback>();
@@ -646,7 +645,7 @@ export class Simulation {
       if (device.kind === 'reference' || (following && this.#followers.has(device.id))) continue;
       const client = clients.get(device.id);
       const live = device.kind === 'pa' && this.#booth() ? this.#paDelayS() : null;
-      const delayS = client ? client.targetDelayS() ?? live : live;
+      const delayS = device.kind === 'phone' ? client?.playableDelayS() ?? null : client?.targetDelayS() ?? live;
       if (delayS === null) continue;
       const bandGainsDb = client?.targetBandGainsDb();
       playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id), ...(bandGainsDb ? { bandGainsDb } : {}) });
@@ -664,7 +663,7 @@ export class Simulation {
     const status = this.#boothStatus();
     for (const [id, client] of this.#alignmentClients()) {
       const planned = status?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
-      devices[id] = { ...client.status(), plannerState: planned?.state ?? null };
+      devices[id] = { ...client.status(), plannerState: client.plannerState?.state ?? planned?.state ?? null };
     }
     const playback = this.#plannedPlayback();
     let spread: number | null = null;
@@ -733,11 +732,10 @@ export class Simulation {
     const bandLimited = new Set<string>();
     for (const entry of run.devices) {
       const client = clients.get(entry.deviceId);
-      const delay = client?.targetDelayS();
+      const delay = client?.playableDelayS();
       if (delay !== null && delay !== undefined) delays.set(entry.deviceId, delay);
-      const planned = client && status?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
-      if (delays.has(entry.deviceId) && run.bandLimitedRun && client?.usesBandLimited(planned)) bandLimited.add(entry.deviceId);
-      const state = planned ? planned.state : client?.status().state === 'accepted' ? 'aligned' : null;
+      if (delays.has(entry.deviceId) && run.bandLimitedRun && client?.usesBandLimited()) bandLimited.add(entry.deviceId);
+      const state = client?.plannerState?.state ?? (client?.status().state === 'accepted' ? 'aligned' : null);
       if (state) states.set(entry.deviceId, state);
     }
     const devices: DeliveryView['devices'] = {};
@@ -919,10 +917,9 @@ export class Simulation {
     const phone = this.#phones.get(deviceId);
     if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode) return null;
     const client = phone.alignment;
-    const delayS = client.status().state === 'accepted' ? client.targetDelayS() : null;
-    const planned = this.#boothStatus()?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId);
+    const delayS = client.playableDelayS();
     const view = this.delivery()?.devices[deviceId];
-    const state = planned?.state;
+    const state = client.plannerState?.state;
     const gains = client.targetBandGainsDb()?.filter((gain): gain is number => gain !== null) ?? [];
     // After the stage: after the DJ set plays, which may wait for the DJ zone (PROTOCOL §10.7).
     const playback = delayS === null || phone.sync !== 'in_sync' ? null : {
