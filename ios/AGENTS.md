@@ -164,9 +164,15 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/PlaybackSchedule.swift`](Packages/ProjXCore/Sources/ProjXCore/PlaybackSchedule.swift)
 
-`localSubmitTimeNanos(hostStartNanos:clock:compensationDelayNanos:outputLatencyNanos:)`.
+`localSubmitTimeNanos` computes the trusted first-frame time (§4). `frameSubmitTimeNanos` checks a decoded frame against its earliest local submission instant and handles signed nanosecond overflow.
 
-- **Tests:** [`PlaybackScheduleTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PlaybackScheduleTests.swift).
+- **Tests:** [`PlaybackScheduleTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PlaybackScheduleTests.swift) runs the [shared deadline vectors](../docs/playback-schedule-vectors.tsv).
+
+### [`Packages/ProjXCore/Sources/ProjXCore/DeliveryWindowEstimator.swift`](Packages/ProjXCore/Sources/ProjXCore/DeliveryWindowEstimator.swift)
+
+`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset.
+
+- **Tests:** [`DeliveryWindowEstimatorTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/DeliveryWindowEstimatorTests.swift) runs the [shared delivery vectors](../docs/delivery-window-vectors.tsv) and checks rollover and invalid slots.
 
 ## Commands
 
@@ -228,7 +234,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports and plan acknowledgements. Execute accepted plans with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level. Phone planner state still needs a message (PROTOCOL §10.2); `acoustic.status` goes to the host.
-3. **Playback and the delivery bound.** Receive frames, decode Opus, hold up to the 3 s budget, and schedule with `PlaybackSchedule` on the audio clock. Measure availability per frame (the 99.5 % bound over 30 s) and report it as the window minimum (§10.2); fade out on a missing frame, never play late. In the festival, a window that reflects real delivery is what keeps phones near the stage from freezing.
+3. **Playback and the delivery bound.** Receive frames, decode Opus, and use the native `PlaybackSchedule` deadline check to schedule decoded frames on the hardware clock. Feed finalized availability into `DeliveryWindowEstimator`, report the resulting window minimum (§10.2), and conceal or fade gaps.
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On iOS: CoreBluetooth L2CAP channels, `NSBluetoothAlwaysUsageDescription`, and a background mode check (a backgrounded relay may be suspended).
 6. **Calibration capture (§7)**: microphone probes and the estimators ported from the simulator into the core, with shared vectors, feeding `acoustic.report`. Guests plug in every kind of loudspeaker (the simulator's garden): read the route's kind from `AVAudioSession.currentRoute` (Bluetooth A2DP/LE, line out, USB, headphones) for the output check, never a model, and when the check and the phone's own announce disagree on a route's latency by more than 20 ms, trust the check (a subwoofer cannot play the announce).

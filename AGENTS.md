@@ -38,6 +38,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - Both phone cores implement the speaker's helper control session: join and leave, LAN clock probes with expiry, and report and plan acknowledgement messages. The app shells still need a native WebSocket connection and bridge wiring.
   - The DJ app selects the PA output before starting a party through projX and maps its hardware stream position to the LAN party clock. Network shows the IPC half-RTT and Chromium's output latency estimate.
   - The DJ app's local Opus producer encodes the PA mix into 10 ms packets tagged with undelayed LAN output positions. The Electron smoke test decodes them and verifies gaps and shutdown.
+  - The Swift and Kotlin speaker cores measure delivery over the last 30 seconds of finalized 10 ms frames and compute a delay window. They check decoded-frame submission deadlines on the local audio clock using shared signed 64-bit test vectors.
   - FFT, metering, and probe cross-correlation kernels.
   - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
   - The venue simulator: a hill with acoustics (terrain, buildings and walls, ground impedance, loudspeaker distortion and directivity in any orientation, Bluetooth speakers, Doppler), simulated phones running the real mobile UI, the DJ app connected through an embedded helper, a calibration prototype with coded announces, rate-matched detection of moving devices and a per-band output check, the whole §9 alignment loop through the helper's planner, and a prototype of speaker roles that lets quiet speakers follow the flow (P2P §51).
@@ -209,6 +210,7 @@ Sound is not synchronized to one clock everywhere, and not to one wavefront eith
   - Standalone helper `process.hrtime` relative to its own process origin (`helperNowNanos`).
   - DJ main process `process.hrtime` with a fixed origin (`djNowNanos`), shared by its embedded LAN helper. The DJ renderer maps `AudioContext.getOutputTimestamp()` onto it via minimum-RTT local IPC. Remote helper probes report connection RTT. Cloud timing authority is open.
 - **Local Opus packet timing ([`PROTOCOL.md` §10.2](docs/PROTOCOL.md#102-delivery-bound-and-the-live-zone)):** the DJ captures before its PA look-ahead and timestamps the undelayed output position using the LAN audio clock. Complete 10 ms frames use a bounded audio-thread buffer. The worker keeps sequence gaps and starts a new codec stream when one occurs.
+- **Native receiver timing ([`PROTOCOL.md` §4](docs/PROTOCOL.md#4-playback-scheduling) and §10.2):** `DeliveryWindowEstimator` accepts strictly consecutive, finalized 10 ms sequence slots with availability or explicit loss. It bounds the last 3,000 slots, computes the 99.5 % arrival quantile with integer indexing, and offers no playable window above 5 % missing or when its compensated minimum reaches the 3 s budget. The receiver starts a fresh estimator on epoch or clock-mapping reset. `PlaybackSchedule.frameSubmitTimeNanos` takes the PA's acoustic presentation instant and a fresh clock estimate, returns the local deadline only when it is representable and the frame can be submitted by then, and accepts readiness exactly at the deadline.
 - **Wire names:** roles are `"host"` and `"speaker"`. Never serialize the Kotlin enum `name`.
 - **Network exposure:** the standalone helper binds loopback by default (`PROJX_HOST`). The DJ app's embedded helper binds `0.0.0.0` only while a LAN party is running. The simulator and its embedded helper bind loopback only. There is no authentication yet, so never expose a helper publicly without TLS and the planned access control. The phone apps' simulator link exists only in debug builds, reaches only `127.0.0.1`, `localhost`, or `10.0.2.2`, and only Android debug builds declare `INTERNET`.
 - **Placeholder identifiers:** bundle ID and applicationId `com.projx.app` are placeholders. Choose the final identifiers before the first store upload.
@@ -297,6 +299,10 @@ Normative synchronization model:
 ### [`docs/clock-sync-vectors.tsv`](docs/clock-sync-vectors.tsv)
 
 Shared signed 64-bit clock sample vectors for the DJ app, iOS and Android (§2). The table gives `t0`–`t3` and the exact offset and RTT, or a rejection expectation.
+
+### [`docs/playback-schedule-vectors.tsv`](docs/playback-schedule-vectors.tsv) and [`docs/delivery-window-vectors.tsv`](docs/delivery-window-vectors.tsv)
+
+Shared Swift and Kotlin timing vectors for receiver deadline admission and delivery estimates. The schedule fixture gives host and local clock inputs and the expected local deadline or rejection. The delivery fixture lists counts in arrival groups, latencies and the expected availability bound and window minimum. Its test submits missing slots first, then slow slots, then fast slots.
 
 ### [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)
 
@@ -744,6 +750,8 @@ xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/plat
 
 Verification record:
 
+- **Native receiver timing (2026-11-30):** both phone cores measure finalized 10 ms delivery slots and reject decoded frames that miss their calculated local submission deadline. Verified 26 shared delivery and deadline vectors, 60 Swift tests, 69 Kotlin tests, and the iOS Simulator and Android debug builds. These checks exercise the cores directly. Connecting the estimators and deadline checks to the datagram receiver and audio engines remains planned.
+
 - **Selected program accounting and wind timing (2026-11-30):** the live festival test verifies the selected lighter program against the helper's plan, Sound check and listening freezes. Regenerated [`RESULTS.md`](simulator/RESULTS.md) and [`PHONE_EXPERIMENTS.md`](simulator/PHONE_EXPERIMENTS.md). The 5 m/s wind tests found a 4.24 ms one-way error from the reciprocal average at 100 m and 1.61 ms in a rendered 38 m probe pair. All 393 workspace tests passed, including the seeded report check, along with the Electron smoke test, 54 Swift tests, 63 Kotlin tests, the iOS Simulator build and the Android debug build. The radio runs model each program independently, and the wind prototype uses uniform flow with fixed path geometry.
 
 - **Local LAN Opus producer (2026-11-29):** Electron encoded the live PA mix and decoded it at −29.03 dBFS RMS for a 0.05-amplitude tone. The packets kept exact 10 ms spacing on the LAN clock, a 44.1 kHz input gap restarted the decoder configuration at its original sequence, and stopping the PA ended the stream. The smoke test passed with a fresh Electron profile on the default audio route and with Chromium's silent output. All 389 workspace tests passed, including the seeded simulator report. Acoustic presentation timing remains to be measured.
@@ -827,6 +835,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Speaker join and teardown, rebased probes and clock freshness, report capability checks and plan acknowledgements | [`SpeakerSessionTests.swift`](ios/Packages/ProjXCore/Tests/ProjXCoreTests/SpeakerSessionTests.swift) ⇄ [`SpeakerSessionTest.kt`](android/core/src/test/kotlin/com/projx/core/SpeakerSessionTest.kt) |
 | DJ hardware clock mapping and PA routing | [`output-clock.test.ts`](dj-app/test/output-clock.test.ts) and the [Electron smoke test](dj-app/src/renderer/smoke.ts) |
 | Local Opus program sequencing, gaps, PA clock tags and decoded level | [`program-buffer.test.ts`](dj-app/test/program-buffer.test.ts), `output-clock.test.ts`, and the [Electron smoke test](dj-app/src/renderer/smoke.ts) |
+| Receiver deadline admission and rolling delivery bounds | [Playback vectors](docs/playback-schedule-vectors.tsv), [delivery vectors](docs/delivery-window-vectors.tsv), and both native cores' `PlaybackSchedule` and `DeliveryWindowEstimator` suites |
 | Simulator band-limited delivery accounting, uniform-wind path timing and two-way ranging bias | [`delivery.test.ts`](simulator/test/delivery.test.ts), [`stream.test.ts`](simulator/test/stream.test.ts), [`festival.test.ts`](simulator/test/festival.test.ts), [`world.test.ts`](simulator/test/world.test.ts), and [`calibration.test.ts`](simulator/test/calibration.test.ts) |
 | Spatial alignment in TypeScript (§9 vectors, solver, planner, messages, the relay field and lowering of P2P §57, level regulation of P2P §58) | [`node/test/spatial.test.ts`](node/test/spatial.test.ts), with the same vectors as the Swift and Kotlin suites |
 | Phone bridge client, player discovery logic (sync states, `details`), graph model, formatting (the Sound check) | [`mobile-ui/test/`](mobile-ui/test) |
@@ -938,7 +947,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 6. Phone DJ mode (hosting from a phone), reached from Settings.
 7. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
 8. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
-9. Program delivery (§10): the datagram transport and frame format in the helper, the Bluetooth mesh on both platforms (seed from the DJ app, repair, feeder offload), phones measuring their delivery bound and reporting it as their window, and re-planning when delivery degrades.
+9. Program delivery (§10): the datagram transport and frame format in the helper, the Bluetooth mesh on both platforms (seed from the DJ app, repair, feeder offload), feeding finalized outcomes into the native delivery estimators, reporting their windows, and re-planning when delivery degrades.
 10. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
    - Wire the phones: a helper client that sends `acoustic.report` built from calibration, and executes accepted plans through `DelayTrajectory` in the native audio engines.
    - Adopt the coded announces (PROTOCOL §7 notes) as a contract once validated on real phones: code and colour assignment through the planner, the waveform and phase hash in the cores and `dsp`, and deeper self-cancellation so devices can listen while they sound.

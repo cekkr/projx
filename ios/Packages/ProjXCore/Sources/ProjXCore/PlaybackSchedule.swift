@@ -16,4 +16,26 @@ public enum PlaybackSchedule {
     ) -> Int64 {
         clock.hostToLocal(hostStartNanos) + compensationDelayNanos - outputLatencyNanos
     }
+
+    /// Submission deadline for a decoded frame, or nil if it cannot be submitted on time.
+    /// Pass a fresh clock estimate and an earliest submission time on the same local clock.
+    public static func frameSubmitTimeNanos(
+        hostStartNanos: Int64,
+        clock: ClockEstimate?,
+        compensationDelayNanos: Int64,
+        outputLatencyNanos: Int64,
+        earliestSubmitNanos: Int64
+    ) -> Int64? {
+        guard let clock, outputLatencyNanos >= 0 else { return nil }
+
+        // Compute the signed sum in two 32-bit parts. Terms may cancel across a 64-bit boundary.
+        let mask: Int64 = 0xffff_ffff
+        let low = (hostStartNanos & mask) - (clock.offsetNanos & mask)
+            + (compensationDelayNanos & mask) - (outputLatencyNanos & mask)
+        let high = (hostStartNanos >> 32) - (clock.offsetNanos >> 32)
+            + (compensationDelayNanos >> 32) - (outputLatencyNanos >> 32) + (low >> 32)
+        guard Int32(exactly: high) != nil else { return nil }
+        let deadline = (high << 32) | (low & mask)
+        return deadline >= earliestSubmitNanos ? deadline : nil
+    }
 }

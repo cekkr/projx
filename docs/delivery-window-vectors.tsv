@@ -1,0 +1,14 @@
+case	fastFrames	slowFrames	missingFrames	fastNanos	slowNanos	outputLatencyNanos	decodeNanos	paOutputLatencyNanos	boundNanos	minimumDelayNanos
+empty-window	0	0	0	0	0	0	0	0	none	3000000000
+measured-latencies	1	0	0	100000000	0	50000000	10000000	40000000	100000000	140000000
+exactly-five-percent-lost	19	0	1	100	0	0	0	0	100	20000100
+over-five-percent-lost	18	0	2	100	0	0	0	0	none	3000000000
+quantile-includes-fifth-slowest	995	5	0	100	500	0	0	0	500	20000500
+quantile-excludes-four-slowest	996	4	0	100	500	0	0	0	100	20000100
+prior-loss-and-delay-expire	3000	20	1	100	500	0	0	0	100	20000100
+budget-exactly-exhausted	1	0	0	2980000000	0	0	0	0	2980000000	3000000000
+budget-exceeded	1	0	0	100000000	0	9223372036854775807	9223372036854775807	0	100000000	3000000000
+negative-latency	1	0	0	100000000	0	-1	0	0	100000000	3000000000
+pa-credit-clamps-to-zero	1	0	0	100000000	0	0	0	9223372036854775807	100000000	0
+pa-credit-cancels-availability	1	0	0	9223372036854775807	0	0	0	9223372036854775807	9223372036854775807	20000000
+pa-credit-cancels-output-latency	1	0	0	0	0	9223372036854775807	0	9223372036854775807	0	20000000
