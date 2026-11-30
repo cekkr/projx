@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { startSimulator, type Simulator } from '../src/server/app.ts';
 import { distanceFromPa } from '../src/transport/compare.ts';
+import { freezeIntervals, playbackStats, simulateDelivery } from '../src/transport/delivery.ts';
 import { festivalScene } from '../src/world/festival.ts';
 
 let simulator: Simulator;
@@ -92,7 +93,7 @@ test('more than a hundred phones join the stage party and the helper plans every
   // A playing phone's own screen says it is in sync; a late one's says the PA covers it, and one whose
   // program cannot arrive in time says so instead (BRIDGE §4).
   const late = devices.find((entry) => entry.state === 'late' && entry.minDelayS !== null)!;
-  const undelivered = devices.find((entry) => entry.minDelayS === null);
+  const undelivered = devices.find((entry) => entry.minDelayS === null && entry.limitedMinDelayS === null);
   const inSync = playing[0]!;
   const screens: Array<[string, string]> = [[inSync.deviceId, 'in_sync'], [late.deviceId, 'covered']];
   if (undelivered) screens.push([undelivered.deviceId, 'no_signal']);
@@ -141,6 +142,27 @@ test('switching to TCP to every phone freezes more; the comparison covers every 
   simulation.updateSettings({ delivery: 'internet', transport: 'tcp' });
   const after = await eventually(() => simulation.delivery()!, (view) => view.mode === 'internet' && view.summary.playing > 0);
   assert.ok(after.summary.internetPhones > before.internetPhones);
+  const lighter = await eventually(
+    () => Object.values(simulation.delivery()!.devices).find((entry) => entry.bandLimited && entry.plannedMs !== null),
+    (entry) => Boolean(entry && simulation.details(entry.deviceId)?.playback?.bandLimited),
+  );
+  assert.ok(lighter);
+  const { scene } = simulation;
+  const phone = scene.devices.find((device) => device.id === lighter.deviceId)!;
+  const pa = scene.devices.find((device) => device.kind === 'pa')!;
+  const phoneIds = simulation.parties().find((party) => party.booth)!.phoneIds;
+  const run = simulateDelivery(scene, scene.network, { deviceIds: phoneIds, mode: 'internet', transport: 'tcp' }).bandLimitedRun!;
+  const expected = run.devices.find((entry) => entry.deviceId === phone.id)!;
+  assert.equal(lighter.kbps, expected.kbps);
+  assert.equal(lighter.boundS, expected.boundS);
+  assert.equal(lighter.lossFraction, expected.lossFraction);
+  const target = simulation.alignment().devices[phone.id]!.targetDelayMs! / 1000;
+  assert.equal(lighter.freezes, playbackStats(run, scene.network, phone, target, pa.outputLatencyS).freezes);
+  const details = simulation.details(phone.id)!;
+  assert.equal(details.delivery!.kbps, expected.kbps);
+  assert.equal(details.delivery!.lossPercent, Math.round(expected.lossFraction * 1000) / 10);
+  const heard = simulation.listen(phone.x, phone.y, 'planned').speakers.find((entry) => entry.deviceId === phone.id)!;
+  assert.deepEqual(heard.freezes, freezeIntervals(run, scene.network, phone, target, pa.outputLatencyS));
   const response = await fetch(`${simulator.url}api/delivery/compare`);
   const outcomes = await response.json() as Array<{ mode: string; transport: string; frozenSecondsPerMinute: number }>;
   assert.equal(outcomes.length, 7);

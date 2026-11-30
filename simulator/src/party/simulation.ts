@@ -18,7 +18,7 @@ import { coarseLocation, runCalibration, type CalibrationOptions, type Calibrati
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
 import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
 import {
-  DEFAULT_ADAPTIVE, DELIVERY_MODES, freezeIntervals, playbackStats, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
+  DEFAULT_ADAPTIVE, DELIVERY_MODES, freezeIntervals, playbackStats, programRun, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
 } from '../transport/delivery.ts';
 import { listenerTaps, renderResponses } from '../world/auralize.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
@@ -193,6 +193,7 @@ export interface DeliveryView {
     wavefrontMs: number | null;
     /** The delay it plays at (accepted plan), ms, and the planner's state for it. */
     plannedMs: number | null;
+    bandLimited: boolean;
     state: string | null;
   }>;
 }
@@ -247,7 +248,7 @@ export class Simulation {
   #calibratedMembers = '';
   #calibrationTimer: ReturnType<typeof setTimeout> | undefined;
   #field = new Map<PlaybackMode, FieldMap>();
-  #listen: { key: string; view: ListenView } | null = null;
+  #listen: { key: string; delivery: DeliveryView | null; view: ListenView } | null = null;
   #delivery: DeliveryRun | null = null;
   /** Also keyed on the planner's status: a round where every phone is `late` sends no plan, so no ack bumps the version. */
   #deliveryView: { version: number; status: AcousticStatus | null; view: DeliveryView } | null = null;
@@ -404,7 +405,8 @@ export class Simulation {
         const peerId = phone.peer?.peerId;
         const state = status?.speakers.find((speaker) => speaker.peerId === peerId)?.state;
         const delivery = this.#delivery?.devices.find((entry) => entry.deviceId === id);
-        const undelivered = this.settings.delivery !== 'ideal' && delivery !== undefined && delivery.boundS === null;
+        const undelivered = this.settings.delivery !== 'ideal' && delivery !== undefined
+          && delivery.boundS === null && delivery.limitedBoundS === null;
         phone.sync = undelivered ? 'no_signal'
           : state && SILENCED.has(state) ? 'standby'
             : follows || phone.alignment?.status().state === 'accepted' ? 'in_sync'
@@ -728,11 +730,13 @@ export class Simulation {
     const pa = this.#pa;
     const delays = new Map<string, number>();
     const states = new Map<string, string>();
+    const bandLimited = new Set<string>();
     for (const entry of run.devices) {
       const client = clients.get(entry.deviceId);
       const delay = client?.targetDelayS();
       if (delay !== null && delay !== undefined) delays.set(entry.deviceId, delay);
       const planned = client && status?.speakers.find((speaker) => speaker.peerId === client.peer.peerId);
+      if (delays.has(entry.deviceId) && run.bandLimitedRun && client?.usesBandLimited(planned)) bandLimited.add(entry.deviceId);
       const state = planned ? planned.state : client?.status().state === 'accepted' ? 'aligned' : null;
       if (state) states.set(entry.deviceId, state);
     }
@@ -742,13 +746,18 @@ export class Simulation {
       const device = this.scene.devices.find((candidate) => candidate.id === entry.deviceId);
       if (!device) continue;
       const delay = delays.get(device.id);
+      const selected = programRun(run, bandLimited.has(device.id));
+      const delivered = selected === run ? entry : selected.devices.find((candidate) => candidate.deviceId === device.id)!;
       const stats = delay === undefined
         ? { stalledFraction: 0, frozenFraction: 0, freezes: 0, longestFreezeS: 0 }
-        : playbackStats(run, this.scene.network, device, delay, pa?.outputLatencyS ?? 0);
+        : playbackStats(selected, this.scene.network, device, delay, pa?.outputLatencyS ?? 0);
       const front = this.#wavefront.get(device.id);
       const wavefront = front === undefined ? undefined : front + paDelay;
       devices[device.id] = {
-        ...entry, ...stats,
+        ...delivered, ...stats,
+        limitedBoundS: entry.limitedBoundS,
+        limitedMinDelayS: entry.limitedMinDelayS,
+        bandLimited: bandLimited.has(device.id),
         distanceM: Math.round(distanceFromPa(this.scene, device.id)),
         wavefrontMs: wavefront === undefined ? null : Math.round(wavefront * 1e4) / 10,
         plannedMs: delay === undefined ? null : Math.round(delay * 1e4) / 10,
@@ -757,7 +766,7 @@ export class Simulation {
     }
     const view: DeliveryView = {
       mode: run.mode, transport: run.transport, bitrate: this.settings.bitrate, meshKbps: run.meshKbps, computeMs: run.computeMs,
-      summary: summarizeDelivery(this.scene, run, delays, states),
+      summary: summarizeDelivery(this.scene, run, delays, states, bandLimited),
       cells: run.cells, links: run.links, devices,
     };
     this.#deliveryView = { version: this.#version, status, view };
@@ -808,7 +817,8 @@ export class Simulation {
       throw new RangeError('the listener must stand inside the venue');
     }
     const key = `${this.#version}:${mode}:${x}:${y}`;
-    if (this.#listen?.key === key) return this.#listen.view;
+    const delivery = mode === 'planned' ? this.delivery() : null;
+    if (this.#listen?.key === key && this.#listen.delivery === delivery) return this.#listen.view;
     const playback = this.#playbackFor(mode);
     const point = onGround(this.scene.terrain, x, y, LISTENER_HEIGHT_M);
     const pa = this.#pa;
@@ -834,13 +844,13 @@ export class Simulation {
           offsetMs: Math.round(speaker.offsetS * 10_000) / 10,
           levelDb: speaker.levelDb,
           freezes: run && device.kind === 'phone' && mode === 'planned'
-            ? freezeIntervals(run, this.scene.network, device, delayS, pa?.outputLatencyS ?? 0) : [],
+            ? freezeIntervals(programRun(run, delivery?.devices[device.id]?.bandLimited), this.scene.network, device, delayS, pa?.outputLatencyS ?? 0) : [],
           left: Buffer.from(speaker.left.buffer, speaker.left.byteOffset, speaker.left.byteLength).toString('base64'),
           right: Buffer.from(speaker.right.buffer, speaker.right.byteOffset, speaker.right.byteLength).toString('base64'),
         };
       }),
     };
-    this.#listen = { key, view };
+    this.#listen = { key, delivery, view };
     return view;
   }
 
@@ -911,6 +921,7 @@ export class Simulation {
     const client = phone.alignment;
     const delayS = client.status().state === 'accepted' ? client.targetDelayS() : null;
     const planned = this.#boothStatus()?.speakers.find((speaker) => speaker.peerId === phone.peer?.peerId);
+    const view = this.delivery()?.devices[deviceId];
     const state = planned?.state;
     const gains = client.targetBandGainsDb()?.filter((gain): gain is number => gain !== null) ?? [];
     // After the stage: after the DJ set plays, which may wait for the DJ zone (PROTOCOL §10.7).
@@ -918,16 +929,13 @@ export class Simulation {
       afterStageMs: Math.round(Math.max(0, delayS - this.#paDelayS()) * 1e4) / 10,
       timing: (state && TIMINGS[state]) ?? (state ? null : 'stage'),
       softerDb: gains.length ? Math.round(-Math.max(...gains) * 10) / 10 : null,
-      ...(planned?.bandLimited ? { bandLimited: true } : {}),
+      ...(view?.bandLimited ? { bandLimited: true } : {}),
     };
-    const view = this.delivery()?.devices[deviceId];
-    // On its band-limited program (PROTOCOL §10.7) the phone takes the lighter stream.
-    const lighter = planned?.bandLimited === true && view?.limitedBoundS != null ? this.scene.network.bandLimited : null;
     const delivery = !view ? null : {
       route: view.route === 'offline' ? 'offline' as const : view.viaBluetooth >= 0.9 ? 'bluetooth' as const : view.viaBluetooth <= 0.1 ? 'internet' as const : 'both' as const,
       codec: PROGRAM_CODEC,
-      kbps: lighter ? lighter.kbps : view.kbps,
-      latencyMs: lighter ? Math.round(view.limitedBoundS! * 1000) : view.boundS === null ? null : Math.round(view.boundS * 1000),
+      kbps: view.kbps,
+      latencyMs: view.boundS === null ? null : Math.round(view.boundS * 1000),
       bluetoothPercent: Math.round(view.viaBluetooth * 1000) / 10,
       lossPercent: Math.round(view.lossFraction * 1000) / 10,
       dropoutsPerMinute: playback === null ? null

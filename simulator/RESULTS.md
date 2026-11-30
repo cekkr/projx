@@ -112,7 +112,7 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 | Delivery | Transport | Playing | Late | Nearest playing | Farthest late | Frozen per phone | Phones freezing | Via Bluetooth | On cells | Busiest cell |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | ideal | — | 129 / 130 | 0 | 20 m | — | 0.00 s/min | 0 | 0 % | 0 | 94 % |
-| internet | tcp | 109 / 130 | 20 | 20 m | 436 m | 13.36 s/min | 73 | 0 % | 130 | 100 % |
+| internet | tcp | 109 / 130 | 20 | 20 m | 436 m | 12.83 s/min | 73 | 0 % | 130 | 100 % |
 | hybrid | tcp | 118 / 130 | 10 | 20 m | 216 m | 9.09 s/min | 55 | 24 % | 130 | 100 % |
 | offload | tcp | 122 / 130 | 6 | 20 m | 216 m | 3.06 s/min | 72 | 46 % | 78 | 99 % |
 | internet | datagram | 114 / 130 | 16 | 20 m | 64 m | 4.72 s/min | 82 | 0 % | 130 | 100 % |

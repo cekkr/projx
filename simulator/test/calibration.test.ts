@@ -5,6 +5,8 @@ import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
 import { AcousticPlanner } from 'projx-node-helper/spatial';
 import { capabilitiesOf } from '../src/party/alignment.ts';
+import { oracleCalibration } from '../src/calibration/oracle.ts';
+import { signalPaths } from '../src/calibration/render.ts';
 import { runCalibration, type CalibrationReport } from '../src/calibration/run.ts';
 import { OMNIDIRECTIONAL } from '../src/world/propagation.ts';
 import { hillScene, PROBES, type Scene } from '../src/world/scene.ts';
@@ -62,6 +64,26 @@ test('in a quiet field every probe is heard, and phone-to-phone ranging is centi
   }
   // What remains at the listening point is the clock-sync residual (about ±1 ms per phone).
   assert.ok(report.listeningPointSpreadMs < 3, `spread ${report.listeningPointSpreadMs} ms`);
+});
+
+test('rendered probes and the oracle keep two-way times reciprocal in uniform wind', (t) => {
+  const scene = quietField();
+  const [a, b] = ['p1', 'p2'].map((id) => scene.devices.find((device) => device.id === id)!);
+  const calm = oracleCalibration(scene);
+  scene.air.windMps = { x: 5, y: 0 };
+  const rendered = runCalibration(scene, dsp);
+  const windy = oracleCalibration(scene);
+  const pair = rendered.pairs.find((entry) => entry.a === a!.id && entry.b === b!.id)!;
+  assert.equal(pair.method, 'two-way');
+  assert.ok(Math.abs(pair.errorM!) < 0.08);
+  const propagation = (report: CalibrationReport) => report.observations[b!.id]!.find((entry) => entry.emitterId === a!.id)!.propagationS;
+  const direct = signalPaths(scene, a!, b!, 1000).find((path) => path.kind === 'direct')!;
+  const residualMs = (propagation(rendered) - direct.delayS) * 1000;
+  assert.ok(residualMs > 1.4 && residualMs < 1.9, `${residualMs} ms`);
+  assert.equal(propagation(windy), propagation(calm));
+  const hostArrival = (report: CalibrationReport) => report.observations[b!.id]!.find((entry) => entry.emitterId === 'pa')!.propagationS;
+  assert.ok(hostArrival(windy) < hostArrival(calm) - 0.0007);
+  t.diagnostic(`Rendered ${pair.estimatedM} m range, ${residualMs.toFixed(2)} ms late if used as the downwind one-way time`);
 });
 
 test('coded announces range every pair as well as one probe per slot, in 3 slots instead of 5', () => {

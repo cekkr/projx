@@ -204,7 +204,12 @@ export interface Scene {
   parties: VirtualParty[];
   /** Where the crowd listens; the reference device stands here. */
   listeningPoint: { x: number; y: number };
-  air: { temperatureC: number; humidityPercent: number };
+  air: {
+    temperatureC: number;
+    humidityPercent: number;
+    /** Optional uniform horizontal air velocity in scene coordinates, metres per second. */
+    windMps?: { x: number; y: number };
+  };
   /** Background noise: SPL in a 1 kHz band at 1 kHz, and its slope per octave. */
   ambient: { levelDb: number; slopeDbPerOctave: number };
   /** Whether the PA plays music during calibration (its high band then masks the probes). */

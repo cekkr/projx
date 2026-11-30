@@ -129,6 +129,7 @@ export class AlignmentClient {
   readonly #now: () => number;
   #capabilities: SpeakerCapabilities;
   #acceptedVersion = 0;
+  #acceptedBelowFullWindow = false;
   #lastPlan: SpeakerPlan | null = null;
   #acceptedGainsDb: Array<number | null> | null = null;
   #rejection: string | null = null;
@@ -193,6 +194,7 @@ export class AlignmentClient {
     }
     this.#rejection = null;
     this.#acceptedVersion = plan.version;
+    this.#acceptedBelowFullWindow = plan.delayNanos < this.#capabilities.delayWindow.minNanos;
     this.#acceptedGainsDb = [...plan.bandGainDb];
     const now = this.#now();
     // Not playing yet: start at the target. Playing: ramp there without a jump.
@@ -205,6 +207,11 @@ export class AlignmentClient {
   /** The common delay it is heading to, seconds; null before an accepted plan. */
   targetDelayS(): number | null {
     return this.#trajectory ? this.#trajectory.targetDelayNanos / 1e9 : null;
+  }
+
+  /** A matching helper status can mark lighter plans even inside the full window. */
+  usesBandLimited(planned?: { planVersion: number; bandLimited?: boolean }): boolean {
+    return this.#acceptedBelowFullWindow || (planned?.planVersion === this.#acceptedVersion && planned.bandLimited === true);
   }
 
   /** The band gains of the plan it accepted last (dB, null when muted); null before one. */

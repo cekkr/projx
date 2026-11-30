@@ -15,7 +15,7 @@ import type { Dsp } from 'projx-dsp';
 import type { CalibrationReport } from '../calibration/run.ts';
 import type { Device, Scene } from '../world/scene.ts';
 import { planInProcess } from './compare.ts';
-import { BLUETOOTH_HEADER_BYTES, HOST_NODE, type DeliveryMode, type DeliveryRun, type Transport } from './delivery.ts';
+import { BLUETOOTH_HEADER_BYTES, HOST_NODE, programRun, type DeliveryMode, type DeliveryRun, type Transport } from './delivery.ts';
 
 export interface StreamProfile {
   name: string;
@@ -96,6 +96,8 @@ export interface PhoneStream {
   viaBluetoothPercent: number;
   /** Delivery bound (99.5 % of frames within), ms. */
   boundMs: number | null;
+  /** Neither the full nor the lighter program has a delivery bound. */
+  undelivered: boolean;
   /** Played frames missing at their deadline (concealed or not), and dropouts longer than concealment hides. */
   missedPercent: number;
   dropoutsPerMinute: number;
@@ -140,22 +142,27 @@ export function streamToPhones(
   const streamed: Scene = { ...scene, network };
   const { run, delays, status } = planInProcess(streamed, report, phoneIds, mode, transport);
   const pa = scene.devices.find((device) => device.kind === 'pa');
-  const states = new Map(status.speakers.map((speaker) => [speaker.peerId, speaker.state]));
+  const plans = new Map(status.speakers.map((speaker) => [speaker.peerId, speaker]));
   const phones: PhoneStream[] = [];
   let reference: Float32Array | undefined;
   for (const entry of run.devices) {
     const device = scene.devices.find((candidate) => candidate.id === entry.deviceId)!;
     const delay = delays.get(device.id);
-    const playing = delay !== undefined && ['aligned', 'wavefront', 'relay'].includes(states.get(device.id) ?? '');
+    const plan = plans.get(device.id);
+    const playing = delay !== undefined && ['aligned', 'wavefront', 'relay'].includes(plan?.state ?? '');
+    const selected = programRun(run, playing && plan?.bandLimited);
+    const delivered = selected === run ? entry : selected.devices.find((candidate) => candidate.deviceId === device.id)!;
     const base = {
-      deviceId: device.id, delayMs: playing ? round(delay! * 1000, 1) : null, state: states.get(device.id) ?? null,
-      route: entry.route, viaBluetoothPercent: round(entry.viaBluetooth * 100, 1), boundMs: entry.boundS === null ? null : round(entry.boundS * 1000, 1),
+      deviceId: device.id, delayMs: playing ? round(delay! * 1000, 1) : null, state: plan?.state ?? null,
+      route: delivered.route, viaBluetoothPercent: round(delivered.viaBluetooth * 100, 1),
+      boundMs: delivered.boundS === null ? null : round(delivered.boundS * 1000, 1),
+      undelivered: entry.boundS === null && entry.limitedBoundS === null,
     };
     if (!playing) {
       phones.push({ ...base, missedPercent: 0, dropoutsPerMinute: 0, snrDb: null, worstSecondSnrDb: null });
       continue;
     }
-    const missed = missedFrames(run, network, device, delay!, pa?.outputLatencyS ?? 0);
+    const missed = missedFrames(selected, network, device, delay!, pa?.outputLatencyS ?? 0);
     const concealFrames = Math.round(profile.concealS / profile.frameS);
     let dropouts = 0;
     let gap = 0;
@@ -168,14 +175,15 @@ export function streamToPhones(
     }
     const missedCount = missed.filter(Boolean).length;
     let sound: { snrDb: number; worstSecondSnrDb: number } | null = null;
-    if (encoded.packets && options.decode !== false) {
+    // The lighter program is sized by the network model. Only the full stream has encoded packets.
+    if (selected === run && encoded.packets && options.decode !== false) {
       reference ??= decodeLooped(dsp, encoded, missed.length);
       sound = decodeAt(dsp, encoded, reference, missed);
     }
     phones.push({
       ...base,
       missedPercent: round((100 * missedCount) / Math.max(1, missed.length), 2),
-      dropoutsPerMinute: round(dropouts / ((missed.length * profile.frameS) / 60), 2),
+      dropoutsPerMinute: missed.length ? round(dropouts / ((missed.length * selected.frameS) / 60), 2) : 0,
       snrDb: sound ? sound.snrDb : null,
       worstSecondSnrDb: sound ? sound.worstSecondSnrDb : null,
     });

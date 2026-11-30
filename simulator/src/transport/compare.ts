@@ -10,7 +10,7 @@ import { firstArrival } from '../calibration/run.ts';
 import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
 import { micPosition, propagate, sourceOf } from '../world/propagation.ts';
 import type { Scene } from '../world/scene.ts';
-import { playbackStats, simulateDelivery, type DeliveryMode, type DeliveryRun, type Transport } from './delivery.ts';
+import { playbackStats, programRun, simulateDelivery, type DeliveryMode, type DeliveryRun, type Transport } from './delivery.ts';
 
 export interface DeliverySummary {
   /** Phones in the party, and those playing (with a plan). */
@@ -66,6 +66,7 @@ export function summarizeDelivery(
   run: DeliveryRun,
   delays: ReadonlyMap<string, number>,
   states: ReadonlyMap<string, AlignmentState | string>,
+  bandLimited: ReadonlySet<string>,
 ): DeliverySummary {
   const pa = scene.devices.find((device) => device.kind === 'pa');
   const paLatency = pa?.outputLatencyS ?? 0;
@@ -77,14 +78,18 @@ export function summarizeDelivery(
   for (const entry of run.devices) {
     const device = scene.devices.find((candidate) => candidate.id === entry.deviceId);
     if (!device) continue;
-    if (states.get(device.id) === 'late' && entry.minDelayS !== null) lateDistances.push(distanceFromPa(scene, device.id));
+    if (states.get(device.id) === 'late' && (entry.minDelayS !== null || entry.limitedMinDelayS !== null)) {
+      lateDistances.push(distanceFromPa(scene, device.id));
+    }
     const delay = delays.get(device.id);
     if (delay === undefined) continue;
     playingDistances.push(distanceFromPa(scene, device.id));
-    const stats = playbackStats(run, scene.network, device, delay, paLatency);
+    const selected = programRun(run, bandLimited.has(device.id));
+    const stats = playbackStats(selected, scene.network, device, delay, paLatency);
     frozen += stats.frozenFraction * 60;
     if (stats.freezes > 0) freezing++;
-    bluetooth += entry.viaBluetooth;
+    const delivered = selected === run ? entry : selected.devices.find((candidate) => candidate.deviceId === device.id)!;
+    bluetooth += delivered.viaBluetooth;
   }
   const playing = playingDistances.length;
   const planned = [...delays.values()];
@@ -92,7 +97,7 @@ export function summarizeDelivery(
     phones: run.devices.length,
     playing,
     late: run.devices.filter((entry) => states.get(entry.deviceId) === 'late').length,
-    undelivered: run.devices.filter((entry) => entry.minDelayS === null).length,
+    undelivered: run.devices.filter((entry) => entry.minDelayS === null && entry.limitedMinDelayS === null).length,
     nearestPlayingM: playing ? Math.round(Math.min(...playingDistances)) : null,
     farthestLateM: lateDistances.length ? Math.round(Math.max(...lateDistances)) : null,
     maxDelayMs: planned.length ? Math.round(Math.max(...planned) * 1000) : null,
@@ -176,7 +181,8 @@ export function compareDelivery(
       const { run, delays, status } = planInProcess(scene, report, phoneIds, mode, transport);
       const phoneDelays = new Map([...delays].filter(([id]) => phoneIds.includes(id)));
       const states = new Map(status.speakers.map((speaker) => [speaker.peerId, speaker.state]));
-      outcomes.push({ mode, transport, ...summarizeDelivery(scene, run, phoneDelays, states) });
+      const bandLimited = new Set(status.speakers.filter((speaker) => speaker.bandLimited).map((speaker) => speaker.peerId));
+      outcomes.push({ mode, transport, ...summarizeDelivery(scene, run, phoneDelays, states, bandLimited) });
     }
   }
   return outcomes;

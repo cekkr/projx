@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { twoWayDistance } from '../src/calibration/estimate.ts';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../src/world/atmosphere.ts';
 import { metricsFor, toneAt, type Arrival } from '../src/world/field.ts';
 import { axisOf, directivityDb, inaudibleAt, loudestPossibleDb, propagate, responseDb, sourceOf, speakerResponseDb } from '../src/world/propagation.ts';
@@ -60,6 +61,49 @@ describe('terrain and propagation', () => {
     // It arrives from the reflection point (15, 50), seen from (30, 0): north-north-west.
     assert.ok(Math.abs(reflection.azimuthDeg - (360 - (Math.atan2(15, 50) * 180) / Math.PI)) < 1e-6, `${reflection.azimuthDeg}°`);
     assert.ok(paths.some((path) => path.kind === 'ground'));
+  });
+
+  test('uniform wind reverses the timing correction on every path without changing level', () => {
+    const scene = flatScene();
+    scene.structures = [house];
+    scene.reflectors = [{ id: 'wall', name: 'Wall', x1: -60, y1: 50, x2: -60, y2: -50, bottom: -1, top: 20, reflectionDb: -3 }];
+    const from = phoneAt(0, -50);
+    const to = onGround(flat, 0, 50, 1.5);
+    const options = { reflections: true, ground: true };
+    const still = propagate(scene, from, to, 1000, options);
+    const timed = (x: number, y: number) => propagate({ ...scene, air: { ...scene.air, windMps: { x, y } } }, from, to, 1000, options);
+    const downwind = timed(0, 5);
+    const upwind = timed(0, -5);
+    const c = speedOfSound(scene.air.temperatureC);
+    const shift = 500 / c ** 2;
+    assert.ok(still.some((path) => path.kind === 'reflection'));
+    assert.deepEqual(timed(5, 0), still);
+    assert.deepEqual(timed(0, 0), still);
+    for (const [index, path] of still.entries()) {
+      assert.deepEqual(downwind[index], { ...path, delayS: path.delayS - shift });
+      assert.deepEqual(upwind[index], { ...path, delayS: path.delayS + shift });
+    }
+    assert.throws(() => timed(Infinity, 0), RangeError);
+    assert.throws(() => timed(0, c), RangeError);
+  });
+
+  test('two-way ranging hides directional wind error', (t) => {
+    const scene = flatScene();
+    scene.air = { temperatureC: 20, humidityPercent: 65, windMps: { x: 5, y: 0 } };
+    const c = speedOfSound(20);
+    const times = (fromX: number, toX: number) => propagate(scene, phoneAt(fromX, 0), { x: toX, y: 0, z: 1.5 }, 1000)[0]!.delayS;
+    for (const metres of [30, 100, 1_000]) {
+      const downwind = times(0, metres);
+      const upwind = times(metres, 0);
+      // Separate local clocks and emissions. Self paths are equal for both devices.
+      const selfM = 0.1;
+      const distance = twoWayDistance(12 + selfM / c, 13 + upwind, 23 + selfM / c, 22 + downwind, selfM, selfM, c);
+      const errorMs = (distance / c - downwind) * 1000;
+      assert.ok(Math.abs(distance - metres) < 1e-9);
+      assert.ok(Math.abs(errorMs - metres * 5_000 / c ** 2) < 1e-9);
+      assert.ok(Math.abs((upwind - distance / c) * 1000 - errorMs) < 1e-9);
+      t.diagnostic(`${metres} m: ${((upwind - downwind) * 1000).toFixed(2)} ms directional difference, ${errorMs.toFixed(2)} ms one-way error from the reciprocal estimate`);
+    }
   });
 
   test('loudspeakers beam as the wavelength shrinks, wherever their axis points', () => {

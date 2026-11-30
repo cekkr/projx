@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
-import { checkPlan, evenlySpaced, gapSeconds, ListeningBench, listeningSummary, selectedProgramRuns } from '../src/results/optimization.ts';
+import { checkPlan, evenlySpaced, gapSeconds, ListeningBench, listeningSummary } from '../src/results/optimization.ts';
 import { planInProcess } from '../src/transport/compare.ts';
 import { arrivalsAt, type Arrival, type Playback } from '../src/world/field.ts';
 import { festivalScene } from '../src/world/festival.ts';
@@ -73,26 +73,4 @@ test('experiment guard checks real helper plans and rejects unsafe gains and ear
   assert.throws(() => checkPlan(scene, plan, delays, plan.gains), /out of window/);
   delays.set(id, NaN);
   assert.throws(() => checkPlan(scene, plan, delays, plan.gains), /out of window/);
-});
-
-
-test('band-limited plans use their lighter stream for deadline statistics', () => {
-  const original = festivalScene();
-  const scene = { ...original, network: { ...original.network, measureS: 2, playS: 2, booth: null } };
-  const phones = scene.devices.filter((d) => d.kind === 'phone').map((d) => d.id);
-  const base = planInProcess(scene, oracleCalibration(scene), phones, 'offload', 'datagram');
-  const entry = base.run.devices.find((d) => d.limitedMinDelayS !== null)!;
-  assert.ok(entry, 'fixture must offer a lighter stream');
-  // Explicitly select one offered program, independent of which plan this fixture's timing chooses.
-  const selected = { ...base, status: { ...base.status, speakers: base.status.speakers.map((s) =>
-    ({ ...s, bandLimited: s.peerId === entry.deviceId })) } };
-  const runs = selectedProgramRuns(scene, selected);
-  const lighter = runs.get(entry.deviceId)!;
-  assert.notEqual(lighter, base.run);
-  const delivered = lighter.devices.find((d) => d.deviceId === entry.deviceId)!;
-  assert.equal(delivered.minDelayS, entry.limitedMinDelayS);
-  assert.equal(delivered.boundS, entry.limitedBoundS);
-  assert.equal(delivered.kbps, scene.network.bandLimited!.kbps);
-  const other = base.run.devices.find((d) => d.deviceId !== entry.deviceId)!;
-  assert.equal(runs.get(other.deviceId), base.run);
 });

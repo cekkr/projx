@@ -279,6 +279,8 @@ export interface DeliveryRun {
   bluetoothLoad: Map<string, number>;
   /** The rung the mesh carried, kbit/s; null without adaptive bitrate or a mesh. */
   meshKbps: number | null;
+  /** Independent network run for the lighter program, sharing the same frame grid. */
+  bandLimitedRun?: DeliveryRun;
   computeMs: number;
 }
 
@@ -321,6 +323,7 @@ export function simulateDelivery(
   const limitedOf = new Map(limited.devices.map((device) => [device.deviceId, device]));
   return {
     ...run,
+    bandLimitedRun: limited,
     devices: run.devices.map((device) => {
       const lighter = limitedOf.get(device.deviceId);
       const earlier = lighter?.minDelayS ?? null;
@@ -329,6 +332,11 @@ export function simulateDelivery(
     }),
     computeMs: run.computeMs + limited.computeMs,
   };
+}
+
+/** The arrivals to score for a phone whose plan selected a program. */
+export function programRun(run: DeliveryRun, bandLimited: boolean | undefined): DeliveryRun {
+  return bandLimited ? run.bandLimitedRun ?? run : run;
 }
 
 /** A phone offers its band-limited program only when it is at least this much earlier, seconds. */

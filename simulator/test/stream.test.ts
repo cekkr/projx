@@ -8,6 +8,7 @@ import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
 import { danceLoop } from '../src/experiments/codec-bench.ts';
+import { planInProcess } from '../src/transport/compare.ts';
 import { simulateDelivery } from '../src/transport/delivery.ts';
 import { bluetoothLoad, encodeProgram, STREAM_PROFILES, streamToPhones } from '../src/transport/stream.ts';
 import { boothScene } from '../src/world/booth.ts';
@@ -92,4 +93,27 @@ test('air time: the DJ laptop seeds the booth, and every send is counted once pe
   // Internet alone uses no Bluetooth.
   const internet = simulateDelivery(scene, scene.network, { deviceIds: phones, mode: 'internet', transport: 'datagram' });
   assert.equal([...internet.bluetoothSends.values()].reduce((a, b) => a + b, 0), 0);
+});
+
+test('encoded program metrics use the lighter arrivals when the planner selects that stream', () => {
+  const scene = festivalScene();
+  const phones = phonesOf(scene);
+  const report = oracleCalibration(scene);
+  const encoded = encodeProgram(dsp, danceLoop(1), opus128!);
+  const network = { ...scene.network, frameS: encoded.profile.frameS, encodeS: encoded.profile.encodeS, bitrateKbps: encoded.kbps };
+  const plan = planInProcess({ ...scene, network }, report, phones, 'internet', 'tcp');
+  const scores = streamToPhones(dsp, scene, report, phones, encoded, 'internet', 'tcp');
+  const lighter = plan.status.speakers.filter((entry) => entry.bandLimited && plan.delays.has(entry.peerId));
+  assert.ok(lighter.length > 0, 'the scenario must select at least one lighter stream');
+  const run = plan.run.bandLimitedRun!;
+  const pa = scene.devices.find((device) => device.kind === 'pa')!;
+  for (const { peerId } of lighter) {
+    const device = scene.devices.find((entry) => entry.id === peerId)!;
+    const score = scores.phones.find((entry) => entry.deviceId === peerId)!;
+    const bound = run.devices.find((entry) => entry.deviceId === peerId)!.boundS!;
+    const deadline = plan.delays.get(peerId)! + pa.outputLatencyS - device.outputLatencyS - (device.external?.latencyS ?? 0) - network.decodeS;
+    const missed = run.availability.get(peerId)!.subarray(run.measureFrames).filter((entry) => entry > deadline).length;
+    assert.equal(score.boundMs, Math.round(bound * 10_000) / 10);
+    assert.equal(score.missedPercent, Math.round(missed / run.playFrames * 10_000) / 100);
+  }
 });

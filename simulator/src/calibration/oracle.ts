@@ -63,7 +63,7 @@ export function oracleCalibration(
   const cTrue = speedOfSound(scene.air.temperatureC);
   const ambient = ORACLE_BAND_HZ.map((hz) => bandLevelDb(scene.ambient.levelDb, scene.ambient.slopeDbPerOctave, hz, 1_000));
   const assumedSelf = (device: Device) => device.kind === 'pa' ? scene.estimator.paSelfDistanceM : scene.estimator.phoneSelfDistanceM;
-  /** Per band: the first arrival's delay and the program level, or undefined where it does not reproduce the band. */
+  /** Per band: the first arrival and program level, or undefined where it does not reproduce the band. */
   const programAt = (emitter: Device, receiver: Device) => {
     const source = sourceOf(emitter);
     const at = micPosition(scene, receiver);
@@ -71,7 +71,7 @@ export function oracleCalibration(
       const response = speakerResponseDb(source, hz);
       if (response < REPRODUCED_DB) return undefined;
       const first = firstArrival(propagate(scene, source, at, hz, {}));
-      return first ? { delayS: first.delayS, levelDb: source.programLevelDb + response + first.gainDb } : undefined;
+      return first ? { delayS: first.delayS, lengthM: first.lengthM, levelDb: source.programLevelDb + response + first.gainDb } : undefined;
     });
   };
 
@@ -122,10 +122,13 @@ export function oracleCalibration(
         const snr = path.levelDb - ambient[band]!;
         if (pa && snr < -PROGRAM_CORRELATION_DB) return;
         const timing = pa ? TWO_WAY_SIGMA_S * Math.max(1, 10 ** ((PRECISE_SNR_DB - snr) / 20)) : TWO_WAY_SIGMA_S;
+        // The oracle treats built-in routes as reciprocal for the two-way estimate:
+        // opposite first-order wind terms cancel on that path.
+        const rangedM = !oneWay && scene.air.windMps ? path.lengthM : path.delayS * cTrue;
         heard.push({
           emitterId: emitter.id, band, method: oneWay ? 'one-way' : 'two-way',
           // Ranging returns path length over the assumed speed of sound.
-          propagationS: Math.max(0, (path.delayS * cTrue) / cAssumed + bias + normal() * timing),
+          propagationS: Math.max(0, rangedM / cAssumed + bias + normal() * timing),
           sigmaS: oneWay ? Math.hypot(timing, receiver.clockUncertaintyS, emitter.clockUncertaintyS) : timing,
           levelDb: path.levelDb,
         });

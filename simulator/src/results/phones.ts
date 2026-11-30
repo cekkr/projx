@@ -12,7 +12,7 @@ import { coarseLocation, runCalibration } from '../calibration/run.ts';
 import { runSoundings } from '../calibration/sounding.ts';
 import { danceLoop } from '../experiments/codec-bench.ts';
 import { planInProcess } from '../transport/compare.ts';
-import { BLUETOOTH_HEADER_BYTES, DEFAULT_ADAPTIVE, playbackStats, type DeliveryMode, type NetworkSpec, type Transport } from '../transport/delivery.ts';
+import { BLUETOOTH_HEADER_BYTES, DEFAULT_ADAPTIVE, playbackStats, programRun, type DeliveryMode, type NetworkSpec, type Transport } from '../transport/delivery.ts';
 import { encodeProgram, STREAM_PROFILES, streamToPhones, type StreamRun } from '../transport/stream.ts';
 import { boothScene } from '../world/booth.ts';
 import { festivalScene } from '../world/festival.ts';
@@ -140,6 +140,8 @@ function streamSection(dsp: Dsp): string[] {
     '',
     `${PROGRAM_S} s of the synthetic dance loop ([\`CODEC_EXPERIMENTS.md\`](CODEC_EXPERIMENTS.md)), looped over the delivery model's minute of play, as four streams: Opus at the delivery model's 128 kbit/s in 20 ms frames and at the codec experiment's 64 kbit/s in 10 ms (sized only: Node has no Opus), and SWC at two settings, encoded and decoded for real by the \`projx-dsp\` kernel. Each stream's frames, bitrate and encoder delay go into the §10 delivery model, the helper's planner plans every phone's delay from that delivery (as \`compareDelivery\` does), and each playing phone plays at its plan: a frame past its deadline is concealed (SWC fades it out), and a gap over 40 ms is a dropout. SNR compares what a phone decodes with the lossless decode of the same packets (decoded in the scene's own mode only). Bluetooth air time is each mesh node's sends (eager pushes and first-copy repairs) times its packets plus ${BLUETOOTH_HEADER_BYTES} bytes of headers. It costs time: each radio gives the mesh an assumed ${festival.network.bluetooth.capacityKbps} kbit/s, the load a node offers delays every frame it sends (queueing), and a radio offered more than it can carry drops the excess.`,
     '',
+    'When the plan selects the lighter program, delivery metrics use its independently simulated arrivals. SWC decode measurements and radio loads describe the full program.',
+    '',
     '### The festival (130 phones, two crowded masts)',
     '',
     markdownTable(['Stream', 'Delivery', 'Bitrate (mean / largest packet)', 'Playing', 'Late (undelivered)', 'Median bound', 'Missed frames (mean)', 'Dropouts a minute (mean)', 'SNR: median / worst phone', 'Worst second', 'Bluetooth air time: median / busiest node', 'Radios overloaded (largest load)'], rows),
@@ -173,7 +175,7 @@ function streamRow(run: StreamRun, decoded: boolean): string[] {
     `${run.mode}, ${run.transport}`,
     `${run.encoded.kbps} kbit/s (${run.encoded.meanBytes} / ${run.encoded.maxBytes} B)`,
     String(playing.length),
-    `${late.length} (${late.filter((phone) => phone.boundMs === null).length})`,
+    `${late.length} (${late.filter((phone) => phone.undelivered).length})`,
     fixed(median(run.phones.map((phone) => phone.boundMs ?? NaN)), 0, ' ms'),
     `${mean(playing.map((phone) => phone.missedPercent)).toFixed(2)} %`,
     mean(playing.map((phone) => phone.dropoutsPerMinute)).toFixed(2),
@@ -207,10 +209,11 @@ function adaptiveSection(): string[] {
         && ['aligned', 'wavefront', 'relay'].includes(speaker.state));
       let frozen = 0, stalled = 0, kbps = 0, switches = 0;
       const atRung = new Map<number, number>();
-      for (const { peerId } of playing) {
+      for (const { peerId, bandLimited } of playing) {
         const device = scene.devices.find((entry) => entry.id === peerId)!;
-        const stats = playbackStats(run, network, device, delays.get(peerId)!, pa.outputLatencyS);
-        const delivered = run.devices.find((entry) => entry.deviceId === peerId)!;
+        const selected = programRun(run, bandLimited);
+        const stats = playbackStats(selected, network, device, delays.get(peerId)!, pa.outputLatencyS);
+        const delivered = selected.devices.find((entry) => entry.deviceId === peerId)!;
         frozen += stats.frozenFraction * 60;
         stalled += stats.stalledFraction;
         kbps += delivered.meanKbps;
@@ -259,7 +262,7 @@ function haveMapSection(): string[] {
         let frozen = 0, missed = 0;
         for (const entry of playing) {
           const device = scene.devices.find((item) => item.id === entry.peerId)!;
-          const stats = playbackStats(run, network, device, delays.get(entry.peerId)!, pa.outputLatencyS);
+          const stats = playbackStats(programRun(run, entry.bandLimited), network, device, delays.get(entry.peerId)!, pa.outputLatencyS);
           frozen += stats.frozenFraction * 60;
           missed += stats.stalledFraction * 100;
         }
@@ -281,6 +284,7 @@ function haveMapSection(): string[] {
     'An opt-in event model of the festival, offload over datagrams. Each first receipt schedules forwarding after the radio queue (or the repair wait). At transmission time a neighbour is skipped only if its receipt plus the have-map delay is already in the past; a copy still in flight does not suppress a send. The immediate sender and the origin never need a copy back. All admitted transmissions count, including duplicates. Edge/frame random draws are paired across policies. The first idle-radio pass estimates offered load, and the second applies queueing and capacity drops, as in the default model.', '',
     'No inventory is the paired event-model baseline, not the legacy eager-push accounting used in sections 2–3 and the default scenes. Zero milliseconds is an ideal information bound; 20 and 60 ms expose stale information. These are payload-only savings: have-map bytes, loss, contention and scheduling are not modelled, so this is not a net radio-capacity claim or a proposed wire format. Encoding and the booth link keep the scene defaults. Plans use the real helper planner in process; missed frames and freezes are measured at each playing phone’s planned deadline.', '',
     'The queue/drop parameters are frozen from the first pass, not iterated to equilibrium or enforced by a packet scheduler. Forwarding changes in the second pass can therefore exceed the assumed radio capacity; “Overloaded radios” counts the first-pass offered loads. The low-capacity rows expose this approximation and must not be read as achievable radio throughput.', '',
-    markdownTable(['Radio kbit/s', 'Stream kbit/s / frame', 'Inventory delay', 'Payload kbit/s, mesh total', 'Busiest radio kbit/s', 'Overloaded radios', 'Playing', 'Median bound ms', 'Missed %', 'Frozen s/min'], rows), '',
+    'Payload, radio load and median bound describe the full stream. Missed frames and freezes use the selected stream per phone. The model simulates full and lighter traffic independently.', '',
+    markdownTable(['Radio kbit/s', 'Stream kbit/s / frame', 'Inventory delay', 'Payload kbit/s, mesh total', 'Busiest radio kbit/s', 'Overloaded radios', 'Playing', 'Median full bound ms', 'Missed %', 'Frozen s/min'], rows), '',
   ];
 }

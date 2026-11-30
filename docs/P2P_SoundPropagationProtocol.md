@@ -3375,7 +3375,7 @@ So a pair's coherent region (a slab between two hyperboloids, §46.6) and its ma
   - Two-way ranging (§50) assumes reciprocity, and the clock offset it derives absorbs half the difference: $d\,w_\parallel/c^2$, 4.3 ms between phones 100 m apart in that wind, four times the 1 ms tolerance.
   - One-way times measured against a synchronized clock carry no such bias, and the planner's rows are already one-way.
   - Wind also refracts sound (louder downwind, a shadow upwind), which measured relevances include.
-  - The simulator has no wind yet.
+  - The simulator now applies the first-order timing term for optional uniform horizontal wind to every acoustic path. In a 5 m/s wind at 20 °C, a direct 100 m path differs by 8.49 ms between directions, with 4.24 ms of one-way error from the reciprocal average. On a rendered 38 m phone pair, the report measured 38.206 m and its reciprocal time was 1.61 ms late downwind. The oracle applies the directed correction to one-way observations and cancels it for reciprocal phone pairs. The model uses fixed path geometry and the still-air level model. [Simulator validation](../simulator/AGENTS.md#what-it-has-shown-so-far)
 - **Perception: the precedence effect is an arrow of time.** Within about 30 ms a lead and a lag fuse into one sound, whichever is louder (while the lag is not more than about 10 dB louder). Beyond that window they separate, and an early copy is heard at levels where a late one would still be masked: forward masking lasts much longer than backward masking.
   - The planner's single symmetric tolerance $\varepsilon_t$ and fixed 12 dB masking threshold (§56.4) describe copies that arrive together.
   - Copies further apart need a **masking kernel** $K(\Delta t)$: how loud a copy may be, against the loudest arrival, at lateness $\Delta t$ and still go unheard. It is asymmetric in sign.
@@ -3434,7 +3434,7 @@ Five rules came out of building it, and are now part of §59.7 as prototyped:
 ### 59.10 Still open
 
 - **$K$'s values,** set by ear with music. Dance music fuses differently from a classical excerpt, and a beat repeats.
-- **Wind in the simulator** (a Randers metric on paths, and refraction), to measure what two-way ranging and the planner's reciprocal assumptions cost.
+- **Wind gradients and refraction:** extend the uniform-wind timing model to bending and changing levels, then measure planner outcomes when reciprocal and directed observations disagree.
 - **The planner itself:** prototyped in the simulator (§59.9); not a contract. Before the helper: keep more speakers where the host still carries (band-limited horizons instead of muting whole bands, or a longer budget there), test listeners between the microphones rather than only at them, and combine it with dominance for scenes like the plain.
 - **Where a horizon may run** when the host's bass carries everywhere (the countryside's 124 dB PA): cut far speakers' bass, or accept a longer budget there.
 - **What the planner knows.** It cannot mask what no microphone hears. Calibration ranges guests' loudspeakers to about 150 m (the simulator's oracle), while a PA top carries a kilometre. Timing them from the program, as the PA is timed (§57.5), would extend the graph.

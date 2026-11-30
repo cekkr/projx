@@ -309,6 +309,15 @@ export function propagate(
 ): Path[] {
   const from = devicePosition(scene, source);
   const c = speedOfSound(scene.air.temperatureC);
+  const wind = scene.air.windMps;
+  let windCorrectionS = 0;
+  if (wind) {
+    const speed = Math.hypot(wind.x, wind.y);
+    if (!Number.isFinite(speed) || speed >= c) throw new RangeError('wind velocity must be finite and subsonic');
+    // In uniform wind the first-order correction integrates over every leg to the same
+    // endpoint displacement, including reflected and diffracted paths (P2P §59.6).
+    windCorrectionS = -(wind.x * (receiver.x - from.x) + wind.y * (receiver.y - from.y)) / (c * c);
+  }
   const alpha = airAbsorptionDbPerMeter(frequencyHz, scene.air.temperatureC, scene.air.humidityPercent);
   const wavelength = c / frequencyHz;
   const paths: Path[] = [];
@@ -317,7 +326,7 @@ export function propagate(
     return {
       kind,
       lengthM,
-      delayS: lengthM / c,
+      delayS: lengthM / c + windCorrectionS,
       gainDb: spreadingDb(lengthM) - alpha * lengthM - lossDb + directivityDb(source, from, first, frequencyHz, c),
       phaseRad: 0,
       ...arrival(last, receiver),

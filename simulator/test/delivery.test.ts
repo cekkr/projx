@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
-import { compareDelivery, distanceFromPa, planInProcess } from '../src/transport/compare.ts';
-import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, forwardMeshFrame, freezeIntervals, playbackStats, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
+import { compareDelivery, distanceFromPa, planInProcess, summarizeDelivery } from '../src/transport/compare.ts';
+import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, forwardMeshFrame, freezeIntervals, playbackStats, programRun, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
 import { FESTIVAL_PHONES, festivalScene } from '../src/world/festival.ts';
 
 // The cell and the mesh alone, with the DJ set playing at once (§10.2's live zone): no booth link, no
@@ -78,6 +78,35 @@ test('freeze intervals are the freezes playbackStats counts, in seconds of play'
   const stats = playbackStats(run, scene.network, phone, 1, pa.outputLatencyS);
   assert.equal(stats.freezes, 2);
   assert.deepEqual(freezeIntervals({ ...run, mode: 'ideal' }, scene.network, phone, 1, pa.outputLatencyS), []);
+});
+
+test('only a phone assigned the lighter program takes its arrivals and route share', () => {
+  const run = simulateDelivery(festival, { ...festival.network, measureS: 1, playS: 1 },
+    { deviceIds: phones.slice(0, 2), mode: 'offload', transport: 'datagram' });
+  const light = run.bandLimitedRun!;
+  assert.ok(light);
+  const [a, b] = run.devices;
+  const first = a!.deviceId;
+  const second = b!.deviceId;
+  const fullEntry = a!;
+  const lightEntry = light.devices[0]!;
+  fullEntry.minDelayS = null;
+  fullEntry.limitedMinDelayS = lightEntry.minDelayS;
+  fullEntry.viaBluetooth = 0;
+  b!.viaBluetooth = 0;
+  lightEntry.viaBluetooth = 1;
+  run.availability.get(first)!.fill(Infinity);
+  light.availability.get(first)!.fill(0);
+  run.availability.get(second)!.fill(0);
+  const delays = new Map([[first, 1], [second, 1]]);
+  const states = new Map([[first, 'aligned'], [second, 'aligned']]);
+  const summary = summarizeDelivery(festival, run, delays, states, new Set([first]));
+  assert.equal(summary.undelivered, 0);
+  assert.equal(summary.viaBluetooth, 0.5);
+  assert.equal(summary.frozenSecondsPerMinute, 0);
+  assert.equal(summarizeDelivery(festival, run, delays, states, new Set()).frozenSecondsPerMinute, 30);
+  assert.equal(programRun(run, false), run);
+  assert.equal(programRun(run, true), light);
 });
 
 test('Bluetooth offload takes phones off the cell; the laptop\'s seed brings the booth\'s program in sooner', () => {

@@ -6,7 +6,7 @@ import type { CalibrationReport } from '../calibration/run.ts';
 import { danceLoop } from '../experiments/codec-bench.ts';
 import { causalPlan, type CausalOptions } from '../party/causal.ts';
 import { planInProcess, type InProcessPlan } from '../transport/compare.ts';
-import { DEFAULT_ADAPTIVE, playbackStats, simulateDelivery, type DeliveryMode, type DeliveryRun, type Transport } from '../transport/delivery.ts';
+import { DEFAULT_ADAPTIVE, playbackStats, programRun, type DeliveryMode, type Transport } from '../transport/delivery.ts';
 import { bluetoothLoad, encodeProgram, STREAM_PROFILES, type StreamProfile } from '../transport/stream.ts';
 import { arrivalsAt, metricsFor, playbackGainDb, type Arrival, type Playback } from '../world/field.ts';
 import { festivalScene } from '../world/festival.ts';
@@ -124,16 +124,6 @@ interface Measured {
   medianCutDb: number;
 }
 
-/** Score a selected band-limited plan against the stream it actually subscribes to, not the full one. */
-export function selectedProgramRuns(scene: Scene, base: InProcessPlan): Map<string, DeliveryRun> {
-  const limited = new Set(base.status.speakers.filter((s) => s.bandLimited).map((s) => s.peerId));
-  const spec = scene.network.bandLimited;
-  const lighter = spec && limited.size ? simulateDelivery(scene,
-    { ...scene.network, bitrateKbps: spec.kbps, adaptive: null, bandLimited: null },
-    { deviceIds: base.run.devices.map((d) => d.deviceId), mode: base.run.mode, transport: base.run.transport, meshKbps: spec.kbps }) : null;
-  return new Map(base.run.devices.map((d) => [d.deviceId, lighter && limited.has(d.deviceId) ? lighter : base.run]));
-}
-
 function measure(scene: Scene, report: CalibrationReport, candidate: Candidate, kbps: number,
   benches: readonly ListeningBench[]): Measured {
   const network = { ...scene.network, bitrateKbps: kbps, frameS: candidate.profile.frameS, encodeS: candidate.profile.encodeS,
@@ -155,11 +145,12 @@ function measure(scene: Scene, report: CalibrationReport, candidate: Candidate, 
   const playback = plannedPlayback(configured, report, delays, gains);
   const pa = scene.devices.find((d) => d.kind === 'pa')!;
   const playing = scene.devices.filter((d) => d.kind === 'phone' && delays.has(d.id));
-  const programRuns = selectedProgramRuns(configured, base);
-  let missed = 0, frozen40 = 0, frozen2 = 0;
+  const limited = new Set(base.status.speakers.filter((s) => s.bandLimited).map((s) => s.peerId));
+  let missed = 0, frozen40 = 0, frozen2 = 0, kbpsReceived = 0;
   for (const device of playing) {
     const delay = delays.get(device.id)!;
-    const run = programRuns.get(device.id)!;
+    const run = programRun(base.run, limited.has(device.id));
+    kbpsReceived += run.devices.find((entry) => entry.deviceId === device.id)!.meanKbps;
     const stats = playbackStats(run, network, device, delay, pa.outputLatencyS);
     missed += stats.stalledFraction;
     frozen2 += stats.frozenFraction * 60;
@@ -172,7 +163,7 @@ function measure(scene: Scene, report: CalibrationReport, candidate: Candidate, 
   return { name: candidate.name, playing: playing.length, hostMs: (delays.get(pa.id) ?? 0) * 1000,
     delayP90Ms: quantile(playing.map((d) => delays.get(d.id)! * 1000), 0.9), missed: missed / n,
     frozen40: frozen40 / n, frozen2: frozen2 / n,
-    meanKbps: playing.reduce((sum, d) => sum + programRuns.get(d.id)!.devices.find((entry) => entry.deviceId === d.id)!.meanKbps, 0) / n,
+    meanKbps: kbpsReceived / n,
     radioKbps: bluetoothLoad(base.run, { meanBytes: (base.run.meshKbps ?? kbps) * network.frameS * 1000 / 8 }).maxKbps,
     near, far, ground,
     medianCutDb: quantile(playing.map((d) => {

@@ -25,6 +25,8 @@ Overall: 0 of 0 within 25 m, 10 of 11 25–50 m, 13 of 89 beyond 50 m.
 
 10 s of the synthetic dance loop ([`CODEC_EXPERIMENTS.md`](CODEC_EXPERIMENTS.md)), looped over the delivery model's minute of play, as four streams: Opus at the delivery model's 128 kbit/s in 20 ms frames and at the codec experiment's 64 kbit/s in 10 ms (sized only: Node has no Opus), and SWC at two settings, encoded and decoded for real by the `projx-dsp` kernel. Each stream's frames, bitrate and encoder delay go into the §10 delivery model, the helper's planner plans every phone's delay from that delivery (as `compareDelivery` does), and each playing phone plays at its plan: a frame past its deadline is concealed (SWC fades it out), and a gap over 40 ms is a dropout. SNR compares what a phone decodes with the lossless decode of the same packets (decoded in the scene's own mode only). Bluetooth air time is each mesh node's sends (eager pushes and first-copy repairs) times its packets plus 12 bytes of headers. It costs time: each radio gives the mesh an assumed 700 kbit/s, the load a node offers delays every frame it sends (queueing), and a radio offered more than it can carry drops the excess.
 
+When the plan selects the lighter program, delivery metrics use its independently simulated arrivals. SWC decode measurements and radio loads describe the full program.
+
 ### The festival (130 phones, two crowded masts)
 
 | Stream | Delivery | Bitrate (mean / largest packet) | Playing | Late (undelivered) | Median bound | Missed frames (mean) | Dropouts a minute (mean) | SNR: median / worst phone | Worst second | Bluetooth air time: median / busiest node | Radios overloaded (largest load) |
@@ -36,11 +38,11 @@ Overall: 0 of 0 within 25 m, 10 of 11 25–50 m, 13 of 89 beyond 50 m.
 | Opus 128 kbit/s, 20 ms (the delivery model today) | internet, datagram | 128 kbit/s (320 / 320 B) | 114 | 16 (7) | 236 ms | 10.12 % | 6.36 | — | — | — | — |
 | Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | internet, datagram | 64 kbit/s (80 / 80 B) | 117 | 13 (7) | 213 ms | 1.67 % | 0.69 | — | — | — | — |
 | SWC 16 kHz core, white 30 dB, 10 ms | internet, datagram | 50.6 kbit/s (63.3 / 111 B) | 118 | 11 (7) | 204 ms | 1.30 % | 0.49 | — | — | — | — |
-| SWC 48 kHz, shaped 12 dB, 10 ms | internet, datagram | 122.1 kbit/s (152.7 / 289 B) | 118 | 12 (7) | 221 ms | 8.62 % | 2.69 | — | — | — | — |
-| Opus 128 kbit/s, 20 ms (the delivery model today) | internet, tcp | 128 kbit/s (320 / 320 B) | 109 | 20 (0) | 282 ms | 22.28 % | 2.75 | — | — | — | — |
+| SWC 48 kHz, shaped 12 dB, 10 ms | internet, datagram | 122.1 kbit/s (152.7 / 289 B) | 118 | 12 (7) | 221 ms | 8.12 % | 2.25 | — | — | — | — |
+| Opus 128 kbit/s, 20 ms (the delivery model today) | internet, tcp | 128 kbit/s (320 / 320 B) | 109 | 20 (0) | 279 ms | 21.41 % | 3.01 | — | — | — | — |
 | Opus 64 kbit/s, 10 ms (CODEC_EXPERIMENTS.md) | internet, tcp | 64 kbit/s (80 / 80 B) | 108 | 22 (0) | 287 ms | 6.82 % | 6.84 | — | — | — | — |
 | SWC 16 kHz core, white 30 dB, 10 ms | internet, tcp | 50.6 kbit/s (63.3 / 111 B) | 110 | 19 (0) | 280 ms | 3.81 % | 4.46 | — | — | — | — |
-| SWC 48 kHz, shaped 12 dB, 10 ms | internet, tcp | 122.1 kbit/s (152.7 / 289 B) | 109 | 21 (0) | 290 ms | 21.28 % | 2.59 | — | — | — | — |
+| SWC 48 kHz, shaped 12 dB, 10 ms | internet, tcp | 122.1 kbit/s (152.7 / 289 B) | 109 | 21 (0) | 287 ms | 20.76 % | 2.77 | — | — | — | — |
 
 ### Bluetooth capacity (the festival, offload over datagrams)
 
@@ -50,8 +52,8 @@ The same plan and play at other capacities a radio might give the mesh: a quiet 
 | --- | --- | --- |
 | 1400 kbit/s | 121 playing, 0.65 % missed, 0 overloaded (0.52) | 122 playing, 0.23 % missed, 0 overloaded (0.29) |
 | 700 kbit/s | 121 playing, 0.65 % missed, 1 overloaded (1.03) | 122 playing, 0.23 % missed, 0 overloaded (0.58) |
-| 350 kbit/s | 122 playing, 1.36 % missed, 18 overloaded (2.07) | 122 playing, 0.23 % missed, 2 overloaded (1.16) |
-| 200 kbit/s | 118 playing, 7.08 % missed, 49 overloaded (3.62) | 123 playing, 0.36 % missed, 18 overloaded (2.03) |
+| 350 kbit/s | 122 playing, 0.63 % missed, 18 overloaded (2.07) | 122 playing, 0.23 % missed, 2 overloaded (1.16) |
+| 200 kbit/s | 118 playing, 1.18 % missed, 49 overloaded (3.62) | 123 playing, 0.27 % missed, 18 overloaded (2.03) |
 
 ### The booth (four phones on the laptop's Bluetooth chain, one busy mast, hybrid over datagrams)
 
@@ -77,7 +79,7 @@ The festival with one stream for everyone against the adaptive ladder of [`PROTO
 | One stream, 128 kbit/s | internet, datagram | 114 | 4.72 | 10.12 % | 128 | — | — | — | 0.995 |
 | One stream, 64 kbit/s | internet, datagram | 116 | 0.62 | 1.76 % | 64 | — | — | — | 0.985 |
 | Adaptive, 128/96/64/48/32 kbit/s | internet, datagram | 115 | 0.98 | 1.99 % | 76 | 128: 24, 32: 91 | 3.08 | — | 0.995 |
-| One stream, 128 kbit/s | internet, tcp | 109 | 13.36 | 22.28 % | 128 | — | — | — | 0.995 |
+| One stream, 128 kbit/s | internet, tcp | 109 | 12.83 | 21.41 % | 125 | — | — | — | 0.995 |
 | One stream, 64 kbit/s | internet, tcp | 110 | 3.16 | 5.35 % | 64 | — | — | — | 0.985 |
 | Adaptive, 128/96/64/48/32 kbit/s | internet, tcp | 108 | 1.99 | 3.34 % | 62 | 128: 21, 96: 1, 64: 2, 32: 84 | 1.60 | — | 0.990 |
 
@@ -89,22 +91,24 @@ No inventory is the paired event-model baseline, not the legacy eager-push accou
 
 The queue/drop parameters are frozen from the first pass, not iterated to equilibrium or enforced by a packet scheduler. Forwarding changes in the second pass can therefore exceed the assumed radio capacity; “Overloaded radios” counts the first-pass offered loads. The low-capacity rows expose this approximation and must not be read as achievable radio throughput.
 
-| Radio kbit/s | Stream kbit/s / frame | Inventory delay | Payload kbit/s, mesh total | Busiest radio kbit/s | Overloaded radios | Playing | Median bound ms | Missed % | Frozen s/min |
+Payload, radio load and median bound describe the full stream. Missed frames and freezes use the selected stream per phone. The model simulates full and lighter traffic independently.
+
+| Radio kbit/s | Stream kbit/s / frame | Inventory delay | Payload kbit/s, mesh total | Busiest radio kbit/s | Overloaded radios | Playing | Median full bound ms | Missed % | Frozen s/min |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 700 | 128 / 20 ms | No inventory | 38518 | 771 | 7 | 123 | 191 | 1.02 | 0.42 |
+| 700 | 128 / 20 ms | No inventory | 38518 | 771 | 7 | 123 | 191 | 0.52 | 0.20 |
 | 700 | 128 / 20 ms | 0 ms | 20540 | 531 | 1 | 121 | 187 | 0.65 | 0.26 |
 | 700 | 128 / 20 ms | 20 ms | 30503 | 633 | 5 | 122 | 188 | 0.63 | 0.25 |
-| 700 | 128 / 20 ms | 60 ms | 37359 | 701 | 7 | 123 | 191 | 1.02 | 0.42 |
+| 700 | 128 / 20 ms | 60 ms | 37359 | 701 | 7 | 123 | 191 | 0.52 | 0.20 |
 | 700 | 64 / 10 ms | No inventory | 21715 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
 | 700 | 64 / 10 ms | 0 ms | 12582 | 405 | 0 | 122 | 181 | 0.23 | 0.11 |
 | 700 | 64 / 10 ms | 20 ms | 19532 | 450 | 0 | 122 | 181 | 0.23 | 0.11 |
 | 700 | 64 / 10 ms | 60 ms | 21708 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
-| 200 | 128 / 20 ms | No inventory | 18772 | 258 | 88 | 105 | 213 | 12.78 | 4.87 |
-| 200 | 128 / 20 ms | 0 ms | 8904 | 403 | 48 | 118 | 227 | 7.02 | 2.72 |
-| 200 | 128 / 20 ms | 20 ms | 8131 | 251 | 86 | 108 | 217 | 11.55 | 4.38 |
-| 200 | 128 / 20 ms | 60 ms | 8214 | 198 | 88 | 105 | 213 | 12.78 | 4.86 |
-| 200 | 64 / 10 ms | No inventory | 17407 | 252 | 60 | 121 | 200 | 1.10 | 0.16 |
-| 200 | 64 / 10 ms | 0 ms | 8743 | 235 | 15 | 124 | 190 | 0.52 | 0.20 |
-| 200 | 64 / 10 ms | 20 ms | 9562 | 240 | 52 | 120 | 200 | 1.18 | 0.19 |
-| 200 | 64 / 10 ms | 60 ms | 14756 | 237 | 60 | 121 | 200 | 1.10 | 0.16 |
+| 200 | 128 / 20 ms | No inventory | 18772 | 258 | 88 | 105 | 213 | 0.79 | 0.22 |
+| 200 | 128 / 20 ms | 0 ms | 8904 | 403 | 48 | 118 | 227 | 1.33 | 0.31 |
+| 200 | 128 / 20 ms | 20 ms | 8131 | 251 | 86 | 108 | 217 | 1.26 | 0.24 |
+| 200 | 128 / 20 ms | 60 ms | 8214 | 198 | 88 | 105 | 213 | 0.79 | 0.22 |
+| 200 | 64 / 10 ms | No inventory | 17407 | 252 | 60 | 121 | 200 | 0.42 | 0.09 |
+| 200 | 64 / 10 ms | 0 ms | 8743 | 235 | 15 | 124 | 190 | 0.28 | 0.11 |
+| 200 | 64 / 10 ms | 20 ms | 9562 | 240 | 52 | 120 | 200 | 0.31 | 0.09 |
+| 200 | 64 / 10 ms | 60 ms | 14756 | 237 | 60 | 121 | 200 | 0.42 | 0.09 |
 
