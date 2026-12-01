@@ -68,9 +68,16 @@ public struct DeliveryWindowEstimator: Sendable {
         arrivalLocalNanos: Int64,
         clock: ClockEstimate?
     ) -> Bool {
-        guard let clock, let availability = differenceOfSums(arrivalLocalNanos, clock.offsetNanos, minus: captureReferenceNanos)
-        else { return false }
+        guard let availability = Self.availabilityNanos(
+            captureReferenceNanos: captureReferenceNanos, arrivalLocalNanos: arrivalLocalNanos, clock: clock
+        ) else { return false }
         return finalizeFrame(sequence: sequence, availabilityNanos: availability)
+    }
+
+    static func availabilityNanos(captureReferenceNanos: Int64, arrivalLocalNanos: Int64, clock: ClockEstimate?) -> Int64? {
+        guard let clock, let availability = differenceOfSums(arrivalLocalNanos, clock.offsetNanos, minus: captureReferenceNanos),
+              availability >= 0 else { return nil }
+        return availability
     }
 
     /// Queries the current window. Call when preparing reports, outside the audio callback.

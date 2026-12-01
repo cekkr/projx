@@ -1,0 +1,111 @@
+package com.projx.core
+
+import java.io.File
+import java.nio.ByteBuffer
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProgramReceiverTest {
+    private val clock = ClockEstimate(offsetNanos = 1_000_000_000, uncertaintyNanos = 0)
+    private val opusHead = "4f707573486561640101380180bb0000000000"
+
+    @Test
+    fun sharedProgramReceiverTrace() {
+        val receiptClocks = mapOf(
+            "clock" to clock, "bad_clock" to ClockEstimate(offsetNanos = 900_000_000, uncertaintyNanos = 0),
+        )
+        val receiver = requireNotNull(ProgramReceiver.start(stream(epoch = 7), firstSequence = 100))
+        for (line in File("../../docs/program-receiver-vectors.tsv").readLines().drop(1)) {
+            val fields = line.split('\t')
+            val (operation, sequenceText, epoch, time, input) = fields
+            val sequence = sequenceText.toLong()
+            when (operation) {
+                "offer" -> assertEquals(line, fields[5] == "accepted", receiver.offer(
+                    datagram(epoch.toInt(), sequence), arrivalLocalNanos = time.toLong(), clockAtReceipt = receiptClocks[input],
+                ))
+                "decode" -> {
+                    val slot = requireNotNull(receiver.beginDecode())
+                    assertEquals(line, sequence, slot.sequence)
+                    val decision = requireNotNull(receiver.finishDecode(
+                        slot, decoded = input != "decoder_error", clock = clock.takeUnless { input == "no_clock" },
+                        playableDelayNanos = 20_000_000L.takeUnless { input == "no_plan" },
+                        outputLatencyNanos = 10_000_000, earliestSubmitNanos = time.toLong(),
+                    ))
+                    assertEquals(line, PlaybackGapAction.valueOf(fields[5].uppercase()), decision.action)
+                    assertEquals(line, fields[6].toLongOrNull(), decision.submitTimeNanos)
+                }
+                "finalize" -> {
+                    assertEquals(line, sequence, receiver.nextDeliverySequence)
+                    assertEquals(line, fields[5] == "finalized", receiver.finalizeDeliverySlot(sequence))
+                }
+                "bound" -> {
+                    assertEquals(line, sequence, receiver.nextDeliverySequence)
+                    val bound = receiver.deliveryBound()
+                    assertEquals(line, input, "${bound.frameCount}/${bound.missingFrameCount}")
+                    assertEquals(line, time.toLongOrNull(), bound.availabilityNanos)
+                }
+                else -> error("Unknown receiver operation: $line")
+            }
+        }
+    }
+
+    @Test
+    fun restartsDeliveryWithoutRewindingPlayback() {
+        val receiver = requireNotNull(ProgramReceiver.start(stream(epoch = 7), firstSequence = 100))
+        assertTrue(receiver.offer(datagram(7, 100, payload = 0x11), 2_030_000_000, clock))
+        assertFalse(receiver.offer(datagram(7, 100, payload = 0x22), 2_031_000_000, clock))
+        assertFalse(receiver.finalizeDeliverySlot(sequence = 101))
+        assertTrue(receiver.finalizeDeliverySlot(sequence = 100))
+        assertFalse(receiver.finalizeDeliverySlot(sequence = 100))
+        assertEquals(30_000_000L, receiver.deliveryBound().availabilityNanos)
+        assertTrue(receiver.offer(datagram(7, 101), 2_040_000_000, clock))
+        assertFalse(receiver.restartDelivery(startingAt = 100))
+        assertTrue(receiver.restartDelivery(startingAt = 101))
+        assertEquals(0, receiver.deliveryBound().frameCount)
+        assertTrue(receiver.offer(datagram(7, 101), 2_050_000_000, ClockEstimate(1_012_000_000, 0)))
+        assertTrue(receiver.finalizeDeliverySlot(sequence = 101))
+        assertEquals(52_000_000L, receiver.deliveryBound().availabilityNanos)
+
+        val slot = requireNotNull(receiver.beginDecode())
+        assertEquals(100L, slot.sequence)
+        assertArrayEquals(byteArrayOf(0x11), slot.packet?.payload)
+        assertNull(receiver.beginDecode())
+    }
+
+    @Test
+    fun rejectsStaleDecodeCompletionsAndEndsAtSequenceLimit() {
+        val stream = stream(epoch = 7, firstSequence = Long.MAX_VALUE)
+        assertNull(ProgramReceiver.start(stream, firstSequence = Long.MAX_VALUE - 1))
+        val previous = requireNotNull(ProgramReceiver.start(stream, firstSequence = Long.MAX_VALUE))
+        val receiver = requireNotNull(ProgramReceiver.start(stream, firstSequence = Long.MAX_VALUE))
+        val oldSlot = requireNotNull(previous.beginDecode())
+        assertTrue(receiver.offer(datagram(7, Long.MAX_VALUE, capture = 3_000_000_000), 2_030_000_000, clock))
+        val slot = requireNotNull(receiver.beginDecode())
+        assertNull(finish(receiver, oldSlot))
+        assertEquals(PlaybackGapAction.FADE_IN, finish(receiver, slot)?.action)
+        assertNull(finish(receiver, slot))
+        assertNull(receiver.beginDecode())
+        assertTrue(receiver.finalizeDeliverySlot(sequence = Long.MAX_VALUE))
+        assertFalse(receiver.finalizeDeliverySlot(sequence = Long.MAX_VALUE))
+        assertNull(receiver.nextDeliverySequence)
+    }
+
+    private fun finish(receiver: ProgramReceiver, slot: ProgramDecodeSlot): ProgramPlaybackDecision? = receiver.finishDecode(
+        slot, decoded = true, clock = clock, playableDelayNanos = 20_000_000,
+        outputLatencyNanos = 10_000_000, earliestSubmitNanos = 2_110_000_000,
+    )
+
+    private fun stream(epoch: Int, firstSequence: Long = 98): ProgramStream = requireNotNull(ProgramStream.parse(mapOf(
+        "epoch" to epoch, "firstSequence" to firstSequence.toString(), "opusHead" to opusHead,
+    )))
+
+    private fun datagram(epoch: Int, sequence: Long, capture: Long? = null, payload: Int = 0xfb): ByteArray {
+        val captured = capture ?: (3_000_000_000 + (sequence - 100) * DeliveryWindowEstimator.FRAME_DURATION_NANOS)
+        return ByteBuffer.allocate(33).putInt(0x50584101).putInt(epoch).putLong(sequence).putLong(captured)
+            .putLong(captured + 100_000_000).put(payload.toByte()).array()
+    }
+}

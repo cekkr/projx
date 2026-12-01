@@ -66,7 +66,12 @@ public struct ProgramDatagramBuffer: Sendable {
 
     @discardableResult
     public mutating func offer(_ datagram: Data) -> Bool {
-        guard let frame = ProgramDatagram.parse(datagram), frame.epoch == epoch else { return false }
+        guard let frame = ProgramDatagram.parse(datagram) else { return false }
+        return offer(frame)
+    }
+
+    mutating func offer(_ frame: ProgramDatagram) -> Bool {
+        guard frame.epoch == epoch else { return false }
         return frames.offer(sequence: frame.sequence, packet: frame)
     }
 

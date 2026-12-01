@@ -244,6 +244,12 @@ The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachab
 
 `PlaybackGapTracker.advance(frameReady)` makes the per-frame concealment and fade decision after the submission check. The audio engine owns PCM and gain envelopes. The shared playout trace covers all five actions.
 
+### [`core/src/main/kotlin/com/projx/core/ProgramReceiver.kt`](core/src/main/kotlin/com/projx/core/ProgramReceiver.kt)
+
+`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDeliverySlot` runs in sequence order after the repair deadline. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock.
+
+[`ProgramReceiverTest.kt`](core/src/test/kotlin/com/projx/core/ProgramReceiverTest.kt) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) and tests the delivery reset and stale completions.
+
 ## Commands
 
 Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio writes it. Use a Gradle JDK of 17 or newer; from a terminal, `JAVA_HOME` can point at Android Studio's bundled runtime (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
@@ -291,7 +297,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
-3. **Playback and the delivery bound.** Create the buffer from `SpeakerSession.programStream`, feed it network packets, decode Opus and schedule ready frames on the hardware clock. Drive the audio engine's concealment and fades from `PlaybackGapTracker`. Feed finalized arrival times into `DeliveryWindowEstimator` and report the resulting window minimum (§10.2).
+3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and finalize delivery slots after repair. Wire the decode slots and playback decisions to the Opus decoder and hardware clock. Report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On Android: BLE L2CAP connection-oriented channels, and `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) requested when the feature starts; a foreground service keeps a relay alive.
 6. **Calibration capture (§7).** Capture and detect microphone probes, pass measured arrivals and route data to `AcousticRanging`, and send derived values through `acoustic.report`.

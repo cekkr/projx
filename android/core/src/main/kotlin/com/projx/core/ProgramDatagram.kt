@@ -66,8 +66,10 @@ class ProgramDatagramBuffer private constructor(
 
     fun offer(datagram: ByteArray): Boolean {
         val frame = ProgramDatagram.parse(datagram) ?: return false
-        return frame.epoch == epoch && frames.offer(frame.sequence, frame)
+        return offer(frame)
     }
+
+    internal fun offer(frame: ProgramDatagram): Boolean = frame.epoch == epoch && frames.offer(frame.sequence, frame)
 
     fun takeNext(): ProgramDatagram? = frames.takeNext()
 

@@ -20,13 +20,22 @@ public struct ProgramFrameBuffer<Packet: Sendable>: Sendable {
     /// Keeps the first copy of a slot within the current window.
     @discardableResult
     public mutating func offer(sequence: Int64, packet: Packet) -> Bool {
+        offer(sequence: sequence, packet: packet, replacingIf: { _ in false })
+    }
+
+    /// Delivery measurement can upgrade a received slot once its timing becomes usable.
+    mutating func offer(sequence: Int64, packet: Packet, replacingIf: (Packet) -> Bool) -> Bool {
         guard let nextSequence, sequence >= nextSequence, sequence - nextSequence < Int64(Self.capacity) else {
             return false
         }
         let index = Int(sequence % Int64(Self.capacity))
-        guard slots[index] == nil else { return false }
+        if let previous = slots[index], !replacingIf(previous) { return false }
         slots[index] = packet
         return true
+    }
+
+    func peekNext() -> Packet? {
+        nextSequence.flatMap { slots[Int($0 % Int64(Self.capacity))] }
     }
 
     /// Consumes a slot even if its packet is missing. The cursor ends after the last signed sequence.

@@ -62,8 +62,7 @@ class DeliveryWindowEstimator {
         arrivalLocalNanos: Long,
         clock: ClockEstimate?,
     ): Boolean {
-        if (clock == null) return false
-        val availability = differenceOfSums(arrivalLocalNanos, clock.offsetNanos, captureReferenceNanos) ?: return false
+        val availability = availabilityNanos(captureReferenceNanos, arrivalLocalNanos, clock) ?: return false
         return finalizeFrame(sequence, availability)
     }
 
@@ -82,5 +81,10 @@ class DeliveryWindowEstimator {
         val WINDOW_FRAME_COUNT = (30_000_000_000L / FRAME_DURATION_NANOS).toInt()
         const val MARGIN_NANOS = 20_000_000L
         const val MAX_DELAY_NANOS = 3_000_000_000L
+
+        internal fun availabilityNanos(captureReferenceNanos: Long, arrivalLocalNanos: Long, clock: ClockEstimate?): Long? {
+            if (clock == null) return null
+            return differenceOfSums(arrivalLocalNanos, clock.offsetNanos, captureReferenceNanos)?.takeIf { it >= 0 }
+        }
     }
 }

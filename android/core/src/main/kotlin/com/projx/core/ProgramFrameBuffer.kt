@@ -10,14 +10,20 @@ class ProgramFrameBuffer<Packet : Any> private constructor(firstSequence: Long) 
         private set
 
     /** Keeps the first copy of a slot within the current window. */
-    fun offer(sequence: Long, packet: Packet): Boolean {
+    fun offer(sequence: Long, packet: Packet): Boolean = offer(sequence, packet) { false }
+
+    /** Delivery measurement can upgrade a received slot once its timing becomes usable. */
+    internal fun offer(sequence: Long, packet: Packet, replacingIf: (Packet) -> Boolean): Boolean {
         val next = nextSequence ?: return false
         if (sequence < next || sequence - next >= CAPACITY) return false
         val index = (sequence % CAPACITY).toInt()
-        if (slots[index] != null) return false
+        val previous = slots[index]
+        if (previous != null && !replacingIf(previous)) return false
         slots[index] = packet
         return true
     }
+
+    internal fun peekNext(): Packet? = nextSequence?.let { slots[(it % CAPACITY).toInt()] }
 
     /** Consumes a slot even if its packet is missing. The cursor ends after the last signed sequence. */
     fun takeNext(): Packet? {
