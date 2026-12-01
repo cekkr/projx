@@ -84,16 +84,23 @@ test('the DJ app takes over the booth and simulated phones join it automatically
   assert.equal(party?.source, 'dj-app');
   assert.equal(simulator.simulation.parties().filter((entry) => entry.booth).length, 1);
   // The DJ app sees the phones as speakers in its member list.
-  const peers = messages.filter((message) => message.type === 'session.peers').at(-1)!;
-  assert.ok(peers.peers.filter((peer: any) => peer.role === 'speaker').length >= 1);
+  await eventually(
+    () => messages.findLast((message) => message.type === 'session.peers'),
+    (message) => message?.peers.some((peer: any) => peer.role === 'speaker') === true,
+  );
 
   // Like the DJ app, its PA reports the undelayable window; the helper plans the party, and the
   // simulator reads the helper's status in process, so phones there name their planner states.
   socket.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'acoustic.report', delayWindow: { minNanos: 0, maxNanos: 0 },
     bands: [true, true, true, true, true, true], maxBandSpreadNanos: 0, observations: [] }));
-  const status = (await eventually(() => messages.findLast((message) => message.type === 'acoustic.status'), Boolean))!;
-  const planner = await eventually(() => simulator.simulation.alignment().planner, (value) => value?.planVersion === status.planVersion);
-  assert.deepEqual(planner?.speakers.map((speaker) => speaker.peerId), status.speakers.map((speaker: any) => speaker.peerId));
+  // Membership can change at the same plan version while the socket receives its next snapshot.
+  await eventually(
+    () => ({ status: messages.findLast((message) => message.type === 'acoustic.status'), planner: simulator.simulation.alignment().planner }),
+    ({ status, planner }) => status !== undefined && planner !== null
+      && planner.planVersion === status.planVersion
+      && planner.speakers.length === status.speakers.length
+      && planner.speakers.every((speaker, index) => speaker.peerId === status.speakers[index].peerId),
+  );
 
   assert.equal((await bridge('p1', 'party.join', { sessionCode: created.sessionCode })).ok, true);
   const connected = (await bridge('p1', 'party.nearby')).result;

@@ -54,7 +54,13 @@ export interface MeasuredHost {
 
 export function oracleCalibration(
   scene: Scene,
-  options: { deviceIds?: readonly string[]; host?: ReadonlyMap<string, ReadonlyArray<MeasuredHost | undefined>>; hostLabel?: string } = {},
+  options: {
+    deviceIds?: readonly string[];
+    host?: ReadonlyMap<string, ReadonlyArray<MeasuredHost | undefined>>;
+    hostLabel?: string;
+    /** Compare synchronized phone arrivals with the default two-way estimates in the simulator. */
+    phoneRanging?: 'one-way' | 'two-way';
+  } = {},
 ): CalibrationReport {
   const started = performance.now();
   const devices = scene.devices.filter((device) => !options.deviceIds || options.deviceIds.includes(device.id));
@@ -102,7 +108,7 @@ export function oracleCalibration(
       if (!pa && (horizontal > range || receiver.kind === 'pa')) continue;
       // One-way from the PA: the microphone's clock residual enters with the opposite sign to its
       // playback error, so a phone that plays at the time it measured is still in step with the PA.
-      const oneWay = pa || Boolean(emitter.external) || Boolean(receiver.external);
+      const oneWay = pa || Boolean(emitter.external) || Boolean(receiver.external) || options.phoneRanging === 'one-way';
       const bias = oneWay ? emitter.syncErrorS - receiver.syncErrorS : 0;
       let heardAny = false;
       // The PA measured by this microphone's own capture of the program, when given: used as measured.
@@ -122,12 +128,19 @@ export function oracleCalibration(
         const snr = path.levelDb - ambient[band]!;
         if (pa && snr < -PROGRAM_CORRELATION_DB) return;
         const timing = pa ? TWO_WAY_SIGMA_S * Math.max(1, 10 ** ((PRECISE_SNR_DB - snr) / 20)) : TWO_WAY_SIGMA_S;
-        // The oracle treats built-in routes as reciprocal for the two-way estimate:
-        // opposite first-order wind terms cancel on that path.
-        const rangedM = !oneWay && scene.air.windMps ? path.lengthM : path.delayS * cTrue;
+        // Uniform wind cancels on the same path. With shear, return paths can bend differently
+        // or fall in a shadow, so average both arrivals only when both directions are heard.
+        let rangedM = path.delayS * cTrue;
+        const shear = scene.air.windShearPerS;
+        if (!oneWay && shear && (shear.x !== 0 || shear.y !== 0)) {
+          const reverse = firstArrival(propagate(scene, sourceOf(receiver), micPosition(scene, emitter), ORACLE_BAND_HZ[band]!));
+          if (!reverse) return;
+          rangedM = (path.delayS + reverse.delayS) / 2 * cTrue;
+        } else if (!oneWay && scene.air.windMps) {
+          rangedM = path.lengthM;
+        }
         heard.push({
           emitterId: emitter.id, band, method: oneWay ? 'one-way' : 'two-way',
-          // Ranging returns path length over the assumed speed of sound.
           propagationS: Math.max(0, rangedM / cAssumed + bias + normal() * timing),
           sigmaS: oneWay ? Math.hypot(timing, receiver.clockUncertaintyS, emitter.clockUncertaintyS) : timing,
           levelDb: path.levelDb,

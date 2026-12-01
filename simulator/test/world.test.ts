@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import { twoWayDistance } from '../src/calibration/estimate.ts';
 import { airAbsorptionDbPerMeter, speedOfSound } from '../src/world/atmosphere.ts';
 import { metricsFor, toneAt, type Arrival } from '../src/world/field.ts';
-import { axisOf, directivityDb, inaudibleAt, loudestPossibleDb, propagate, responseDb, sourceOf, speakerResponseDb } from '../src/world/propagation.ts';
+import { axisOf, directivityDb, inaudibleAt, loudestPossibleDb, OMNIDIRECTIONAL, propagate, responseDb, sourceOf, speakerResponseDb } from '../src/world/propagation.ts';
 import { audibleFloorDb, hillScene, phone, type Scene } from '../src/world/scene.ts';
 import { externalSpeaker } from '../src/world/speakers.ts';
 import { aroundPaths, barrierAttenuationDb, convexHull, crossing, wallLossDb, type Structure } from '../src/world/structures.ts';
@@ -104,6 +104,61 @@ describe('terrain and propagation', () => {
       assert.ok(Math.abs((upwind - distance / c) * 1000 - errorMs) < 1e-9);
       t.diagnostic(`${metres} m: ${((upwind - downwind) * 1000).toFixed(2)} ms directional difference, ${errorMs.toFixed(2)} ms one-way error from the reciprocal estimate`);
     }
+  });
+
+  test('wind shear bends the ray, changes grazing loss, and casts an upwind shadow', (t) => {
+    const scene = flatScene();
+    const c = speedOfSound(scene.air.temperatureC);
+    const grade = 0.2;
+    const at = (x: number) => ({ ...phoneAt(x, 0), directivity: OMNIDIRECTIONAL });
+    const paths = (a: number, b: number) => propagate(scene, at(a), onGround(flat, b, 0, 1.5), 1_000);
+    const still = paths(0, 100)[0]!;
+    scene.air.windMps = { x: 2, y: 0 };
+    const uniform = paths(0, 100)[0]!;
+    scene.air.windShearPerS = { x: 0, y: 0 };
+    assert.deepEqual(paths(0, 100)[0], uniform);
+    scene.air.windShearPerS = { x: grade, y: 0 };
+    const downwind = paths(0, 100)[0]!;
+    const upwind = paths(100, 0)[0]!;
+    const extraLength = grade ** 2 * 100 ** 3 / (24 * c ** 2);
+    const turn = Math.atan(grade * 100 / (2 * c)) * 180 / Math.PI;
+    const shift = (2 + 1.5 * grade) * 100 / c ** 2;
+    assert.ok(Math.abs(downwind.delayS - (still.delayS - shift - extraLength / c)) < 1e-12);
+    assert.ok(Math.abs(upwind.delayS - (still.delayS + shift - extraLength / c)) < 1e-12);
+    assert.ok(Math.abs(downwind.lengthM - (100 + extraLength)) < 1e-12);
+    assert.ok(Math.abs(downwind.departElevationDeg - turn) < 1e-12);
+    assert.ok(Math.abs(downwind.elevationDeg - turn) < 1e-12);
+    assert.ok(Math.abs(upwind.departElevationDeg + turn) < 1e-12);
+    assert.ok(upwind.gainDb < still.gainDb && still.gainDb < downwind.gainDb);
+    assert.equal(paths(-100, 100)[0]?.kind, 'direct');
+    assert.deepEqual(paths(100, -100), []);
+    assert.deepEqual(propagate(scene, at(0), onGround(flat, 0, 100, 1.5), 1_000), [
+      { ...still, azimuthDeg: 180, departAzimuthDeg: 0 },
+    ]);
+    t.diagnostic(`100 m: ${(downwind.gainDb - upwind.gainDb).toFixed(2)} dB level difference, ${((upwind.delayS - downwind.delayS) * 1_000).toFixed(2)} ms directional timing difference`);
+    scene.air.windShearPerS.x = NaN;
+    assert.throws(() => paths(0, 100), RangeError);
+  });
+
+  test('wind shear integrates the lower wind speed along the ground bounce', () => {
+    const scene = flatScene();
+    const c = speedOfSound(scene.air.temperatureC);
+    const bounce = () => propagate(scene, phoneAt(0, 0), onGround(flat, 100, 0, 1.5), 1_000, { ground: true })
+      .find((path) => path.kind === 'ground')!;
+    const calm = bounce();
+    scene.air.windShearPerS = { x: 0.2, y: 0 };
+    const windy = bounce();
+    assert.deepEqual(windy, { ...calm, delayS: calm.delayS - 0.2 * 0.75 * 100 / c ** 2 });
+  });
+
+  test('a wall can block a wind-bent path where the straight chord clears it', () => {
+    const scene = flatScene();
+    scene.structures = [{ ...house, kind: 'wall', height: 1, footprint: [{ x: 0, y: -3 }, { x: 0, y: 3 }] }];
+    const paths = (from: number, to: number) => propagate(scene, phoneAt(from, 0), onGround(flat, to, 0, 1.5), 1_000);
+    assert.equal(paths(50, -50)[0]?.kind, 'direct');
+    scene.air.windShearPerS = { x: 0.2, y: 0 };
+    assert.equal(paths(-50, 50)[0]?.kind, 'direct');
+    assert.deepEqual(paths(50, -50), []);
   });
 
   test('loudspeakers beam as the wavelength shrinks, wherever their axis points', () => {

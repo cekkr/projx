@@ -5,11 +5,14 @@ import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
 import { AcousticPlanner } from 'projx-node-helper/spatial';
 import { capabilitiesOf } from '../src/party/alignment.ts';
-import { oracleCalibration } from '../src/calibration/oracle.ts';
+import { oracleCalibration, ORACLE_BAND_HZ } from '../src/calibration/oracle.ts';
 import { signalPaths } from '../src/calibration/render.ts';
 import { runCalibration, type CalibrationReport } from '../src/calibration/run.ts';
+import { planInProcess } from '../src/transport/compare.ts';
+import { arrivalsAt, metricsFor, type Playback } from '../src/world/field.ts';
 import { OMNIDIRECTIONAL } from '../src/world/propagation.ts';
 import { hillScene, PROBES, type Scene } from '../src/world/scene.ts';
+import { onGround } from '../src/world/terrain.ts';
 
 let dsp: Dsp;
 
@@ -84,6 +87,73 @@ test('rendered probes and the oracle keep two-way times reciprocal in uniform wi
   const hostArrival = (report: CalibrationReport) => report.observations[b!.id]!.find((entry) => entry.emitterId === 'pa')!.propagationS;
   assert.ok(hostArrival(windy) < hostArrival(calm) - 0.0007);
   t.diagnostic(`Rendered ${pair.estimatedM} m range, ${residualMs.toFixed(2)} ms late if used as the downwind one-way time`);
+});
+
+test('rendered probes and the oracle average forward and reverse arrivals in wind shear', (t) => {
+  const scene = quietField();
+  scene.air.windMps = { x: 5, y: 0 };
+  scene.air.windShearPerS = { x: 0.2, y: 0 };
+  const a = scene.devices.find((device) => device.id === 'p1')!;
+  const b = scene.devices.find((device) => device.id === 'p2')!;
+  const [forward, reverse] = [[a, b], [b, a]].map(([from, to]) =>
+    signalPaths(scene, from!, to!, 1_000).find((path) => path.kind === 'direct')!.delayS);
+  const reciprocal = (forward! + reverse!) / 2;
+  for (const report of [runCalibration(scene, dsp), oracleCalibration(scene)]) {
+    const observation = report.observations[b.id]!.find((candidate) => candidate.emitterId === a.id)!;
+    assert.equal(observation.method, 'two-way');
+    const errorMs = (observation.propagationS - reciprocal) * 1_000;
+    assert.ok(Math.abs(errorMs) < 0.25, `${report.mode}: ${errorMs} ms from the reciprocal time`);
+    t.diagnostic(`${report.mode}: ${errorMs.toFixed(2)} ms from the reciprocal time, ${((observation.propagationS - forward!) * 1_000).toFixed(2)} ms from the directed time`);
+  }
+});
+
+test('a wind shadow prevents reciprocal ranging even when the downwind path reaches the microphone', () => {
+  const scene = quietField();
+  scene.air.windShearPerS = { x: 0.2, y: 0 };
+  const a = scene.devices.find((device) => device.id === 'p1')!;
+  const b = scene.devices.find((device) => device.id === 'p2')!;
+  Object.assign(a, { x: 0, y: 0, above: 0.1 });
+  Object.assign(b, { x: 45, y: 0, above: 0.1 });
+  const observation = (report: CalibrationReport) => report.observations[b.id]!.find((candidate) => candidate.emitterId === a.id);
+  assert.equal(observation(oracleCalibration(scene)), undefined);
+  assert.equal(observation(oracleCalibration(scene, { phoneRanging: 'one-way' }))?.method, 'one-way');
+});
+
+test('directed wind observations align the same three audible sources at downstream listeners', (t) => {
+  const scene = quietField();
+  scene.air.windMps = { x: 5, y: 0 };
+  scene.air.windShearPerS = { x: 0.2, y: 0 };
+  scene.paLookaheadS = 0;
+  scene.estimator.phoneSelfDistanceM = 0;
+  const positions = new Map([['pa', [0, 100]], ['p1', [30, 96]], ['p2', [66, 85]], ['ref', [80, 0]]]);
+  scene.devices = scene.devices.filter((device) => positions.has(device.id)).map(({ mic: _mic, ...device }) => ({
+    ...device, x: positions.get(device.id)![0]!, y: 0, above: 1.5, programLevelDb: positions.get(device.id)![1]!,
+    directivity: OMNIDIRECTIONAL, syncErrorS: 0, clockUncertaintyS: 0, selfDistanceM: 0,
+  }));
+
+  const compare = (phoneRanging: 'one-way' | 'two-way') => {
+    const report = oracleCalibration(scene, { phoneRanging });
+    const plan = planInProcess(scene, report, ['p1', 'p2'], 'ideal', 'datagram');
+    const playback = new Map<string, Playback>();
+    for (const [id, delayS] of plan.delays) {
+      assert.equal(plan.status.speakers.find((speaker) => speaker.peerId === id)?.state, 'aligned');
+      playback.set(id, { delayS, gainDb: 0, timingErrorS: 0, bandGainsDb: plan.gains.get(id)! });
+    }
+    assert.deepEqual([...playback.keys()].sort(), ['p1', 'p2', 'pa']);
+    return [75, 80, 85, 90, 95, 100].map((x) => {
+      const arrivals = arrivalsAt(scene, playback, onGround(scene.terrain, x, 0, 1.5), ORACLE_BAND_HZ[3], {});
+      assert.equal(arrivals.length, 3);
+      const levels = arrivals.map((arrival) => arrival.levelDb);
+      assert.ok(Math.max(...levels) - Math.min(...levels) < 10, 'all three sources must count toward the spread');
+      return metricsFor(arrivals).spreadMs;
+    });
+  };
+
+  const reciprocal = compare('two-way');
+  const directed = compare('one-way');
+  assert.ok(Math.min(...reciprocal) > 1, `${reciprocal} ms with reciprocal times`);
+  assert.ok(Math.max(...directed) < 0.1, `${directed} ms with directed times`);
+  t.diagnostic(`Worst listener spread: ${Math.max(...reciprocal).toFixed(3)} ms with reciprocal times, ${Math.max(...directed).toFixed(3)} ms with directed times`);
 });
 
 test('coded announces range every pair as well as one probe per slot, in 3 slots instead of 5', () => {

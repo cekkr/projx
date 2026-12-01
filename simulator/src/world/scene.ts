@@ -207,8 +207,10 @@ export interface Scene {
   air: {
     temperatureC: number;
     humidityPercent: number;
-    /** Optional uniform horizontal air velocity in scene coordinates, metres per second. */
+    /** Optional horizontal air velocity at z = 0 in scene coordinates, metres per second. */
     windMps?: { x: number; y: number };
+    /** Linear change in horizontal air velocity per metre of elevation (s⁻¹). */
+    windShearPerS?: { x: number; y: number };
   };
   /** Background noise: SPL in a 1 kHz band at 1 kHz, and its slope per octave. */
   ambient: { levelDb: number; slopeDbPerOctave: number };

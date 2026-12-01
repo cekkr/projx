@@ -6,7 +6,7 @@
 // the loudspeaker's radiation pattern (which narrows with frequency, in any direction it points) all
 // filter.
 
-import { airAbsorptionDbPerMeter, speedOfSound } from './atmosphere.ts';
+import { airAbsorptionDbPerMeter, refractedRay, speedOfSound, windAt, windDelayS } from './atmosphere.ts';
 import { audibleFloorDb, type Device, type Directivity, type Reflector, type Scene } from './scene.ts';
 import { aroundPaths, crossing, facades, overPath, sideOf, wallLossDb, type Crossing } from './structures.ts';
 import { distance, groundImage, groundReflection, heightAt, obstruction, onGround, type Vec3 } from './terrain.ts';
@@ -309,24 +309,35 @@ export function propagate(
 ): Path[] {
   const from = devicePosition(scene, source);
   const c = speedOfSound(scene.air.temperatureC);
-  const wind = scene.air.windMps;
-  let windCorrectionS = 0;
-  if (wind) {
-    const speed = Math.hypot(wind.x, wind.y);
-    if (!Number.isFinite(speed) || speed >= c) throw new RangeError('wind velocity must be finite and subsonic');
-    // In uniform wind the first-order correction integrates over every leg to the same
-    // endpoint displacement, including reflected and diffracted paths (P2P §59.6).
-    windCorrectionS = -(wind.x * (receiver.x - from.x) + wind.y * (receiver.y - from.y)) / (c * c);
+  const wind = scene.air.windMps ?? STILL;
+  const shear = scene.air.windShearPerS;
+  const hasShear = shear && (shear.x !== 0 || shear.y !== 0);
+  const windAtHeight = (height: number) => windAt(wind, shear ?? STILL, height, c);
+  const windCorrectionS = scene.air.windMps && !hasShear ? windDelayS(windAtHeight(0), from, receiver, c) : 0;
+  const legCorrection = (a: Vec3, b: Vec3) => windDelayS(windAtHeight((a.z + b.z) / 2), a, b, c);
+  const pathCorrection = (waypoints: readonly Vec3[]) => {
+    if (!hasShear) return windCorrectionS;
+    let correction = 0;
+    let start = from;
+    for (const point of waypoints) {
+      correction += legCorrection(start, point);
+      start = point;
+    }
+    return correction + legCorrection(start, receiver);
+  };
+  if (hasShear) {
+    windAtHeight(from.z);
+    windAtHeight(receiver.z);
   }
   const alpha = airAbsorptionDbPerMeter(frequencyHz, scene.air.temperatureC, scene.air.humidityPercent);
   const wavelength = c / frequencyHz;
   const paths: Path[] = [];
-  const make = (kind: PathKind, lengthM: number, lossDb: number, first: Vec3, last: Vec3, extra: Partial<Path> = {}): Path => {
+  const make = (kind: PathKind, lengthM: number, lossDb: number, first: Vec3, last: Vec3, waypoints: readonly Vec3[], extra: Partial<Path> = {}): Path => {
     const departure = arrival(first, from);
     return {
       kind,
       lengthM,
-      delayS: lengthM / c + windCorrectionS,
+      delayS: lengthM / c + pathCorrection(waypoints),
       gainDb: spreadingDb(lengthM) - alpha * lengthM - lossDb + directivityDb(source, from, first, frequencyHz, c),
       phaseRad: 0,
       ...arrival(last, receiver),
@@ -340,19 +351,37 @@ export function propagate(
   const straight = distance(from, receiver);
   const directLength = blocked.edge ? distance(from, blocked.edge) + distance(blocked.edge, receiver) : straight;
   const firstLeg = blocked.edge ?? receiver;
+  const directWaypoints = blocked.edge ? [blocked.edge] : [];
   const obstacles = crossings(scene, from, receiver);
   if (obstacles.length === 0) {
-    paths.push(make(blocked.edge ? 'diffracted' : 'direct', directLength, blocked.lossDb, firstLeg, blocked.edge ?? from));
+    const ray = hasShear ? refractedRay(from, receiver, shear, c) : undefined;
+    let intersectsStructure = false;
+    let previous = from;
+    const intersectsWall = (a: Vec3, b: Vec3) => scene.structures.some((structure) => crossing(scene.terrain, structure, a, b, true));
+    const curved = ray && obstruction(scene.terrain, from, receiver, wavelength, 48, (fraction) => {
+      const point = ray.pointAt(fraction);
+      windAtHeight(point.z);
+      intersectsStructure ||= intersectsWall(previous, point);
+      previous = point;
+      return point;
+    });
+    if (ray && curved && !curved.edge && !intersectsStructure && !intersectsWall(previous, receiver)) {
+      paths.push(make('direct', ray.lengthM, curved.lossDb, ray.departure, ray.arrival, [], {
+        delayS: straight / c + legCorrection(from, receiver) - ray.advanceS,
+      }));
+    } else if (!curved || blocked.edge) {
+      paths.push(make(blocked.edge ? 'diffracted' : 'direct', directLength, blocked.lossDb, firstLeg, blocked.edge ?? from, directWaypoints));
+    }
   } else {
     const walls = obstacles.reduce((total, obstacle) => total + obstacle.walls * wallLossDb(obstacle.structure.surfaceDensityKgM2, frequencyHz), 0);
-    paths.push(make('transmitted', directLength, blocked.lossDb + walls, firstLeg, blocked.edge ?? from));
+    paths.push(make('transmitted', directLength, blocked.lossDb + walls, firstLeg, blocked.edge ?? from, directWaypoints));
     const overLoss = obstacles.map((obstacle) => overPath(obstacle, from, receiver, wavelength).attenuationDb);
     obstacles.forEach((obstacle, index) => {
       const others = overLoss.reduce((total, loss, other) => (other === index ? total : total + loss), 0);
       const over = overPath(obstacle, from, receiver, wavelength);
-      paths.push(make('over', over.lengthM, blocked.lossDb + over.attenuationDb + others, over.via[0]!, over.via.at(-1)!, { via: obstacle.structure.id }));
+      paths.push(make('over', over.lengthM, blocked.lossDb + over.attenuationDb + others, over.via[0]!, over.via.at(-1)!, over.via, { via: obstacle.structure.id }));
       for (const around of aroundPaths(obstacle.structure, from, receiver, wavelength)) {
-        paths.push(make('around', around.lengthM, blocked.lossDb + around.attenuationDb + others, around.via[0]!, around.via.at(-1)!, { via: obstacle.structure.id }));
+        paths.push(make('around', around.lengthM, blocked.lossDb + around.attenuationDb + others, around.via[0]!, around.via.at(-1)!, around.via, { via: obstacle.structure.id }));
       }
     });
   }
@@ -366,7 +395,7 @@ export function propagate(
     const groundZ = (from.z + image.z) / 2;
     const s = (groundZ - image.z) / Math.max(receiver.z - image.z, 1e-9);
     const point = { x: image.x + (receiver.x - image.x) * s, y: image.y + (receiver.y - image.y) * s, z: groundZ };
-    paths.push(make('ground', length, -bounce.gainDb, point, image, { phaseRad: bounce.phaseRad }));
+    paths.push(make('ground', length, -bounce.gainDb, point, image, [point], { phaseRad: bounce.phaseRad }));
   }
 
   if (options.reflections) {
@@ -383,7 +412,7 @@ export function propagate(
       }
       const legs = [obstruction(scene.terrain, from, point, wavelength), obstruction(scene.terrain, point, receiver, wavelength)];
       const length = distance(image, receiver);
-      paths.push(make('reflection', length, -surface.reflectionDb + legs.reduce((total, leg) => total + leg.lossDb, 0), point, point, { via: surface.id }));
+      paths.push(make('reflection', length, -surface.reflectionDb + legs.reduce((total, leg) => total + leg.lossDb, 0), point, point, [point], { via: surface.id }));
     }
   }
   return paths;

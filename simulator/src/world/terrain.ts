@@ -67,15 +67,14 @@ export interface Obstruction {
  * Worst terrain obstruction between `a` and `b` for sound of `wavelength` metres, sampled along
  * the ray. Partial obstruction of the first Fresnel zone (−0.78 < ν ≤ 0) already costs a few dB.
  */
-export function obstruction(terrain: TerrainSpec, a: Vec3, b: Vec3, wavelength: number, samples = 48): Obstruction {
+export function obstruction(terrain: TerrainSpec, a: Vec3, b: Vec3, wavelength: number, samples = 48, pointAt?: (fraction: number) => Vec3): Obstruction {
   const total = distance(a, b);
   let worst = -Infinity;
   let edge: Vec3 | null = null;
   for (let i = 1; i < samples; i++) {
     const s = i / samples;
-    const x = a.x + (b.x - a.x) * s;
-    const y = a.y + (b.y - a.y) * s;
-    const clearance = heightAt(terrain, x, y) - (a.z + (b.z - a.z) * s);
+    const { x, y, z } = pointAt?.(s) ?? { x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s, z: a.z + (b.z - a.z) * s };
+    const clearance = heightAt(terrain, x, y) - z;
     const d1 = total * s;
     const d2 = total - d1;
     const nu = clearance * Math.sqrt((2 * total) / (wavelength * d1 * d2));

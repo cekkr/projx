@@ -69,8 +69,8 @@ function cross(o: Point2, a: Point2, b: Point2): number {
   return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
 }
 
-/** Parameter t along a→b where it properly crosses segment p→q, or null. */
-function segmentCrossing(a: Point2, b: Point2, p: Point2, q: Point2): number | null {
+/** Parameter t along a→b where it crosses segment p→q, or null. */
+function segmentCrossing(a: Point2, b: Point2, p: Point2, q: Point2, includeStart: boolean): number | null {
   const rx = b.x - a.x;
   const ry = b.y - a.y;
   const sx = q.x - p.x;
@@ -79,13 +79,13 @@ function segmentCrossing(a: Point2, b: Point2, p: Point2, q: Point2): number | n
   if (Math.abs(denominator) < 1e-12) return null;
   const t = ((p.x - a.x) * sy - (p.y - a.y) * sx) / denominator;
   const u = ((p.x - a.x) * ry - (p.y - a.y) * rx) / denominator;
-  return t > 1e-9 && t < 1 - 1e-9 && u >= 0 && u <= 1 ? t : null;
+  return t > (includeStart ? -1e-9 : 1e-9) && t < 1 - 1e-9 && u >= 0 && u <= 1 ? Math.max(0, t) : null;
 }
 
-/** How the ray a→b passes through `structure`, or null when it passes clear (beside or above it). */
-export function crossing(terrain: TerrainSpec, structure: Structure, a: Vec3, b: Vec3): Crossing | null {
+/** How a leg passes through `structure`. A sampled curve includes its internal vertices once, at the start of each leg. */
+export function crossing(terrain: TerrainSpec, structure: Structure, a: Vec3, b: Vec3, includeStart = false): Crossing | null {
   const ts = segments(structure)
-    .map(([p, q]) => segmentCrossing(a, b, p, q))
+    .map(([p, q]) => segmentCrossing(a, b, p, q, includeStart))
     .filter((t): t is number => t !== null)
     .sort((x, y) => x - y);
   if (ts.length === 0) return null;
