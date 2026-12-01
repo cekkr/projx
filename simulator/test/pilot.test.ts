@@ -42,8 +42,10 @@ function pilotStart(scene: Scene, emitter: Device, receiver: Device, emissionS: 
 }
 
 describe('frequency pilot', () => {
-  test('a dancer\'s radial speed from one FAFT reading of a 60 ms pilot, within 0.02 m/s', () => {
-    for (const [distanceM, speedMps] of [[12, -1.2], [12, 0.3], [30, -0.1], [5, 0], [30, 1.5]] as const) {
+  test('the 40 ms pilot measures radial speed within 0.02 m/s on short paths', () => {
+    assert.equal(PILOT.hz, 21_500);
+    assert.equal(pilotWaveform().durationS, 0.04);
+    for (const [distanceM, speedMps] of [[12, -1.2], [12, 0.3], [5, 0]] as const) {
       const { scene, listener, dancer } = field(distanceM);
       dancer.velocity = { x: speedMps, y: 0 };
       const recording = renderMix(scene, {
@@ -58,15 +60,36 @@ describe('frequency pilot', () => {
     }
   });
 
-  test('silence and an announce alone give no pilot', () => {
+  test('a 30 m path supported by the reference pilot can be unmeasurable with the shorter higher tone', () => {
+    const { scene, listener, dancer } = field(30);
+    dancer.velocity = { x: -0.1, y: 0 };
+    const measure = (hz: number, durationS: number) => {
+      const waveform = pilotWaveform(hz, durationS);
+      const recording = renderMix(scene, {
+        receiver: listener, windowStartS: 0, length: FS / 2, random: mulberry32(7),
+        emissions: [{ emitter: dancer, waveform, emissionS: 0.1 }],
+      });
+      const sample = (0.1 + signalPaths(scene, dancer, listener, hz)[0]!.delayS) * FS;
+      return measurePilotRate(dsp, recording, sample, FS, { hz, durationS, maxSpeedMps: 1.5, c: 343 });
+    };
+    const reference = measure(17_300, 0.06);
+    assert.ok(reference && Math.abs(reference.radialSpeedMps + 0.1) < 0.02);
+    assert.equal(measure(PILOT.hz, PILOT.durationS), null);
+  });
+
+  test('silence, an announce alone and an aliased recording give no pilot', () => {
     const { scene, listener, dancer } = field(12);
-    const quiet = renderMix(scene, { receiver: listener, windowStartS: 0, length: FS / 2, random: mulberry32(3), emissions: [], band: { lowHz: 17_000, highHz: 17_600 } });
+    const quiet = renderMix(scene, { receiver: listener, windowStartS: 0, length: FS / 2, random: mulberry32(3), emissions: [], band: pilotWaveform() });
     assert.equal(measurePilotRate(dsp, quiet, 4800, FS, { maxSpeedMps: 1.5, c: 343 }), null);
     const announce = renderMix(scene, {
       receiver: listener, windowStartS: 0, length: FS / 2, random: mulberry32(3),
       emissions: [{ emitter: dancer, waveform: announceWaveform(5), emissionS: 0.1 }],
     });
     assert.equal(measurePilotRate(dsp, announce, pilotStart(scene, dancer, listener, 0.1), FS, { maxSpeedMps: 1.5, c: 343 }), null);
+    const aliasRate = 40_000;
+    const waveform = pilotWaveform();
+    const aliased = Float32Array.from({ length: 1_600 }, (_, sample) => waveform.at(sample / aliasRate));
+    assert.equal(measurePilotRate(dsp, aliased, 0, aliasRate, { maxSpeedMps: 1.5, c: 343 }), null);
   });
 
   test('the pilot replaces the rate search: one reading instead of a grid, the same answer or closer', () => {

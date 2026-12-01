@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
 import { AnnounceDetector } from '../src/calibration/detect.ts';
-import { announceWaveform } from '../src/calibration/announce.ts';
+import { announceWaveform, FAST_ANNOUNCE_BAND } from '../src/calibration/announce.ts';
 import { EXPERIMENT_BAND, programKernels, ProgramRenderer, renderSpeakerPcm } from '../src/calibration/program.ts';
 import { runCalibration } from '../src/calibration/run.ts';
 import { signalPaths } from '../src/calibration/render.ts';
@@ -45,6 +45,28 @@ test('20.1–22.5 kHz reference detects the PCM-rendered fractional acoustic arr
   assert.ok(Math.abs(detection.detections.get(7)!.lagSamples - expected) < 2, `${detection.detections.get(7)!.lagSamples} vs ${expected}`);
   assert.throws(() => announceWaveform(1, { lowHz: 0, highHz: 2400 }), RangeError);
   assert.throws(() => new AnnounceDetector(dsp, 44100, [1], 8192, EXPERIMENT_BAND), RangeError);
+});
+
+test('the 100 ms fast announce keeps all hops and identifies the fractional arrival in offline PCM', () => {
+  const s = scene(); s.musicDuringCalibration = false;
+  const emitter = s.devices[1]!;
+  emitter.speaker.drive = 0;
+  const renderer = new ProgramRenderer(s, dsp, music);
+  const waveform = announceWaveform(7, FAST_ANNOUNCE_BAND);
+  const reference = announceWaveform(7, EXPERIMENT_BAND);
+  assert.equal(waveform.segmentsHz.length, reference.segmentsHz.length);
+  assert.ok(waveform.segmentsHz.every((hz) => hz >= 20_500 && hz <= 23_400));
+  assert.ok(waveform.durationS < 0.84 * reference.durationS);
+  const emissionS = 0.050003;
+  const capture = { receiver: emitter, windowStartS: 0, length: 48_000 };
+  const recording = renderer.render(s, { ...capture, emissions: [{ emitter, emissionS, waveform }], random: mulberry32(42) });
+  const quiet = renderer.render(s, { ...capture, emissions: [], random: mulberry32(42) });
+  const detector = new AnnounceDetector(dsp, 48_000, [7, 8], 8192, FAST_ANNOUNCE_BAND, 0.3);
+  const detection = detector.detect(recording, [7, 8]);
+  assert.deepEqual([...detection.detections.keys()], [7]);
+  const expected = (emissionS + signalPaths(s, emitter, emitter, 21_950)[0]!.delayS) * 48_000;
+  assert.ok(Math.abs(detection.detections.get(7)!.lagSamples - expected) < 2);
+  assert.equal(detector.detect(quiet, [7, 8]).detections.size, 0);
 });
 test('known linear music cancels; nonlinear speaker distortion remains in real PCM', () => {
   const s = scene(); s.musicDuringCalibration = true; s.programCancellationDb = 100;

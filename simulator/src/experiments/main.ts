@@ -2,6 +2,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Dsp } from 'projx-dsp';
+import { announceWaveform, FAST_ANNOUNCE_BAND } from '../calibration/announce.ts';
 import { EXPERIMENT_BAND, ProgramRenderer } from '../calibration/program.ts';
 import { runCalibration, type CalibrationOptions, type CalibrationReport } from '../calibration/run.ts';
 import { signalPaths, type MixRequest } from '../calibration/render.ts';
@@ -19,6 +20,11 @@ function argument(name: string, fallback?: string): string {
 }
 const sceneName = argument('--scene', 'garden');
 if (!['garden', 'hill'].includes(sceneName)) throw new RangeError('scene must be garden or hill (festival uses an oracle, not microphone detection)');
+const announceProfile = argument('--announce', 'reference');
+if (announceProfile !== 'reference' && announceProfile !== 'fast') throw new RangeError('announce profile must be reference or fast');
+const announceBand = announceProfile === 'fast' ? FAST_ANNOUNCE_BAND : EXPERIMENT_BAND;
+const announceRange = `${announceBand.lowHz / 1_000}–${announceBand.highHz / 1_000} kHz`;
+const announceDurationMs = announceWaveform(1, announceBand).durationS * 1_000;
 const scene = sceneName === 'garden' ? gardenScene() : hillScene();
 scene.parties = []; // one booth party, all devices explicitly enrolled below
 const directory = resolve(argument('--out'));
@@ -55,11 +61,11 @@ function optionsFor(name: string, current: Scene, kernel: Dsp): CalibrationOptio
       if (name === 'no-announces') noAnnounceRecordings.set(key, samples.slice());
     },
   });
-  return { announceBand: EXPERIMENT_BAND, minimumCoherence: 0.3, render: renderer.render,
+  return { announceBand, minimumCoherence: 0.3, render: renderer.render,
     onDetection(receiver, emitter, lagSamples, snrDb) {
       const emission = lastRequest.emissions.find((e) => e.emitter.id === emitter)!;
       const heardS = lastRequest.windowStartS + lagSamples / (current.sampleRate * (1 + lastRequest.receiver.clockDriftPpm * 1e-6));
-      const paths = signalPaths(current, emission.emitter, lastRequest.receiver, (EXPERIMENT_BAND.lowHz + EXPERIMENT_BAND.highHz) / 2);
+      const paths = signalPaths(current, emission.emitter, lastRequest.receiver, (announceBand.lowHz + announceBand.highHz) / 2);
       const error = Math.min(...paths.map((p) => Math.abs(heardS - emission.emissionS - p.delayS)));
       heard.push({ receiver, emitter, lagSamples, snrDb, nearestPathErrorMs: error * 1000 });
     } };
@@ -75,7 +81,7 @@ try {
   for (const device of scene.devices.filter((d) => d.kind === 'phone')) await simulation.join(device.id, code);
   await simulation.update();
   console.log(`${sceneName}: ${simulation.parties().find((p) => p.booth)!.phoneIds.length} phones joined real helper ${simulator.helperUrl}`);
-  console.log('Rendering Beethoven + 20.1–22.5 kHz announces at every microphone…');
+  console.log(`Rendering local PCM and ${announceRange} announces at every microphone…`);
   const report = simulation.calibrate();
   rounds.push({ name: 'uncancelled', report, heard, captures });
   // Allow the real helper to propose plans and every simulated member to verify and acknowledge.
@@ -138,9 +144,9 @@ const checks = {
   acceptedPlansAcknowledged: Boolean(alignment?.planner && alignment.planner.speakers.every((s) => !['aligned', 'wavefront'].includes(s.state) || s.ackedVersion === s.planVersion)),
 };
 const result = { title, scene: sceneName, seed: scene.seed, sampleRate: 48000, sourceSampleRate: rate, excerptSeconds: decoded.length / rate, checks,
-  announceBand: EXPERIMENT_BAND, minimumCoherence: 0.3, audibleOutputChecks: false,
+  announceBand, announceDurationMs, minimumCoherence: 0.3, audibleOutputChecks: false,
   model: 'Source high-pass above 20 kHz; PCM + probes before 4x oversampled tanh with DAC/ADC filters; 9-band complementary FIRs (2047 taps); map paths; band-centre gain and cos(phase); clock drift, Doppler; frequency-shaped seeded environmental noise; ADC clipping',
-  limitations: ['20.1–22.5 kHz does not guarantee inaudibility: spectral skirts and distortion can enter audible bands.',
+  limitations: ['People and animals can hear some above-20-kHz signals. Spectral skirts and distortion can also enter lower bands.',
     'Band-centre propagation and scalar phase are approximations; no nonlinear room acoustics or real hardware measurement.',
     'Excerpt loops; linear cancellation is idealized and leaves nonlinear residuals.',
     'FFT display floor is -120 dBFS per bin; integrated FFT energies exclude floored bins. Values below the floor are not calibrated measurements.',
@@ -149,7 +155,7 @@ const result = { title, scene: sceneName, seed: scene.seed, sampleRate: 48000, s
   playback: Object.fromEntries(playback), programPerception, audibility, rounds };
 await writeFile(resolve(directory, 'report.json'), JSON.stringify(result, null, 2));
 const lines = [`# ${sceneName}: ${title}`, '', `${(pcm.length / 48000).toFixed(1)} s excerpt, looped. Actual PCM rendered at 48 kHz through the scene; ${scene.devices.length} microphones and ${scene.devices.length ** 2} emitter/receiver combinations per round.`,
-  '', 'Pairing: **20.1–22.5 kHz**. Audible output checks disabled. No live acoustic emissions.', '',
+  '', `Pairing uses **${announceRange}** bursts of ${announceDurationMs.toFixed(1)} ms. Audible output checks disabled. No live acoustic emissions.`, '',
   '| Round | Detections | Wrong arrival (>1 ms from any path) | Ranged pairs |', '| --- | ---: | ---: | ---: |',
   ...rounds.map((r) => `| ${r.name} | ${r.heard.length}/${scene.devices.length ** 2} | ${r.heard.filter((h) => h.nearestPathErrorMs > 1).length} | ${r.report.pairs.filter((p) => p.estimatedM !== null && !p.rejected).length} |`), '',
   '## Every peer', '', '| Microphone | Heard emitters | Missing emitters | Clipped samples |', '| --- | --- | --- | ---: |',

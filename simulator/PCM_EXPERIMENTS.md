@@ -21,6 +21,8 @@ npm run experiment:pcm -w projx-simulator -- \
 
 Repeat with offset `1800`, a different PCM/output path, and `--scene hill` for the second excerpt. The CLI accepts mono little-endian float32 PCM; `--sample-rate` defaults to 48000. Source-rate conversion uses the Wasm resampler. Sixty seconds are decoded, then looped for the modeled windows; the experiment does not analyze the entire 97-minute track.
 
+Add `--announce fast` to compare 99.7 ms codes at 20.5–23.4 kHz with the 120.4 ms reference profile. Both use 17 hops. The command renders files offline and the instrumented measurements read their PCM. The frequency band by itself does not establish inaudibility.
+
 ## Model and detection
 
 - `calibration/program.ts` is pure: track and code samples mix before loudspeaker distortion. Announces use the same 17-chip hopping codes in **20.1–22.5 kHz**, with a source high-pass at 20 kHz to reduce chip-edge splatter. Audible output checks are disabled.
@@ -32,6 +34,17 @@ Repeat with offset `1800`, a different PCM/output path, and `--scene hill` for t
 - Two independent controls run through the same physical renderer: idealized subtraction of the known linear program (nonlinear residuals remain), and **no announces at all**. Ground truth is used only for forward rendering and scoring, never to accept detections or solve calibration.
 
 The CLI exits unsuccessfully if a microphone was omitted, the no-announce control accepts any signal, any accepted detection is more than 1 ms from every modeled path, or helper plans were not acknowledged. These checks do not require every link to be measurable.
+
+## Shorter announces, 2026-12-01
+
+Both profiles ran on the same garden scene and a two-second synthetic 48 kHz mono track made from 220 Hz and 730 Hz sines at peak amplitudes 0.25 and 0.12. All 12 microphones rendered each round and the real loopback helper received the plan acknowledgements.
+
+| Profile | Announce length | Uncancelled arrivals | Arrivals after linear cancellation | No-announce detections |
+| --- | ---: | ---: | ---: | ---: |
+| Reference, 20.1–22.5 kHz | 120.4 ms | 15 / 144 | 18 / 144 | 0 / 144 |
+| Fast, 20.5–23.4 kHz | 99.7 ms | 11 / 144 | 13 / 144 | 0 / 144 |
+
+The fast run passed the arrival check. The reference run reproduced one arrival more than 1 ms from any modeled path after cancellation, including when rerun from the prior commit. Shorter bursts reduced coverage in this comparison. These measurements came from rendered PCM.
 
 ## Verified 2026-09-27
 

@@ -41,6 +41,9 @@ export const ANNOUNCE = {
 /** Distinct codes: 1 … prime − 1. */
 export const ANNOUNCE_CODES = ANNOUNCE.prime - 1;
 
+/** Simulation-only alternative with the same code and less time per chip. */
+export const FAST_ANNOUNCE_BAND = { lowHz: 20_500, highHz: 23_400 } as const satisfies AnnounceBand;
+
 /** Sub-band of each chip for `code`. */
 export function hopPattern(code: number): number[] {
   if (!Number.isInteger(code) || code < 1 || code >= ANNOUNCE.prime) {
@@ -49,57 +52,64 @@ export function hopPattern(code: number): number[] {
   return Array.from({ length: ANNOUNCE.prime }, (_, chip) => (code * chip) % ANNOUNCE.prime);
 }
 
-const SUB_BAND_HZ = (ANNOUNCE.highHz - ANNOUNCE.lowHz) / ANNOUNCE.prime;
-const DURATION_S = ANNOUNCE.prime * ANNOUNCE.chipS;
-
-function taper(t: number): number {
-  const { chipS, rampS } = ANNOUNCE;
+function taper(t: number, chipS: number): number {
+  const { rampS } = ANNOUNCE;
   if (t < rampS) return Math.sin((Math.PI * t) / (2 * rampS)) ** 2;
   if (t > chipS - rampS) return Math.sin((Math.PI * (chipS - t)) / (2 * rampS)) ** 2;
   return 1;
 }
 
 /** RMS of a unit-peak announce: a sinusoid (1/√2) under the chip tapers. */
-const ANNOUNCE_RMS = (() => {
+function chipRms(chipS: number): number {
   const steps = 10_000;
   let sum = 0;
-  for (let i = 0; i < steps; i++) sum += taper(((i + 0.5) / steps) * ANNOUNCE.chipS) ** 2;
+  for (let i = 0; i < steps; i++) sum += taper(((i + 0.5) / steps) * chipS, chipS) ** 2;
   return Math.sqrt(sum / steps / 2);
-})();
+}
+const ANNOUNCE_RMS = chipRms(ANNOUNCE.chipS);
+const FAST_ANNOUNCE_RMS = chipRms(PRIME / (FAST_ANNOUNCE_BAND.highHz - FAST_ANNOUNCE_BAND.lowHz));
 
 export interface AnnounceBand { lowHz: number; highHz: number }
-/** Experimental band selection; the 2.4 kHz width preserves the code timing. */
+/** Both experimental widths keep the reciprocal chip duration rule. */
 export function validateAnnounceBand(band: AnnounceBand): void {
+  const width = band.highHz - band.lowHz;
   if (!Number.isFinite(band.lowHz) || band.lowHz <= 0 || !Number.isFinite(band.highHz)
-    || band.highHz - band.lowHz !== HIGH_HZ - LOW_HZ) throw new RangeError('announce band must be positive and 2400 Hz wide');
+    || (width !== HIGH_HZ - LOW_HZ && width !== FAST_ANNOUNCE_BAND.highHz - FAST_ANNOUNCE_BAND.lowHz)) {
+    throw new RangeError('announce band must be positive and 2400 or 2900 Hz wide');
+  }
 }
 const cache = new Map<string, Waveform>();
 
 /** The announce of `code`, unit peak. */
 export function announceWaveform(code: number, band: AnnounceBand = ANNOUNCE): Waveform {
   validateAnnounceBand(band);
-  const key = `${code}:${band.lowHz}`;
+  const key = `${code}:${band.lowHz}:${band.highHz}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const hops = hopPattern(code);
   const chipPhases = hops.map((_, chip) => chipPhase(code, chip));
-  const sweep = SUB_BAND_HZ / ANNOUNCE.chipS;
-  const segmentAt = (t: number) => Math.min(ANNOUNCE.prime - 1, Math.max(0, Math.floor(t / ANNOUNCE.chipS)));
+  const chipS = PRIME / (band.highHz - band.lowHz);
+  const subBandHz = (band.highHz - band.lowHz) / PRIME;
+  const durationS = PRIME * chipS;
+  const sweep = subBandHz / chipS;
+  const segmentAt = (t: number) => Math.min(PRIME - 1, Math.max(0, Math.floor(t / chipS)));
+  const name = band.lowHz === ANNOUNCE.lowHz && band.highHz === ANNOUNCE.highHz
+    ? ANNOUNCE.name : `Announce ${band.lowHz}–${band.highHz} Hz, 17 hops`;
   const waveform: Waveform = {
-    name: `${band.lowHz === ANNOUNCE.lowHz ? ANNOUNCE.name : `Announce ${band.lowHz}–${band.highHz} Hz, 17 hops`}, code ${code}`,
-    durationS: DURATION_S,
+    name: `${name}, code ${code}`,
+    durationS,
     lowHz: band.lowHz,
     highHz: band.highHz,
-    rms: ANNOUNCE_RMS,
-    segmentsHz: hops.map((hop) => band.lowHz + (hop + 0.5) * SUB_BAND_HZ),
+    rms: chipS === ANNOUNCE.chipS ? ANNOUNCE_RMS : FAST_ANNOUNCE_RMS,
+    segmentsHz: hops.map((hop) => band.lowHz + (hop + 0.5) * subBandHz),
     segmentAt,
     at(t, phaseRad = 0) {
-      if (t < 0 || t >= DURATION_S) return 0;
+      if (t < 0 || t >= durationS) return 0;
       const chip = segmentAt(t);
-      const local = t - chip * ANNOUNCE.chipS;
-      const start = band.lowHz + hops[chip]! * SUB_BAND_HZ;
+      const local = t - chip * chipS;
+      const start = band.lowHz + hops[chip]! * subBandHz;
       const phase = 2 * Math.PI * (start * local + 0.5 * sweep * local * local) + chipPhases[chip]! + phaseRad;
-      return taper(local) * Math.sin(phase);
+      return taper(local, chipS) * Math.sin(phase);
     },
   };
   cache.set(key, waveform);

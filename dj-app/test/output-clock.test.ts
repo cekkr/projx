@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureOutputClock, programReferenceNanos } from '../src/renderer/audio/output-clock.ts';
+import { captureOutputClock, ProgramOutputClock } from '../src/renderer/audio/output-clock.ts';
 
 type Timestamp = ReturnType<Parameters<typeof captureOutputClock>[0]['getOutputTimestamp']>;
 
@@ -52,13 +52,81 @@ test('discards an exchange that outlives the running context or the measurement 
 });
 
 test('stamps the undelayed program grid with signed nanoseconds and preserves sequence gaps', () => {
-  const clock = {
+  const anchor = {
     contextNanos: 125_000_001n, referenceNanos: 3_000_000n, ipcUncertaintyNanos: 250_000n, outputLatencyS: 0.034,
   };
-  assert.equal(programReferenceNanos(12, clock), -2_000_001n);
-  assert.equal(programReferenceNanos(15, clock), 27_999_999n);
-  assert.equal(programReferenceNanos(12.5, clock), undefined);
-  assert.equal(programReferenceNanos(-1, clock), undefined);
-  assert.equal(programReferenceNanos(Number.MAX_SAFE_INTEGER, clock), undefined);
-  assert.equal(programReferenceNanos(13, { ...clock, referenceNanos: (1n << 63n) - 1n }), undefined);
+  const clock = ProgramOutputClock.start(anchor)!;
+  assert.equal(clock.referenceNanos(12), -2_000_001n);
+  assert.equal(clock.referenceNanos(15), 27_999_999n);
+  assert.equal(clock.referenceNanos(12.5), undefined);
+  assert.equal(clock.referenceNanos(14), undefined);
+  assert.equal(clock.referenceNanos(15), undefined);
+  assert.equal(clock.referenceNanos(-1), undefined);
+  assert.equal(clock.referenceNanos(Number.MAX_SAFE_INTEGER), undefined);
+  const atLimit = ProgramOutputClock.start({ ...anchor, referenceNanos: (1n << 63n) - 1n })!;
+  assert.equal(atLimit.referenceNanos(13), undefined);
+});
+
+const GRID_NANOS = 10_000_000n;
+const REF_ORIGIN = 9_007_199_254_740_993n;
+
+function programAnchor(sequence: number, driftPpm = 0n, noiseNanos = 0n) {
+  const contextNanos = BigInt(sequence) * GRID_NANOS;
+  return {
+    contextNanos, referenceNanos: REF_ORIGIN + contextNanos + contextNanos * driftPpm / 1_000_000n + noiseNanos,
+    ipcUncertaintyNanos: 100_000n, outputLatencyS: 0.034,
+  };
+}
+
+test('tracks a fast or slow clock over 15 minutes without stepping the packet timeline', (t) => {
+  const jitter = [0n, 60_000n, -120_000n, 80_000n];
+  for (const driftPpm of [-220n, 175n]) {
+    const clock = ProgramOutputClock.start(programAnchor(0, driftPpm))!;
+    let last = REF_ORIGIN;
+    let lastSequence = 0;
+    let largestError = 0n;
+    for (let sequence = 1; sequence <= 90_000; sequence++) {
+      if (sequence % 200 === 0) {
+        assert.ok(clock.refresh(programAnchor(sequence, driftPpm, jitter[(sequence / 200) % jitter.length]!)));
+      }
+      if (sequence % 137 === 0) continue; // An encoder overrun skips a grid position.
+      const current = clock.referenceNanos(sequence);
+      assert.notEqual(current, undefined);
+      const nominalStep = BigInt(sequence - lastSequence) * GRID_NANOS;
+      assert.ok(current! - last >= nominalStep * 999n / 1_000n && current! - last <= nominalStep * 1_001n / 1_000n);
+      last = current!;
+      lastSequence = sequence;
+      if (sequence >= 3_000) {
+        const error = current! - programAnchor(sequence, driftPpm).referenceNanos;
+        const magnitude = error < 0n ? -error : error;
+        if (magnitude > largestError) largestError = magnitude;
+      }
+    }
+    assert.ok(largestError < 400_000n, `${driftPpm} ppm clock, worst tracking error ${largestError} ns`);
+    t.diagnostic(`${driftPpm} ppm: worst absolute error after 30 s was ${largestError} ns`);
+  }
+});
+
+test('rejects broken anchors and stops extrapolating beyond the last trusted observation', () => {
+  const initial = programAnchor(0);
+  const clock = ProgramOutputClock.start(initial)!;
+  assert.equal(ProgramOutputClock.start({ ...initial, ipcUncertaintyNanos: 2_000_001n }), undefined);
+  assert.equal(clock.refresh(initial), false);
+  assert.equal(clock.refresh({ ...programAnchor(200), referenceNanos: initial.referenceNanos - 1n }), false);
+  assert.equal(clock.refresh(programAnchor(200, 0n, 25_000_000n)), false);
+  assert.equal(clock.refresh({ ...programAnchor(400), ipcUncertaintyNanos: 2_000_001n }), false);
+  assert.equal(clock.referenceNanos(800), REF_ORIGIN + 8_000_000_000n);
+  assert.equal(clock.referenceNanos(801), undefined);
+  assert.equal(clock.refresh(programAnchor(600)), true);
+  assert.equal(clock.refresh(programAnchor(500)), false);
+  assert.equal(clock.referenceNanos(801), REF_ORIGIN + 8_010_000_000n);
+});
+
+test('does not track a sustained clock rate outside the correction range', () => {
+  const clock = ProgramOutputClock.start(programAnchor(0))!;
+  assert.equal(clock.refresh(programAnchor(200, 1_500n)), true);
+  assert.equal(clock.refresh(programAnchor(400, 1_500n)), true);
+  assert.equal(clock.refresh(programAnchor(600, 1_500n)), false);
+  assert.equal(clock.refresh(programAnchor(800, 1_500n)), false);
+  assert.equal(clock.referenceNanos(1_201), undefined);
 });

@@ -1,4 +1,4 @@
-import { programReferenceNanos, type OutputClock } from './output-clock.ts';
+import { PROGRAM_CLOCK_REFRESH_MS, type OutputClock, type ProgramOutputClock } from './output-clock.ts';
 import { createProgramBuffer, type OpusStreamConfig, type ProgramEncoderMessage } from './program-buffer.ts';
 
 export interface ProgramPacket {
@@ -12,7 +12,8 @@ export interface ProgramPacket {
 export function tapProgram(
   mix: AudioNode,
   mutedSink: AudioNode,
-  clock: OutputClock,
+  clock: ProgramOutputClock,
+  readClock: () => Promise<OutputClock | null>,
   onPacket: (packet: ProgramPacket) => void,
   onError: (error: Error) => void,
 ): () => void {
@@ -26,11 +27,28 @@ export function tapProgram(
   });
   const worker = new Worker(new URL('./program-encoder-worker.js', import.meta.url), { type: 'module' });
   let stopped = false;
+  let mixConnected = false;
+  let readingClock = false;
+  let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  // This maintains the hardware clock mapping. The audio graph owns rendering and playback.
+  const refreshClock = async () => {
+    if (stopped || readingClock) return;
+    readingClock = true;
+    try {
+      const sample = await readClock();
+      if (!stopped && sample) clock.refresh(sample);
+    } catch {
+      // The packet path retires a mapping whose refreshes stop succeeding.
+    } finally {
+      readingClock = false;
+    }
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    clearInterval(refreshTimer);
     context.removeEventListener('statechange', checkContext);
-    mix.disconnect(tap);
+    if (mixConnected) mix.disconnect(tap);
     tap.disconnect();
     worker.terminate();
   };
@@ -48,9 +66,9 @@ export function tapProgram(
       fail(data.message);
       return;
     }
-    const referenceNanos = programReferenceNanos(data.sequence, clock);
+    const referenceNanos = clock.referenceNanos(data.sequence);
     if (referenceNanos === undefined) {
-      fail('The program packet is outside the LAN clock range');
+      fail('The LAN output clock is stale or outside the program range');
       return;
     }
     const { sequence, payload, decoderConfig } = data;
@@ -62,10 +80,13 @@ export function tapProgram(
   };
   worker.onerror = ({ message }) => fail(message || 'The Opus encoder worker could not start');
   tap.onprocessorerror = () => fail('The program audio tap stopped');
-  mix.connect(tap).connect(mutedSink);
-  context.addEventListener('statechange', checkContext);
   try {
+    mix.connect(tap);
+    mixConnected = true;
+    tap.connect(mutedSink);
+    context.addEventListener('statechange', checkContext);
     worker.postMessage({ buffer, sampleRate: context.sampleRate });
+    refreshTimer = setInterval(refreshClock, PROGRAM_CLOCK_REFRESH_MS);
   } catch (error) {
     stop();
     throw error;

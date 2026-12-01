@@ -4,6 +4,17 @@ import { PROGRAM_FRAME_US } from './program-buffer.ts';
 
 const PROBES = 5;
 const MAX_AGE_MS = 1_000;
+export const PROGRAM_CLOCK_REFRESH_MS = 2_000;
+const NANOS_PER_SECOND = 1_000_000_000n;
+const PROGRAM_FRAME_NANOS = BigInt(PROGRAM_FRAME_US) * 1_000n;
+const MIN_RATE_SPAN_NANOS = 4n * NANOS_PER_SECOND;
+const RATE_HISTORY_NANOS = 30n * NANOS_PER_SECOND;
+const MAX_RATE_ANCHORS = 16;
+const MAX_EXTRAPOLATION_NANOS = 8n * NANOS_PER_SECOND;
+const PHASE_CORRECTION_NANOS = 8n * NANOS_PER_SECOND;
+const MAX_DRIFT_PPB = 1_000_000n;
+const MAX_IPC_UNCERTAINTY_NANOS = 2_000_000n;
+const TIMESTAMP_MARGIN_NANOS = 2_000_000n;
 
 export interface OutputClock {
   contextNanos: bigint;
@@ -12,12 +23,93 @@ export interface OutputClock {
   outputLatencyS: number | null;
 }
 
-/** Maps the program's 10 ms grid to the undelayed hardware stream, before the PA's look-ahead. */
-export function programReferenceNanos(sequence: number, clock: OutputClock): bigint | undefined {
-  if (!Number.isSafeInteger(sequence) || sequence < 0) return undefined;
-  const contextNanos = BigInt(sequence) * BigInt(PROGRAM_FRAME_US) * 1_000n;
-  const referenceNanos = clock.referenceNanos + (contextNanos - clock.contextNanos);
-  return isInt64(contextNanos) && isInt64(referenceNanos) ? referenceNanos : undefined;
+interface ClockPosition {
+  contextNanos: bigint;
+  referenceNanos: bigint;
+}
+
+function validAnchor(clock: OutputClock): boolean {
+  return clock.contextNanos >= 0n && isInt64(clock.contextNanos) && isInt64(clock.referenceNanos)
+    && clock.ipcUncertaintyNanos >= 0n && clock.ipcUncertaintyNanos <= MAX_IPC_UNCERTAINTY_NANOS;
+}
+
+function anchorsAgree(earlier: OutputClock, later: OutputClock): boolean {
+  const contextStep = later.contextNanos - earlier.contextNanos;
+  const referenceStep = later.referenceNanos - earlier.referenceNanos;
+  if (contextStep <= 0n || referenceStep <= 0n) return false;
+  const variation = contextStep * MAX_DRIFT_PPB / NANOS_PER_SECOND + earlier.ipcUncertaintyNanos
+    + later.ipcUncertaintyNanos + TIMESTAMP_MARGIN_NANOS;
+  const difference = referenceStep - contextStep;
+  return difference >= -variation && difference <= variation;
+}
+
+function roundRatio(numerator: bigint, denominator: bigint): bigint {
+  if (numerator < 0n) return -((-numerator + denominator / 2n) / denominator);
+  return (numerator + denominator / 2n) / denominator;
+}
+
+function clampDrift(partsPerBillion: bigint): bigint {
+  if (partsPerBillion < -MAX_DRIFT_PPB) return -MAX_DRIFT_PPB;
+  if (partsPerBillion > MAX_DRIFT_PPB) return MAX_DRIFT_PPB;
+  return partsPerBillion;
+}
+
+function projectReference(position: ClockPosition, contextNanos: bigint, driftPpb: bigint): bigint {
+  const delta = contextNanos - position.contextNanos;
+  return position.referenceNanos + delta + roundRatio(delta * driftPpb, NANOS_PER_SECOND);
+}
+
+/** Tracks the undelayed hardware stream position of the program's chronological 10 ms frames. */
+export class ProgramOutputClock {
+  readonly #anchors: OutputClock[];
+  #base: ClockPosition;
+  #driftPpb = 0n;
+  #lastStamp: ClockPosition | undefined;
+
+  private constructor(clock: OutputClock) {
+    this.#base = clock;
+    this.#anchors = [clock];
+  }
+
+  static start(clock: OutputClock): ProgramOutputClock | undefined {
+    return validAnchor(clock) ? new ProgramOutputClock({ ...clock }) : undefined;
+  }
+
+  /** Fits rate over a baseline and keeps the last emitted timestamp fixed as the mapping changes. */
+  refresh(clock: OutputClock): boolean {
+    if (!validAnchor(clock)) return false;
+    const previous = this.#anchors.at(-1)!;
+    if (!anchorsAgree(previous, clock)) return false;
+    const baseline = this.#anchors.find((sample) => clock.contextNanos - sample.contextNanos <= RATE_HISTORY_NANOS);
+    if (baseline && baseline !== previous && !anchorsAgree(baseline, clock)) return false;
+
+    const anchor = { ...clock };
+    this.#anchors.push(anchor);
+    while (this.#anchors.length > MAX_RATE_ANCHORS || anchor.contextNanos - this.#anchors[0]!.contextNanos > RATE_HISTORY_NANOS) {
+      this.#anchors.shift();
+    }
+    const first = this.#anchors[0]!;
+    const span = anchor.contextNanos - first.contextNanos;
+    const measuredDrift = span >= MIN_RATE_SPAN_NANOS
+      ? clampDrift(roundRatio((anchor.referenceNanos - first.referenceNanos - span) * NANOS_PER_SECOND, span))
+      : 0n;
+    this.#base = this.#lastStamp ?? anchor;
+    const phaseError = projectReference(anchor, this.#base.contextNanos, measuredDrift) - this.#base.referenceNanos;
+    const correction = roundRatio(phaseError * NANOS_PER_SECOND, PHASE_CORRECTION_NANOS);
+    this.#driftPpb = clampDrift(measuredDrift + correction);
+    return true;
+  }
+
+  referenceNanos(sequence: number): bigint | undefined {
+    if (!Number.isSafeInteger(sequence) || sequence < 0) return undefined;
+    const contextNanos = BigInt(sequence) * PROGRAM_FRAME_NANOS;
+    if (!isInt64(contextNanos) || (this.#lastStamp && contextNanos <= this.#lastStamp.contextNanos)
+      || contextNanos - this.#anchors.at(-1)!.contextNanos > MAX_EXTRAPOLATION_NANOS) return undefined;
+    const referenceNanos = projectReference(this.#base, contextNanos, this.#driftPpb);
+    if (!isInt64(referenceNanos)) return undefined;
+    this.#lastStamp = { contextNanos, referenceNanos };
+    return referenceNanos;
+  }
 }
 
 interface OutputClockSource {

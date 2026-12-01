@@ -11,7 +11,7 @@ For a guided reading, start with the final sections: they develop the reasoning 
 | [§50 — What the simulator has shown](#simulator-findings) | Measured limits of calibration and alignment, and which parts of the model they change. |
 | [§51 — Speaker weights](#speaker-weights) | Leaders, followers that follow the flow, islands, and groups; why low weight can leave the equations. |
 | [§52 — Orientation and output routes](#orientation-and-routes) | Loudspeakers pointing anywhere (up included), Bluetooth speakers, and the per-band output check. |
-| [§53 — Shared pilots and rate-matched detection](#shared-pilots) | Inaudible pilots described over the network, FFT limits, and reading recordings faster or slower to match them. |
+| [§53 — Shared pilots and rate-matched detection](#shared-pilots) | Offline acoustic pilot design, FFT limits, and reading recordings faster or slower to match them. |
 | [§55 — Guests' loudspeakers](#guests-loudspeakers) | Speakers by power, aperture, and aim against the PA: where they echo, the echo-safe level, stacks, and far components. |
 | [§56 — The appointment field](#appointment-field) | The "waving delay": zero latency at the DJ, every listener's own "now", speakers timed where their sound goes, and per-band equalization by masking. Adopted in PROTOCOL §9. |
 | [§58 — Level regulation](#level-regulation) | Volume and six-band EQ from §19–§23: every speaker brought to the party level at its zone's edge, a hearing ceiling, never unmasking; what 500 speakers on a plain show. Adopted in PROTOCOL §9.4 step 10. |
@@ -2985,6 +2985,8 @@ The check, like every calibration, sends only derived values: latencies, per-ban
 <a id="shared-pilots"></a>
 
 ## 53. Shared pilots and rate-matched detection
+
+Dedicated sounds in this design are for offline experiments. Live device recognition and timing use the [calibration policy in PROTOCOL §7](PROTOCOL.md#7-automatic-calibration--planned).
 
 ### 53.1 Pilots described over the network
 

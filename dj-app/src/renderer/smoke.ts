@@ -34,8 +34,8 @@ function nthFrame(engine: AudioEngine, sourceId: string, n: number): Promise<Ana
   });
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>): Promise<boolean> {
-  const deadline = performance.now() + 4_000;
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 4_000): Promise<boolean> {
+  const deadline = performance.now() + timeoutMs;
   do {
     if (await check()) return true;
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -443,7 +443,12 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     try {
       const packets: ProgramPacket[] = [];
       let encoderError: Error | undefined;
-      await engine.startProgramEncoding(api.clock.probe, (packet) => packets.push(packet), (error) => { encoderError = error; });
+      let encoderClockProbes = 0;
+      const probe = () => {
+        encoderClockProbes += 1;
+        return api.clock.probe();
+      };
+      await engine.startProgramEncoding(probe, (packet) => packets.push(packet), (error) => { encoderError = error; });
       if (!await waitFor(() => packets.length >= 16 || encoderError !== undefined) || encoderError) {
         throw encoderError ?? new Error('No Opus packets from the PA mix');
       }
@@ -460,6 +465,17 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
         && batch[0]!.referenceNanos > beforeEncoding - 1_000_000_000n
         && batch[0]!.referenceNanos < beforeEncoding + 1_000_000_000n,
       `PA mix encoded and decoded on the LAN clock at 10 ms per Opus packet (${decodedRms.toFixed(2)} dBFS RMS)`);
+      const refreshed = await waitFor(() => packets.length >= 900 || encoderError !== undefined, 12_000);
+      if (encoderError) throw encoderError;
+      const continuous = packets.every((packet, index) => {
+        if (index === 0) return true;
+        const previous = packets[index - 1]!;
+        const sequenceStep = BigInt(packet.sequence - previous.sequence);
+        const stampStep = packet.referenceNanos - previous.referenceNanos;
+        return sequenceStep > 0n && stampStep >= sequenceStep * 9_990_000n && stampStep <= sequenceStep * 10_010_000n;
+      });
+      check(refreshed && encoderClockProbes >= 25 && continuous,
+        `PA clock stayed continuous past its initial anchor horizon (${packets.length} packets, ${encoderClockProbes} IPC probes)`);
       const stopped = await api.party.stop();
       check(stopped.state === 'idle', `party stopped (${stopped.state})`);
       check(await waitFor(() => !document.body.textContent!.includes('DJ audio clock linked') && engine.djSetDelayS === null),

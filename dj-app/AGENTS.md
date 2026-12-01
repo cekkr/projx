@@ -11,6 +11,7 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
   - Embedded LAN parties use the DJ main-process clock. Remote parties show measured helper RTT in Network.
   - For a LAN party that plays through this app, Network shows the audio hardware clock's link to the DJ reference and Chromium's output latency estimate.
   - An on-demand local encoder produces 10 ms mono Opus packets from the PA mix with undelayed LAN clock timestamps. The Electron smoke test runs this path.
+  - The local encoder refreshes the output clock, tracks rate drift without timestamp jumps, and expires stale mappings.
   - The program datagram writer can package the codec output when given its stream epoch and both reference-clock instants. The smoke test serializes, parses and decodes real packets with test timing values.
   - An explicit encoder consumer can announce its decoder configuration. `PartyService` allocates an epoch and sends the metadata to a helper that advertises support.
   - Live session code, join URLs, the graph-js network view, a speaker-state overview with the longest planned delay, and an expandable speaker list with each speaker's alignment.
@@ -189,7 +190,7 @@ Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, t
   - Starting output rechecks the latest request after the audio context initializes. Stopping disconnects each source from the mix and removes the output graph. The renderer applies only the current party status after an asynchronous start.
   - `listDjSetOutputs()` and `prepareDjSetOutput(deviceId)`: enumerate available routes and apply the selected sink before the party starts. `disableDjSetOutput()` disconnects the mix and prevents a plan from reopening it after route loss.
   - `measureDjSetClock(probe)`: samples the live PA output clock and discards the result if that mix stops or is replaced during the exchange.
-  - `startProgramEncoding(probe, onPacket, onError)`: with the LAN PA running, takes a fresh clock measurement and opens one local encoder consumer. Use its stop function to detach early, or stop the PA to release it with the mix.
+  - `startProgramEncoding(probe, onPacket, onError)` takes a fresh clock measurement for the active LAN PA and opens one local encoder consumer with periodic refresh. Its stop function detaches the consumer. Stopping the PA releases it with the mix.
   - `removeSource`, `close`, `sources`, and `onAnalysis`.
   - `static listInputDevices()`.
   - `FFT_SIZE = 2048`, `REPORTS_PER_SECOND = 30`.
@@ -199,7 +200,7 @@ Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, t
 
 ### [`src/renderer/audio/output-clock.ts`](src/renderer/audio/output-clock.ts)
 
-`captureOutputClock` brackets five IPC probes with `performance.now()`, uses the best sample to map a fresh `getOutputTimestamp()` pair, and returns integer audio-context and reference nanoseconds. The IPC half-RTT covers the clock exchange. Chromium's `outputLatency` describes the browser's estimate for the output device. `programReferenceNanos` maps the 10 ms program grid to the undelayed LAN output position. [`test/output-clock.test.ts`](test/output-clock.test.ts) covers signed offsets, sample selection, unavailable timestamps and sequence gaps.
+`captureOutputClock` brackets five IPC probes with `performance.now()`, uses the best sample to map a fresh `getOutputTimestamp()` pair, and returns integer audio-context and reference nanoseconds. The IPC half-RTT covers the clock exchange. Chromium's `outputLatency` describes the browser's estimate for the output device. `ProgramOutputClock` maps the 10 ms grid to the undelayed LAN output position while keeping earlier stamps fixed. It fits the current rate over recent anchors and uses an 8 s horizon for phase correction and freshness. [`test/output-clock.test.ts`](test/output-clock.test.ts) covers 15-minute drift and jitter traces, sequence gaps, signed offsets and invalid or expired mappings.
 
 ### [`src/renderer/audio/program-buffer.ts`](src/renderer/audio/program-buffer.ts) and [`program-tap-worklet.ts`](src/renderer/audio/program-tap-worklet.ts)
 
@@ -207,7 +208,7 @@ The `projx-program-tap` worklet is bundled beside the analyzer. It fills a bound
 
 ### [`src/renderer/audio/program-encoder.ts`](src/renderer/audio/program-encoder.ts) and [`program-encoder-worker.ts`](src/renderer/audio/program-encoder-worker.ts)
 
-The renderer owns the tap, worker lifetime, and reference-clock mapping. The worker encodes raw mono Opus at 64 kbit/s and supplies the decoder configuration on each new Opus stream. A bounded number of packets are allowed in the encoder and renderer message queue. After a gap, the worker starts a new stream and checks the codec's relative timestamps to within 1 µs. The audio-context grid supplies the exact packet positions before look-ahead and acoustic latency (§10.2).
+The renderer owns the tap, worker lifetime, and reference-clock mapping. It services clock refreshes every 2 s while the consumer is open and stops the tap when the clock expires. The worker encodes raw mono Opus at 64 kbit/s and supplies the decoder configuration on each new Opus stream. A bounded number of packets are allowed in the encoder and renderer message queue. After a gap, the worker starts a new stream and checks the codec's relative timestamps to within 1 µs. The audio-context grid supplies the packet positions before look-ahead and acoustic latency (§10.2).
 
 ### [`src/renderer/audio/analyzer-worklet.ts`](src/renderer/audio/analyzer-worklet.ts)
 
@@ -309,8 +310,8 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
 - **Not implemented:**
   - Packaging (electron-builder or Forge), code signing, notarization, and auto-update.
   - An application menu.
-  - Transmission (wire framing, datagram delivery, long-set drift tracking, and phone playback).
-  - Calibration probes ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
+  - Live datagram delivery and phone playback.
+  - Passive acoustic calibration from program material ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
   - Physical phone timing and acoustic PA latency measurements.
 - **ML:** no model is chosen. When one is, run it in a worker through ONNX Runtime Web (WebGPU backend, WASM fallback). This is an approval-gated dependency.
 
@@ -320,11 +321,11 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 The speaker overview is implemented (2026-09-27): acknowledged plans are "Ready to play", silent and unsuccessful states have separate counts, the longest planned delay is shown, and individual chips expand on demand. Infeasible plans are labelled "Cannot align" because infeasibility can also mean an incompatible window or non-convergence, not only exceeding the budget. Verified with 19 DJ tests/typechecks, the Electron smoke test and a 900 px browser review of 130 simulated speaker states without horizontal overflow. Native shells were not rerun for the shared mobile changes.
 
-1. **Transmission (§10).** Connect the local 10 ms Opus producer, program datagram writer and reliable announcement path to the future datagram transport (WebTransport or WebRTC data channels). Measure capture and presentation with codec delay and a clock anchor that tracks drift. At the simulated festival, the Bluetooth mesh with datagrams reduced freezes from 15.0 s per phone-minute on TCP to 0.74 s.
-2. **The DJ set's output.** Output selection and a LAN clock mapping are implemented. Measure the selected PA route with a loopback chirp (§7) before using its latency in the delivery model. The first look-ahead ramps for minutes (§9.6). The DJ set's cone remains the appointment field's reference (P2P §56).
+1. **Transmission (§10).** Connect the local 10 ms Opus producer, program datagram writer and reliable announcement path to the future datagram transport (WebTransport or WebRTC data channels). Measure capture and PA presentation with codec and acoustic delay. At the simulated festival, the Bluetooth mesh with datagrams reduced freezes from 15.0 s per phone-minute on TCP to 0.74 s.
+2. **The DJ set's output.** Output selection and a LAN clock mapping are implemented. Measure the selected PA route from its program audio (§7) before using its latency in the delivery model. The first look-ahead ramps for minutes (§9.6). The DJ set's cone remains the appointment field's reference (P2P §56).
 3. **Show equalization — implemented (2026-10-09).** Optional `bandGainDb` and `equalized` in host status (§6) carry the last plan's gains and whether the planner cut supported bands, with both planner modes. Acknowledged playing speakers are counted as "Ready · equalized" separately from "Ready to play"; chips mark equalization, and the connection inspector lists six last-planned gains. Unsupported bands and the lighter program's omitted bands alone do not count. Older helpers keep their existing display; pending or rejected plans never count as ready.
 4. **The Bluetooth seed.** The laptop sends every frame to phones in range, forwarded for three hops; in the festival it moved the farthest late phone (TCP) from 436 m to 216 m. Electron's Web Bluetooth is central-only, so this needs a native module or a companion (an approval-gated dependency).
 5. **Delivery health per speaker.** Once phones report their delivery bound and freezes, show the few speakers that freeze and why (cell, no Bluetooth neighbour), not a number per chip.
-6. **Calibration probes (§7)** from the PA at scheduled reference-clock instants, using the LAN audio clock mapping.
+6. **Passive calibration (§7).** Use the LAN audio clock mapping to compare the PA's program positions against passive microphone observations.
 7. **Guests' loudspeakers in the overview.** The simulator's garden (`npm run start:garden -w projx-simulator`) shows why the DJ needs to see them: a guest's PA top or boombox at full volume echoes over half the area around it, and the planner may silence a whole delay stack or, far from the PA, plan it 0.39 s early. Once phones report their route kind (Bluetooth or cable) and their output check, flag the loud external routes, which ones the planner excluded and why, and any component planned without a PA observation.
 8. **Time the PA from its program.** The PA's near-ultrasonic announce is planned for about 140 m (`announceRangeM`) and reached no microphone 130 m out in the garden, while its music is clearly audible there; far phones need a PA observation from the program (§7's continuous refinement) or the planner has no wavefront for them.

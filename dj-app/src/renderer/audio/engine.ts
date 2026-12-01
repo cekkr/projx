@@ -4,7 +4,7 @@
 import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'projx-node-helper/spatial';
 import type { DjClockReply } from '../../shared/ipc.ts';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
-import { captureOutputClock, type OutputClock } from './output-clock.ts';
+import { captureOutputClock, ProgramOutputClock, type OutputClock } from './output-clock.ts';
 import { tapProgram, type ProgramPacket } from './program-encoder.ts';
 
 export const FFT_SIZE = 2048;
@@ -209,10 +209,12 @@ export class AudioEngine {
   ): Promise<() => void> {
     const set = this.#djSet;
     if (!set) throw new Error('The DJ set is not playing through projX');
-    const clock = await this.measureDjSetClock(probe);
+    const readClock = () => this.measureDjSetClock(probe);
+    const sample = await readClock();
+    const clock = sample && ProgramOutputClock.start(sample);
     if (!clock || set !== this.#djSet) throw new Error('The LAN output clock is unavailable');
     if (set.stopProgram) throw new Error('The program is already being encoded');
-    const disconnect = tapProgram(set.mix, this.#sink!, clock, onPacket, (error) => {
+    const disconnect = tapProgram(set.mix, this.#sink!, clock, readClock, onPacket, (error) => {
       set.stopProgram = undefined;
       onError(error);
     });

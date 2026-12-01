@@ -151,7 +151,7 @@ export interface ProbeSpec {
   durationS: number;
 }
 
-/** Probe presets: the inaudible band the product wants, a borderline band, and an audible one. */
+/** Probe presets for offline acoustic simulation. */
 export const PROBES: Readonly<Record<string, ProbeSpec>> = {
   ultrasonic: { name: 'Near-ultrasonic 18–20 kHz', lowHz: 18_000, highHz: 20_000, durationS: 0.05 },
   high: { name: 'High 14–16 kHz (audible to some)', lowHz: 14_000, highHz: 16_000, durationS: 0.05 },
