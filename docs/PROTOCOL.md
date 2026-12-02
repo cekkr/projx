@@ -329,7 +329,7 @@ Every speaker takes the program over two networks at once.
   - **Offload:** in a crowded cell, only elected **feeders** take the internet stream (best signal first, until every phone has two feeders within two hops). The others get it from feeders over Bluetooth, forwarded at once. A relay takes each frame from the first of its feeders, and that path diversity, not the saved bandwidth alone, is what stops freezes in a saturated cell.
 - **Transport:** frames go as datagrams (QUIC or WebRTC data channels, unordered and unreliable, with sequence numbers), and a lost frame is asked for again once. A TCP stream (the helper's WebSocket fan-out today) holds every frame behind a lost one, so a single retransmission freezes the speaker.
 - **Open design:** the Bluetooth link layer (BLE L2CAP channels or classic RFCOMM), feeder election on the devices, and the helper's datagram transport. Bluetooth needs its own permission and purpose string on both platforms.
-- **Privacy:** mesh links use random per-session identifiers, and have-maps carry frame numbers only. No location crosses the mesh.
+- **Privacy:** mesh links use random per-session identifiers. Have-maps carry only a stream epoch and frame inventory. No location crosses the mesh.
 
 The simulator has an **opt-in have-map experiment**, not a wire contract: forwarding is scheduled after receipt plus queue/repair wait, and a copy is suppressed only after the neighbour's receipt plus an inventory delay. In-flight copies still count as transmissions. The paired no-inventory and 0/20/60 ms runs, at two radio capacities and stream sizes, are in [`PHONE_EXPERIMENTS.md` §4](../simulator/PHONE_EXPERIMENTS.md#4-delayed-have-maps-avoiding-redundant-bluetooth-payloads). Inventory bytes, loss and contention remain unmodelled, so the reported payload savings do not establish net capacity. Default simulator scenes retain the previous model.
 
@@ -337,9 +337,25 @@ The simulator has an **opt-in have-map experiment**, not a wire contract: forwar
 
 The Swift and Kotlin cores implement the local storage and lookup for repair. The transport creates one buffer for the announced stream epoch, starting at an active sequence at or after the announcement's first sequence. Within the 300-slot window (3 s at 10 ms per slot), a valid packet from that epoch fills its sequence once. Copies from different routes share the same slot and preserve the first bytes and local receipt instant. A packet outside the window cannot move it.
 
-The transport advances the window past closed repair slots even during gaps in traffic. The buffer drops retired packets and exposes only the sequences still held, in ascending order, for a future have-map. It is independent of the receiver's playback and delivery cursors. Discard it on disconnect or stream epoch change.
+The transport advances the window past closed repair slots even during gaps in traffic. The buffer drops retired packets and exposes the sequences it still holds. It is independent of the receiver's playback and delivery cursors. Discard it when leaving the party or changing stream epoch.
 
-When a neighbour still needs a sequence, the transport can fetch its original datagram once 60 ms have elapsed since local receipt and while the current monotonic time is strictly before the latest useful send instant. The transport must derive that instant with time for the link and the recipient's deadline. A missing or retired frame yields no packet. Per-neighbour request tracking, limits on retries and hops, the have-map encoding, and the radio link are planned.
+#### Bluetooth have-map v1
+
+A have-map is a 54-byte snapshot of a phone's relay window. The link supplies the message boundary and binds it to a peer in the joined party. Integers use big-endian byte order.
+
+| Offset | Bytes | Field |
+| --- | ---: | --- |
+| 0 | 3 | ASCII `PXH` |
+| 3 | 1 | Format version `1` |
+| 4 | 4 | Unsigned stream epoch, 1–4,294,967,295 |
+| 8 | 8 | First sequence in the window, a nonnegative signed 64-bit integer |
+| 16 | 38 | 300 availability bits in sequence order. Slot zero is the least significant bit of the first byte. |
+
+A set bit means the peer holds that sequence. A clear bit inside the window means it is missing. A sequence outside the window has unknown availability. The four padding bits in the last byte and any bits beyond the signed sequence limit must be zero. Reject a malformed snapshot, a different epoch, a window below the announced first sequence, a window starting before the last accepted one, or an update clearing a previously held slot that still overlaps its window. The core also rejects a receipt timestamp older than the last accepted one on that link.
+
+The native mesh core keeps one snapshot per connected neighbour, up to four. It stamps snapshots with the local monotonic receipt time. At each repair send, it requires a snapshot no more than 100 ms old with the target bit clear. It fetches the original datagram only after 60 ms since local receipt and strictly before the latest useful send instant. The transport accounts for link queueing and the recipient's deadline when supplying that instant. An accepted enqueue consumes the link's single repair attempt for that slot. A full queue can decline the enqueue and allow another check later. Closing a link clears its inventory and attempt window. Reconnecting requires a fresh snapshot.
+
+Radio discovery, party binding, snapshot cadence, hop limits and live link adapters remain planned. Measure the 100 ms freshness limit and the snapshot traffic on physical devices before choosing a production cadence.
 
 #### Program datagram v1
 

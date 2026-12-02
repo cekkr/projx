@@ -75,6 +75,101 @@ struct ProgramRelayBufferTests {
         #expect(slot?.packet?.presentationReferenceNanos == 2_000_000)
     }
 
+    @Test func sharedProgramMeshTrace() throws {
+        let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let vectors = try String(contentsOf: repo.appending(path: "docs/program-mesh-vectors.tsv"), encoding: .utf8)
+        var mesh = try #require(ProgramMesh.start(stream: stream(epoch: 7), firstSequence: 100))
+        for line in vectors.split(whereSeparator: \.isNewline).dropFirst() {
+            let fields = line.split(separator: "\t")
+            let linkID = String(fields[1])
+            let context = Comment(rawValue: String(line))
+            let accepted: Bool
+            switch fields[0] {
+            case "connect":
+                accepted = mesh.connect(linkID: linkID)
+            case "disconnect":
+                mesh.disconnect(linkID: linkID)
+                continue
+            case "offer":
+                let sequence = try #require(Int64(fields[2]))
+                let epoch = try #require(UInt32(fields[3]))
+                let timeMs = try #require(Int64(fields[4]))
+                accepted = mesh.offer(datagram(epoch, sequence, payload: 17), arrivalLocalNanos: timeMs * 1_000_000)
+            case "map":
+                let sequence = try #require(Int64(fields[2]))
+                let epoch = try #require(UInt32(fields[3]))
+                let timeMs = try #require(Int64(fields[4]))
+                let held = try fields[5].split(separator: ",").filter { $0 != "-" }.map { try #require(Int64($0)) }
+                let map = ProgramHaveMap(epoch: epoch, firstSequence: sequence, held: held)
+                accepted = mesh.receiveHaveMap(map.encode(), from: linkID, receivedLocalNanos: timeMs * 1_000_000)
+            case "advance":
+                let sequence = try #require(Int64(fields[2]))
+                accepted = mesh.advanceWindow(startingAt: sequence)
+            case "send":
+                let sequence = try #require(Int64(fields[2]))
+                let deadlineMs = try #require(Int64(fields[3]))
+                let timeMs = try #require(Int64(fields[4]))
+                var calls = 0
+                let sent = mesh.sendRepair(sequence: sequence, to: linkID, nowLocalNanos: timeMs * 1_000_000,
+                                           sendBeforeLocalNanos: deadlineMs * 1_000_000) { packet in
+                    calls += 1
+                    #expect(packet == datagram(7, sequence, payload: 17), context)
+                    return fields[6] != "declined"
+                }
+                #expect(sent == (fields[6] == "sent"), context)
+                #expect(calls == (fields[6] == "blocked" ? 0 : 1), context)
+                continue
+            default:
+                Issue.record("Unknown mesh operation: \(line)")
+                continue
+            }
+            #expect(accepted == (fields[6] == "accept"), context)
+        }
+    }
+
+    @Test func exchangesInventoryAndRepairsOnlyTheMissingProgramFrame() throws {
+        let stream = try stream(epoch: 7)
+        var sender = try #require(ProgramMesh.start(stream: stream, firstSequence: 100))
+        var peer = try #require(ProgramMesh.start(stream: stream, firstSequence: 100))
+        var receiver = try #require(ProgramReceiver.start(stream: stream, firstSequence: 100))
+        let connected = sender.connect(linkID: "peer")
+        #expect(connected)
+        let first = datagram(7, 100, payload: 17)
+        let missing = datagram(7, 101, payload: 34)
+        let local = sender.offer(first, arrivalLocalNanos: 10_000_000)
+        let cached = sender.offer(missing, arrivalLocalNanos: 20_000_000)
+        let peerLocal = peer.offer(first, arrivalLocalNanos: 40_000_000)
+        let clock = ClockEstimate(offsetNanos: 0, uncertaintyNanos: 0)
+        let receivedLocal = receiver.offer(first, arrivalLocalNanos: 40_000_000, clockAtReceipt: clock)
+        #expect(local && cached && peerLocal && receivedLocal)
+        let haveMap = try #require(peer.haveMap())
+        let informed = sender.receiveHaveMap(haveMap, from: "peer", receivedLocalNanos: 60_000_000)
+        #expect(informed)
+        let suppressed = sender.sendRepair(sequence: 100, to: "peer", nowLocalNanos: 80_000_000,
+                                           sendBeforeLocalNanos: 100_000_000) { _ in
+            Issue.record("Peer already holds this frame")
+            return true
+        }
+        #expect(!suppressed)
+        var queued: Data?
+        let sent = sender.sendRepair(sequence: 101, to: "peer", nowLocalNanos: 80_000_000,
+                                     sendBeforeLocalNanos: 100_000_000) {
+            queued = $0
+            return true
+        }
+        #expect(sent && queued == missing)
+        let packet = try #require(queued)
+        let peerRepair = peer.offer(packet, arrivalLocalNanos: 90_000_000)
+        let receivedRepair = receiver.offer(packet, arrivalLocalNanos: 90_000_000, clockAtReceipt: clock)
+        #expect(peerRepair && receivedRepair)
+        let pending = receiver.beginDecode()
+        let firstSlot = try #require(pending)
+        _ = receiver.finishDecode(firstSlot, decoded: false, clock: nil, playableDelayNanos: nil,
+                                  outputLatencyNanos: 0, earliestSubmitNanos: 90_000_000)
+        let repaired = receiver.beginDecode()
+        #expect(repaired?.packet?.payload == Data([34]))
+    }
+
     private func stream(epoch: UInt32) throws -> ProgramStream {
         try #require(ProgramStream.parse([
             "epoch": Int64(epoch), "firstSequence": "90", "opusHead": "4f707573486561640101380180bb0000000000",

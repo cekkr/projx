@@ -21,7 +21,7 @@ class ProgramRelayBuffer private constructor(
 
     fun advanceWindow(startingAt: Long): Boolean = frames.advance(to = startingAt)
 
-    /** A snapshot for a future have-map. All sequences belong to `stream.epoch`. */
+    /** The held sequences in the current window. All belong to `stream.epoch`. */
     fun availableSequences(): List<Long> {
         val first = frames.nextSequence ?: return emptyList()
         val maxOffset = minOf((ProgramFrameBuffer.CAPACITY - 1).toLong(), Long.MAX_VALUE - first)
@@ -29,6 +29,10 @@ class ProgramRelayBuffer private constructor(
             val sequence = first + offset
             sequence.takeIf { frames.packet(at = it) != null }
         }
+    }
+
+    fun haveMap(): ProgramHaveMap? = frames.nextSequence?.let { first ->
+        ProgramHaveMap.create(stream.epoch, first, availableSequences())
     }
 
     /** Called only for a neighbour that still needs this sequence. */

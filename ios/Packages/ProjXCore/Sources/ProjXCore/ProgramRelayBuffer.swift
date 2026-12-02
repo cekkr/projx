@@ -40,7 +40,7 @@ public struct ProgramRelayBuffer: Sendable {
         frames.advance(to: sequence)
     }
 
-    /// A snapshot for a future have-map. All sequences belong to `stream.epoch`.
+    /// The held sequences in the current window. All belong to `stream.epoch`.
     public func availableSequences() -> [Int64] {
         guard let first = frames.nextSequence else { return [] }
         let maxOffset = min(Int64(ProgramFrameBuffer<Receipt>.capacity - 1), Int64.max - first)
@@ -48,6 +48,11 @@ public struct ProgramRelayBuffer: Sendable {
             let sequence = first + offset
             return frames.packet(at: sequence) == nil ? nil : sequence
         }
+    }
+
+    public func haveMap() -> ProgramHaveMap? {
+        guard let first = frames.nextSequence else { return nil }
+        return ProgramHaveMap(epoch: stream.epoch, firstSequence: first, held: availableSequences())
     }
 
     /// Called only for a neighbour that still needs this sequence.

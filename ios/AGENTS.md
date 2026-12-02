@@ -217,6 +217,14 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 [`ProgramRelayBufferTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramRelayBufferTests.swift) runs the [shared relay trace](../docs/program-relay-vectors.tsv) and verifies two in-memory hops into the receiver.
 
+### [`Packages/ProjXCore/Sources/ProjXCore/ProgramHaveMap.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramHaveMap.swift)
+
+Encodes and validates the [54-byte inventory](../docs/PROTOCOL.md#bluetooth-have-map-v1). `has` returns `nil` outside the advertised window. [`ProgramHaveMapTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramHaveMapTests.swift) verifies the shared byte vectors.
+
+### [`Packages/ProjXCore/Sources/ProjXCore/ProgramMesh.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramMesh.swift)
+
+The transport registers links for one stream epoch and synchronously enqueues eligible repairs from the latest inventory. Discard link state on disconnect and create a fresh mesh on epoch change. The relay buffer suite exercises the [shared mesh trace](../docs/program-mesh-vectors.tsv) and an inventory exchange that repairs a gap in `ProgramReceiver`.
+
 ## Commands
 
 Run from the repository root.
@@ -279,7 +287,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
 3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and finalize delivery slots after repair. Wire the decode slots and playback decisions to the Opus decoder and hardware clock. Report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
-5. **The Bluetooth mesh (§10.4).** Connect links to the core's `ProgramRelayBuffer`, exchange have-maps, and add feeder election and the DJ laptop's seed near the booth. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension.
+5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the edges fixed by hand (no white safe areas, light and dark).
 8. **iOS specifics.** `NSLocalNetworkUsageDescription` and Bonjour for LAN mode; the `audio` background mode for playback; App Transport Security needed no exception for the loopback simulator link, but a LAN or cloud helper needs TLS.
