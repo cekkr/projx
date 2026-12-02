@@ -54,6 +54,40 @@ class ProgramReceiverTest {
     }
 
     @Test
+    fun finalizesDueSlotsInOrderUsingReceiptTimes() {
+        val receiver = requireNotNull(ProgramReceiver.start(stream(epoch = 7), firstSequence = 100))
+        val deadline = 2_100_000_000L
+        val deadlines = mapOf(100L to deadline, 101L to deadline + 10, 102L to deadline + 20)
+        assertEquals(0, receiver.finalizeDueDeliverySlots(deadline - 1, deadlines::get))
+        assertTrue(receiver.offer(datagram(7, 100), deadline, clock))
+        assertEquals(1, receiver.finalizeDueDeliverySlots(deadline, deadlines::get))
+        assertEquals(100_000_000L, receiver.deliveryBound().availabilityNanos)
+
+        assertTrue(receiver.offer(datagram(7, 102), deadline + 21, clock))
+        assertEquals(2, receiver.finalizeDueDeliverySlots(deadline + 100, deadlines::get))
+        assertEquals(0, receiver.finalizeDueDeliverySlots(deadline + 100, deadlines::get))
+        assertEquals(103L, receiver.nextDeliverySequence)
+        assertEquals(3, receiver.deliveryBound().frameCount)
+        assertEquals(2, receiver.deliveryBound().missingFrameCount)
+    }
+
+    @Test
+    fun holdsUnmeasurableSlotsAndBoundsCatchup() {
+        val receiver = requireNotNull(ProgramReceiver.start(stream(epoch = 7), firstSequence = 100))
+        val deadline = 2_100_000_000L
+        assertTrue(receiver.offer(datagram(7, 100), deadline - 1, clockAtReceipt = null))
+        assertTrue(receiver.offer(datagram(7, 100), deadline + 1, clock))
+        assertEquals(0, receiver.finalizeDueDeliverySlots(deadline + 1) { deadline })
+        assertEquals(100L, receiver.nextDeliverySequence)
+
+        assertTrue(receiver.restartDelivery(startingAt = 101))
+        assertEquals(300, receiver.finalizeDueDeliverySlots(deadline + 1) { deadline })
+        assertEquals(401L, receiver.nextDeliverySequence)
+        assertEquals(300, receiver.deliveryBound().missingFrameCount)
+        assertEquals(100L, receiver.beginDecode()?.packet?.sequence)
+    }
+
+    @Test
     fun restartsDeliveryWithoutRewindingPlayback() {
         val receiver = requireNotNull(ProgramReceiver.start(stream(epoch = 7), firstSequence = 100))
         assertTrue(receiver.offer(datagram(7, 100, payload = 0x11), 2_030_000_000, clock))
@@ -89,8 +123,8 @@ class ProgramReceiverTest {
         assertEquals(PlaybackGapAction.FADE_IN, finish(receiver, slot)?.action)
         assertNull(finish(receiver, slot))
         assertNull(receiver.beginDecode())
-        assertTrue(receiver.finalizeDeliverySlot(sequence = Long.MAX_VALUE))
-        assertFalse(receiver.finalizeDeliverySlot(sequence = Long.MAX_VALUE))
+        assertEquals(1, receiver.finalizeDueDeliverySlots(Long.MAX_VALUE) { Long.MAX_VALUE })
+        assertEquals(0, receiver.finalizeDueDeliverySlots(Long.MAX_VALUE) { Long.MAX_VALUE })
         assertNull(receiver.nextDeliverySequence)
     }
 

@@ -168,6 +168,14 @@ struct ProgramRelayBufferTests {
                                   outputLatencyNanos: 0, earliestSubmitNanos: 90_000_000)
         let repaired = receiver.beginDecode()
         #expect(repaired?.packet?.payload == Data([34]))
+        let finalized = receiver.finalizeDueDeliverySlots(nowLocalNanos: 100_000_000) {
+            $0 <= 101 ? 100_000_000 : nil
+        }
+        let bound = receiver.deliveryBound()
+        #expect(finalized == 2 && bound.missingFrameCount == 0)
+        #expect(bound.availabilityNanos == 89_000_000)
+        #expect(bound.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: 5_000_000,
+                                       paOutputLatencyNanos: 0) == 124_000_000)
     }
 
     private func stream(epoch: UInt32) throws -> ProgramStream {

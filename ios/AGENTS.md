@@ -207,9 +207,9 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift)
 
-`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDeliverySlot` runs in sequence order after the repair deadline. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock.
+`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock.
 
-[`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) and tests the delivery reset and stale completions.
+[`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) and tests deadline boundaries, unmeasurable receipts, bounded catch-up, delivery reset and stale completions.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift)
 
@@ -223,7 +223,7 @@ Encodes and validates the [54-byte inventory](../docs/PROTOCOL.md#bluetooth-have
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramMesh.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramMesh.swift)
 
-The transport registers links for one stream epoch and synchronously enqueues eligible repairs from the latest inventory. Discard link state on disconnect and create a fresh mesh on epoch change. The relay buffer suite exercises the [shared mesh trace](../docs/program-mesh-vectors.tsv) and an inventory exchange that repairs a gap in `ProgramReceiver`.
+The transport registers links for one stream epoch and synchronously enqueues eligible repairs from the latest inventory. Discard link state on disconnect and create a fresh mesh on epoch change. The relay buffer suite exercises the [shared mesh trace](../docs/program-mesh-vectors.tsv) and an inventory exchange that repairs a gap in `ProgramReceiver` and verifies the resulting delay bound.
 
 ## Commands
 
@@ -285,7 +285,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
-3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and finalize delivery slots after repair. Wire the decode slots and playback decisions to the Opus decoder and hardware clock. Report the resulting window minimum (§10.2).
+3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and supply local repair deadlines to `finalizeDueDeliverySlots`. Wire the decode slots and playback decisions to the Opus decoder and hardware clock. Report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute`. Dedicated acoustic test signals stay offline.

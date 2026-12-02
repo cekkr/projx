@@ -135,6 +135,13 @@ class ProgramRelayBufferTest {
         receiver.finishDecode(firstSlot, decoded = false, clock = null, playableDelayNanos = null,
             outputLatencyNanos = 0, earliestSubmitNanos = 90_000_000)
         assertArrayEquals(byteArrayOf(34), receiver.beginDecode()?.packet?.payload)
+        assertEquals(2, receiver.finalizeDueDeliverySlots(100_000_000) { if (it <= 101) 100_000_000 else null })
+        val bound = receiver.deliveryBound()
+        assertEquals(0, bound.missingFrameCount)
+        assertEquals(89_000_000L, bound.availabilityNanos)
+        assertEquals(124_000_000L, bound.minimumDelayNanos(
+            outputLatencyNanos = 10_000_000, decodeNanos = 5_000_000, paOutputLatencyNanos = 0,
+        ))
     }
 
     private fun stream(epoch: Long): ProgramStream = requireNotNull(ProgramStream.parse(mapOf(

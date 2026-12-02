@@ -15,10 +15,8 @@ class ProgramReceiver private constructor(
     private val playback: ProgramDatagramBuffer,
     private var receipts: ProgramFrameBuffer<DeliveryReceipt>,
 ) {
-    private sealed interface DeliveryReceipt {
-        data object Unmeasured : DeliveryReceipt
-        data class Measured(val nanos: Long) : DeliveryReceipt
-    }
+    private class DeliveryMeasurement(val arrivalLocalNanos: Long, val availabilityNanos: Long)
+    private class DeliveryReceipt(val firstArrivalLocalNanos: Long, val measurement: DeliveryMeasurement?)
 
     private var estimator = DeliveryWindowEstimator()
     private var gaps = PlaybackGapTracker()
@@ -31,19 +29,44 @@ class ProgramReceiver private constructor(
         val packet = ProgramDatagram.parse(datagram) ?: return false
         if (packet.epoch != stream.epoch) return false
         val buffered = playback.offer(packet)
+        val previous = receipts.packet(at = packet.sequence)
+        if (previous?.measurement != null) return buffered
         val availability = DeliveryWindowEstimator.availabilityNanos(packet.captureReferenceNanos, arrivalLocalNanos, clockAtReceipt)
-        val receipt = availability?.let { DeliveryReceipt.Measured(it) } ?: DeliveryReceipt.Unmeasured
-        val recorded = receipts.offer(packet.sequence, receipt) { it == DeliveryReceipt.Unmeasured && availability != null }
+        val receipt = DeliveryReceipt(
+            firstArrivalLocalNanos = previous?.firstArrivalLocalNanos ?: arrivalLocalNanos,
+            measurement = availability?.let { DeliveryMeasurement(arrivalLocalNanos, it) },
+        )
+        val recorded = receipts.offer(packet.sequence, receipt) { availability != null }
         return buffered || recorded
     }
 
     /** Finalizes the expected slot after repair. Repeated, out-of-order and unmeasured slots stay unchanged. */
-    fun finalizeDeliverySlot(sequence: Long): Boolean {
+    fun finalizeDeliverySlot(sequence: Long): Boolean = finalizeDeliverySlot(sequence, receivedByLocalNanos = Long.MAX_VALUE)
+
+    /**
+     * Closes up to one receipt window of due slots in sequence order. Supply deadlines
+     * on the receipt clock, and offer queued receipts through now before calling.
+     */
+    fun finalizeDueDeliverySlots(nowLocalNanos: Long, repairDeadlineLocalNanos: (Long) -> Long?): Int {
+        var finalized = 0
+        while (finalized < ProgramFrameBuffer.CAPACITY) {
+            val sequence = receipts.nextSequence ?: break
+            val deadline = repairDeadlineLocalNanos(sequence) ?: break
+            if (deadline > nowLocalNanos || !finalizeDeliverySlot(sequence, receivedByLocalNanos = deadline)) break
+            finalized++
+        }
+        return finalized
+    }
+
+    private fun finalizeDeliverySlot(sequence: Long, receivedByLocalNanos: Long): Boolean {
         if (sequence != receipts.nextSequence) return false
-        val availability = when (val receipt = receipts.peekNext()) {
-            DeliveryReceipt.Unmeasured -> return false
-            is DeliveryReceipt.Measured -> receipt.nanos
-            null -> null
+        val receipt = receipts.peekNext()
+        val availability = if (receipt != null && receipt.firstArrivalLocalNanos <= receivedByLocalNanos) {
+            val measurement = receipt.measurement ?: return false
+            if (measurement.arrivalLocalNanos > receivedByLocalNanos) return false
+            measurement.availabilityNanos
+        } else {
+            null
         }
         if (!estimator.finalizeFrame(sequence, availability)) return false
         receipts.takeNext()

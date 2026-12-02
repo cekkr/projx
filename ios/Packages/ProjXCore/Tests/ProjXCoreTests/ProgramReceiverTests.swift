@@ -55,6 +55,43 @@ struct ProgramReceiverTests {
         }
     }
 
+    @Test func finalizesDueSlotsInOrderUsingReceiptTimes() throws {
+        var receiver = try #require(ProgramReceiver.start(stream: stream(epoch: 7), firstSequence: 100))
+        let deadline: Int64 = 2_100_000_000
+        let deadlines: [Int64: Int64] = [100: deadline, 101: deadline + 10, 102: deadline + 20]
+        let early = receiver.finalizeDueDeliverySlots(nowLocalNanos: deadline - 1) { deadlines[$0] }
+        let original = receiver.offer(datagram(7, 100), arrivalLocalNanos: deadline, clockAtReceipt: clock)
+        let onTime = receiver.finalizeDueDeliverySlots(nowLocalNanos: deadline) { deadlines[$0] }
+        #expect(early == 0 && original && onTime == 1)
+        #expect(receiver.deliveryBound().availabilityNanos == 100_000_000)
+
+        let late = receiver.offer(datagram(7, 102), arrivalLocalNanos: deadline + 21, clockAtReceipt: clock)
+        let drained = receiver.finalizeDueDeliverySlots(nowLocalNanos: deadline + 100) { deadlines[$0] }
+        let repeated = receiver.finalizeDueDeliverySlots(nowLocalNanos: deadline + 100) { deadlines[$0] }
+        #expect(late && drained == 2 && repeated == 0)
+        #expect(receiver.nextDeliverySequence == 103)
+        #expect(receiver.deliveryBound().frameCount == 3)
+        #expect(receiver.deliveryBound().missingFrameCount == 2)
+    }
+
+    @Test func holdsUnmeasurableSlotsAndBoundsCatchup() throws {
+        var receiver = try #require(ProgramReceiver.start(stream: stream(epoch: 7), firstSequence: 100))
+        let deadline: Int64 = 2_100_000_000
+        let unmeasurable = receiver.offer(datagram(7, 100), arrivalLocalNanos: deadline - 1, clockAtReceipt: nil)
+        let afterDeadline = receiver.offer(datagram(7, 100), arrivalLocalNanos: deadline + 1, clockAtReceipt: clock)
+        let blocked = receiver.finalizeDueDeliverySlots(nowLocalNanos: deadline + 1) { _ in deadline }
+        #expect(unmeasurable && afterDeadline && blocked == 0)
+        #expect(receiver.nextDeliverySequence == 100)
+
+        let restarted = receiver.restartDelivery(startingAt: 101)
+        let drained = receiver.finalizeDueDeliverySlots(nowLocalNanos: deadline + 1) { _ in deadline }
+        #expect(restarted && drained == 300)
+        #expect(receiver.nextDeliverySequence == 401)
+        #expect(receiver.deliveryBound().missingFrameCount == 300)
+        let playback = receiver.beginDecode()
+        #expect(playback?.packet?.sequence == 100)
+    }
+
     @Test func restartsDeliveryWithoutRewindingPlayback() throws {
         var receiver = try #require(ProgramReceiver.start(stream: stream(epoch: 7), firstSequence: 100))
         let original = receiver.offer(datagram(7, 100, payload: 0x11), arrivalLocalNanos: 2_030_000_000, clockAtReceipt: clock)
@@ -101,9 +138,9 @@ struct ProgramReceiverTests {
         #expect(discarded == nil && duplicate == nil)
         #expect(accepted?.action == .fadeIn)
         let exhausted = receiver.beginDecode()
-        let finalized = receiver.finalizeDeliverySlot(sequence: .max)
-        let overrun = receiver.finalizeDeliverySlot(sequence: .max)
-        #expect(exhausted == nil && finalized && !overrun)
+        let finalized = receiver.finalizeDueDeliverySlots(nowLocalNanos: .max) { _ in .max }
+        let overrun = receiver.finalizeDueDeliverySlots(nowLocalNanos: .max) { _ in .max }
+        #expect(exhausted == nil && finalized == 1 && overrun == 0)
         #expect(receiver.nextDeliverySequence == nil)
     }
 

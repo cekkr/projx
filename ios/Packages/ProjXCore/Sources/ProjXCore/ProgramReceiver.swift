@@ -19,9 +19,14 @@ public struct ProgramPlaybackDecision: Sendable, Equatable {
 
 /// Transport-neutral receiver for one announced epoch. Drive it from a serialized control or decode path.
 public struct ProgramReceiver: Sendable {
-    private enum DeliveryReceipt: Sendable {
-        case unmeasured
-        case measured(Int64)
+    private struct DeliveryMeasurement: Sendable {
+        let arrivalLocalNanos: Int64
+        let availabilityNanos: Int64
+    }
+
+    private struct DeliveryReceipt: Sendable {
+        let firstArrivalLocalNanos: Int64
+        let measurement: DeliveryMeasurement?
     }
 
     public let stream: ProgramStream
@@ -51,25 +56,47 @@ public struct ProgramReceiver: Sendable {
     public mutating func offer(_ datagram: Data, arrivalLocalNanos: Int64, clockAtReceipt: ClockEstimate?) -> Bool {
         guard let packet = ProgramDatagram.parse(datagram), packet.epoch == stream.epoch else { return false }
         let buffered = playback.offer(packet)
+        let previous = receipts.packet(at: packet.sequence)
+        if previous?.measurement != nil { return buffered }
         let availability = DeliveryWindowEstimator.availabilityNanos(
             captureReferenceNanos: packet.captureReferenceNanos, arrivalLocalNanos: arrivalLocalNanos, clock: clockAtReceipt
         )
-        let recorded = receipts.offer(sequence: packet.sequence, packet: availability.map(DeliveryReceipt.measured) ?? .unmeasured) {
-            if case .unmeasured = $0 { return availability != nil }
-            return false
-        }
+        let receipt = DeliveryReceipt(
+            firstArrivalLocalNanos: previous?.firstArrivalLocalNanos ?? arrivalLocalNanos,
+            measurement: availability.map { DeliveryMeasurement(arrivalLocalNanos: arrivalLocalNanos, availabilityNanos: $0) }
+        )
+        let recorded = receipts.offer(sequence: packet.sequence, packet: receipt, replacingIf: { _ in availability != nil })
         return buffered || recorded
     }
 
     /// Finalizes the expected slot after repair. Repeated, out-of-order and unmeasured slots stay unchanged.
     @discardableResult
     public mutating func finalizeDeliverySlot(sequence: Int64) -> Bool {
+        finalizeDeliverySlot(sequence: sequence, receivedByLocalNanos: .max)
+    }
+
+    /// Closes up to one receipt window of due slots in sequence order. Supply deadlines
+    /// on the receipt clock, and offer queued receipts through now before calling.
+    @discardableResult
+    public mutating func finalizeDueDeliverySlots(
+        nowLocalNanos: Int64, repairDeadlineLocalNanos: (Int64) -> Int64?
+    ) -> Int {
+        var finalized = 0
+        while finalized < ProgramFrameBuffer<DeliveryReceipt>.capacity,
+              let sequence = receipts.nextSequence,
+              let deadline = repairDeadlineLocalNanos(sequence), deadline <= nowLocalNanos,
+              finalizeDeliverySlot(sequence: sequence, receivedByLocalNanos: deadline) {
+            finalized += 1
+        }
+        return finalized
+    }
+
+    private mutating func finalizeDeliverySlot(sequence: Int64, receivedByLocalNanos deadline: Int64) -> Bool {
         guard sequence == receipts.nextSequence else { return false }
-        let availability: Int64?
-        switch receipts.peekNext() {
-        case .unmeasured: return false
-        case .measured(let nanos): availability = nanos
-        case nil: availability = nil
+        var availability: Int64?
+        if let receipt = receipts.peekNext(), receipt.firstArrivalLocalNanos <= deadline {
+            guard let measurement = receipt.measurement, measurement.arrivalLocalNanos <= deadline else { return false }
+            availability = measurement.availabilityNanos
         }
         guard estimator.finalizeFrame(sequence: sequence, availabilityNanos: availability) else { return false }
         _ = receipts.takeNext()
