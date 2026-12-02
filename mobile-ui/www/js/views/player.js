@@ -35,8 +35,11 @@ export function renderPlayer(root, { party, player }) {
   });
   const hero = h('section', { class: 'hero party-map' }, heroBody, graph.element, mapNote, selection, connectButton);
   const detailList = h('dl', { class: 'details' });
+  const listenButton = h('button', { type: 'button', class: 'secondary' }, 'Hear the simulated venue');
+  const audioStatus = h('p', { class: 'muted', role: 'status' });
+  const audioControls = h('div', {}, listenButton, audioStatus);
   const detailSection = h('section', { class: 'card sound-check', 'aria-label': 'Sound check' },
-    h('h2', {}, 'Sound check'), detailList,
+    h('h2', {}, 'Sound check'), detailList, audioControls,
     h('p', { class: 'muted' }, 'Measured by your phone and the party. Nothing here needs setting.'));
   const setList = h('ul', { class: 'sets' });
   const nearbySection = h('section', {}, h('h2', {}, 'Nearby parties'), setList,
@@ -53,6 +56,7 @@ export function renderPlayer(root, { party, player }) {
   leaveButton.addEventListener('click', () => void leave());
 
   let snapshot = party.snapshot ?? null;
+  let stale = party.stale === true;
   let unsupported = false;
   let pendingCode = null;
   let leaving = false;
@@ -66,6 +70,47 @@ export function renderPlayer(root, { party, player }) {
   let generation = 0;
   let timer;
   let stopped = false;
+  let audioGeneration = 0;
+  let audioTimer;
+  let audioActive = false;
+
+  function resetAudio() {
+    clearTimeout(audioTimer);
+    audioActive = false;
+    listenButton.textContent = 'Hear the simulated venue';
+    audioStatus.textContent = '';
+  }
+
+  function stopAudio() {
+    if (!audioActive) return;
+    ++audioGeneration;
+    resetAudio();
+    void party.stopListening().catch(() => undefined);
+  }
+
+  listenButton.addEventListener('click', async () => {
+    if (audioActive) {
+      stopAudio();
+      return;
+    }
+    if (audioControls.hidden || !party.listen) return;
+    const request = ++audioGeneration;
+    audioActive = true;
+    listenButton.textContent = 'Stop venue audio';
+    audioStatus.textContent = 'Rendering the venue…';
+    try {
+      await party.listen();
+      if (request !== audioGeneration) return;
+      audioStatus.textContent = 'Playing the simulated set with room noise.';
+      audioTimer = setTimeout(resetAudio, 4_000);
+    } catch (error) {
+      if (request !== audioGeneration) return;
+      resetAudio();
+      audioStatus.textContent = describeError(error);
+    }
+  });
+  const stopWhenHidden = () => { if (document.hidden) stopAudio(); };
+  document.addEventListener('visibilitychange', stopWhenHidden);
 
   function revealCode() {
     if (stopped || !codeSection.open) return;
@@ -82,10 +127,14 @@ export function renderPlayer(root, { party, player }) {
     try {
       const next = await party.nearby();
       if (current !== generation || stopped) return;
+      if (snapshot?.joined?.sessionCode !== next.joined?.sessionCode) stopAudio();
       snapshot = next;
+      stale = false;
       status.textContent = '';
     } catch (error) {
       if (current !== generation || stopped) return;
+      stale = true;
+      stopAudio();
       if (error?.code === 'unknown_method') {
         unsupported = true;
         snapshot = null;
@@ -95,7 +144,7 @@ export function renderPlayer(root, { party, player }) {
       status.textContent = describeError(error);
     }
     draw();
-    const autoJoinCode = snapshot && !pendingCode ? describePlayer(snapshot, player).autoJoinCode : null;
+    const autoJoinCode = snapshot && !stale && !pendingCode ? describePlayer(snapshot, player).autoJoinCode : null;
     if (autoJoinCode) {
       void join(autoJoinCode);
     } else {
@@ -130,6 +179,7 @@ export function renderPlayer(root, { party, player }) {
   async function leave() {
     if (stopped || pendingCode || leaving) return;
     leaving = true;
+    stopAudio();
     clearTimeout(timer);
     ++generation;
     draw();
@@ -164,7 +214,7 @@ export function renderPlayer(root, { party, player }) {
     const phase = unsupported ? 'unsupported' : snapshot ? describePlayer(snapshot, player).phase : 'locating';
     const pendingSet = pendingCode && snapshot?.sets.find((set) => set.sessionCode === pendingCode);
     const pendingName = pendingCode ? (pendingSet?.name ?? pendingCode) : null;
-    const nextHeroKey = JSON.stringify([phase, pendingName, player.autoJoin, phase === 'joined' ? snapshot.joined : null]);
+    const nextHeroKey = JSON.stringify([phase, pendingName, player.autoJoin, stale, phase === 'joined' ? snapshot.joined : null]);
     if (nextHeroKey !== heroKey) {
       heroKey = nextHeroKey;
       hero.dataset.phase = pendingName ? 'pending' : phase;
@@ -189,8 +239,10 @@ export function renderPlayer(root, { party, player }) {
     codeForm.querySelector('button').disabled = !!pendingCode || leaving;
     nearbySection.hidden = !!snapshot?.joined || unsupported || !snapshot || snapshot.sets.length === 0;
     codeSection.hidden = unsupported;
-    const rows = snapshot?.joined && !leaving ? detailRows(snapshot.joined.details) : [];
-    detailSection.hidden = rows.length === 0;
+    const details = !stale && !leaving ? snapshot?.joined?.details : null;
+    const rows = detailRows(details);
+    audioControls.hidden = details?.simulatorAudio !== true || !party.listen || !party.stopListening;
+    detailSection.hidden = rows.length === 0 && audioControls.hidden;
     const nextDetailsKey = JSON.stringify(rows);
     if (nextDetailsKey !== detailsKey) {
       detailsKey = nextDetailsKey;
@@ -213,11 +265,11 @@ export function renderPlayer(root, { party, player }) {
           h('p', { class: 'muted' }, "Finding and joining parties nearby isn't in this version of projX yet.")];
       case 'joined': {
         const joined = snapshot.joined;
-        const hint = joined.sync === 'in_sync' ? softerHint(joined.details) : null;
+        const hint = !stale && joined.sync === 'in_sync' ? softerHint(joined.details) : null;
         return [
           h('p', { class: 'eyebrow' }, "You're a speaker at"),
           h('p', { class: 'hero-title' }, joined.name),
-          h('p', { class: 'sync', 'data-sync': joined.sync }, SYNC_LABELS[joined.sync]),
+          h('p', { class: 'sync', 'data-sync': stale ? 'joining' : joined.sync }, stale ? 'Checking party connection…' : SYNC_LABELS[joined.sync]),
           ...(hint ? [h('p', { class: 'hint' }, hint)] : []),
           h('p', { class: 'muted' }, speakerCount(joined.speakerCount)),
         ];
@@ -293,6 +345,8 @@ export function renderPlayer(root, { party, player }) {
     stopped = true;
     ++generation;
     clearTimeout(timer);
+    stopAudio();
+    document.removeEventListener('visibilitychange', stopWhenHidden);
   };
 }
 

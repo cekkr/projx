@@ -64,7 +64,8 @@ Standard embedded workspace. Do not edit it.
     - Paints `pageBackground` (the web UI's `--bg`, light and dark) behind the page, its scroll view, and under it, so the safe areas and a bounce show the page's colour, not white.
     - Loads `BundleSchemeHandler.startURL`.
   - `Coordinator`, which implements `WKScriptMessageHandlerWithReply` and `WKNavigationDelegate`:
-    - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `projx://app` security origin, then returns `router.handle(message.body).envelope`. With a simulator link (debug builds only), `party.*` is forwarded instead (`forward`, `URLSession`, 5 s).
+    - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `projx://app` security origin, then returns `router.handle(message.body).envelope`. With a simulator link (debug builds only), the simulator methods are forwarded instead (`forward`, `URLSession`, 5 s).
+    - `simulator.listen` validates the fixed-length WAV and starts `AVAudioPlayer` in memory. `simulator.stopListening`, joining, leaving, and WebView teardown invalidate outstanding audition requests and stop the clip.
   - `simulatorLink()`: in `#if DEBUG` only, `SimulatorLink.parse` of the `ProjXSimulatorURL` and `ProjXSimulatorDevice` user defaults (launch arguments `-ProjXSimulatorURL … -ProjXSimulatorDevice …`), BRIDGE §5.
     - `webView(_:decidePolicyFor:)` allows only the `projx` scheme.
     - `router` is a `BridgeRouter(platform: "ios", appVersion: CFBundleShortVersionString)`.
@@ -170,7 +171,7 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/SimulatorLink.swift`](Packages/ProjXCore/Sources/ProjXCore/SimulatorLink.swift)
 
-The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)): `parse(url:device:)` (http, `127.0.0.1`/`localhost`/`10.0.2.2`, a port, no path or query; device id `[A-Za-z0-9_-]{1,32}`), `forwards(_:)` (`party.nearby`/`join`/`leave`), `response(fromReply:)` (checked envelope or `invalid_response`), and `unreachable(_:)` (`simulator_unreachable`). Pure; the shell does the request. Mirrors `SimulatorLink.kt`.
+The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)): `parse(url:device:)` (http, `127.0.0.1`/`localhost`/`10.0.2.2`, a port, no path or query; device id `[A-Za-z0-9_-]{1,32}`), `forwards(_:)` (`party.nearby`/`join`/`leave` and `simulator.listen`), `response(fromReply:)` (checked envelope or `invalid_response`), and `unreachable(_:)` (`simulator_unreachable`). Pure; the shell does the request and owns the audition. Mirrors `SimulatorLink.kt`.
 
 - **Tests:** [`SimulatorLinkTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/SimulatorLinkTests.swift).
 

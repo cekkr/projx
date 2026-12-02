@@ -12,10 +12,13 @@ import { describePlayer, normalizeSnapshot } from 'projx-mobile-ui/party';
 import { isSessionCode } from 'projx-node-helper/protocol';
 import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'projx-node-helper/spatial';
 import { measureAmbience, type Ambience } from '../calibration/ambience.ts';
+import { ProgramCapture } from '../calibration/capture.ts';
 import { bandNoiseDb } from '../calibration/render.ts';
 import { oracleCalibration } from '../calibration/oracle.ts';
 import { coarseLocation, runCalibration, type CalibrationOptions, type CalibrationReport } from '../calibration/run.ts';
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
+import { danceLoop } from '../experiments/codec-bench.ts';
+import { waveFile } from '../experiments/metrics.ts';
 import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
 import {
   DEFAULT_ADAPTIVE, DELIVERY_MODES, freezeIntervals, playbackStats, programRun, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
@@ -43,9 +46,13 @@ const SILENCED = new Set(['excluded', 'incoherent', 'infeasible']);
 const TIMINGS: Record<string, 'stage' | 'wavefront' | 'relay'> = { aligned: 'stage', wavefront: 'wavefront', relay: 'relay' };
 /** The program's codec as the phone's screen names it (PROTOCOL §10: Opus; the delivery model's frames). */
 const PROGRAM_CODEC = 'Opus';
+const AUDITION_SECONDS = 4;
+const AUDITION_LEVEL = 0.18;
 
 /** A joined phone's sound check (docs/BRIDGE.md §4 `details`). */
 export interface PhoneDetails {
+  /** The native debug link can audition the simulated booth at this phone. */
+  simulatorAudio?: true;
   playback: { afterStageMs: number; timing: 'stage' | 'wavefront' | 'relay' | null; softerDb: number | null; bandLimited?: boolean } | null;
   delivery: {
     route: 'internet' | 'bluetooth' | 'both' | 'offline'; codec: string; kbps: number; latencyMs: number | null;
@@ -943,7 +950,25 @@ export class Simulation {
       noiseDb: this.#ambienceOf(device).noiseDb,
       speakersHeard: observations ? new Set(observations.map((entry) => entry.emitterId).filter((id) => id !== deviceId)).size : 0,
     };
-    return { playback, delivery, room };
+    return { playback, delivery, room, ...(this.#report ? { simulatorAudio: true } : {}) };
+  }
+
+  /** A finite, rendered monitor at the phone's microphone, with venue noise and the current plans. */
+  #audition(deviceId: string): BridgeReply {
+    const phone = this.#phones.get(deviceId);
+    const device = this.scene.devices.find((entry) => entry.id === deviceId);
+    if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode || !this.#report) {
+      return fail('simulator_audio_unavailable', 'Join the simulated DJ set and wait for Sound check.');
+    }
+    const track = danceLoop(AUDITION_SECONDS, this.scene.seed);
+    const capture = new ProgramCapture(this.scene, this.#options.dsp, track);
+    const copies = capture.copiesAt(device, this.#plannedPlayback());
+    const recording = capture.render(device, copies, 0, track.length, 'phone-audition');
+    const fade = Math.round(this.scene.sampleRate * 0.02);
+    for (let index = 0; index < recording.length; index++) {
+      recording[index]! *= AUDITION_LEVEL * Math.min(1, index / fade, (recording.length - 1 - index) / fade);
+    }
+    return { ok: true, result: { waveBase64: Buffer.from(waveFile(recording, 'pcm16')).toString('base64') } };
   }
 
   /** The room's noise at a phone's microphone, measured with its own loudspeaker silent (calibration/ambience.ts). */
@@ -1032,6 +1057,8 @@ export class Simulation {
       case 'party.leave':
         this.leave(deviceId);
         return { ok: true, result: {} };
+      case 'simulator.listen':
+        return this.#audition(deviceId);
       default:
         return fail('unknown_method', `Unknown method ${String(method)}`);
     }

@@ -17,12 +17,14 @@ import com.projx.core.SimulatorLink
 /** Single activity: a full-screen WebView showing the shared web UI. */
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
+    private lateinit var host: WebAppHost
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         webView = WebView(this)
-        WebAppHost(this, simulatorLink()).attach(webView)
+        host = WebAppHost(this, simulatorLink())
+        host.attach(webView)
         // The page's own background (`--bg` in mobile-ui/www/css/app.css) fills the system bars' area.
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val background = (if (dark) "#0f0e14" else "#f6f5fb").toColorInt()
@@ -83,7 +85,13 @@ class MainActivity : ComponentActivity() {
         webView.saveState(outState)
     }
 
+    override fun onPause() {
+        host.stopSimulatorAudio()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        host.close()
         webView.destroy()
         super.onDestroy()
     }

@@ -1,3 +1,5 @@
+import AVFAudio
+import OSLog
 import ProjXCore
 import SwiftUI
 import WebKit
@@ -49,6 +51,11 @@ struct WebAppView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopSimulatorAudio()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.handlerName)
+    }
+
     /// `--bg` of the shared web UI, light and dark.
     static let pageBackground = UIColor { traits in
         traits.userInterfaceStyle == .dark
@@ -64,6 +71,9 @@ struct WebAppView: UIViewRepresentable {
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         )
         private let simulator: SimulatorLink?
+        private let log = Logger(subsystem: "com.projx.app", category: "simulator")
+        private var audition: AVAudioPlayer?
+        private var auditionRequest = 0
 
         init(simulator: SimulatorLink?) {
             self.simulator = simulator
@@ -80,11 +90,49 @@ struct WebAppView: UIViewRepresentable {
             else {
                 return (nil, "Bridge is only available to the bundled app page")
             }
-            if let simulator, let request = message.body as? [String: Any], let method = request["method"] as? String,
-               SimulatorLink.forwards(method) {
-                return (await forward(method: method, params: request["params"], to: simulator).envelope, nil)
+            if let simulator, let request = message.body as? [String: Any], let method = request["method"] as? String {
+                if method == "simulator.stopListening" {
+                    stopSimulatorAudio()
+                    return (BridgeResponse.success([:]).envelope, nil)
+                }
+                if method == "simulator.listen" {
+                    return (await listen(to: simulator).envelope, nil)
+                }
+                if method == "party.leave" || method == "party.join" {
+                    stopSimulatorAudio()
+                }
+                if SimulatorLink.forwards(method) {
+                    return (await forward(method: method, params: request["params"], to: simulator).envelope, nil)
+                }
             }
             return (router.handle(message.body).envelope, nil)
+        }
+
+        func stopSimulatorAudio() {
+            auditionRequest += 1
+            audition?.stop()
+            audition = nil
+        }
+
+        private func listen(to simulator: SimulatorLink) async -> BridgeResponse {
+            stopSimulatorAudio()
+            let request = auditionRequest
+            let response = await forward(method: "simulator.listen", params: nil, to: simulator)
+            guard request == auditionRequest else {
+                return .failure(code: "simulator_audio_cancelled", message: "Venue audio was stopped.")
+            }
+            guard case .success(let result) = response else { return response }
+            guard let encoded = result["waveBase64"] as? String,
+                  encoded.utf8.count == SimulatorLink.auditionBase64Length,
+                  let wave = Data(base64Encoded: encoded), wave.count == SimulatorLink.auditionWaveBytes,
+                  let player = try? AVAudioPlayer(data: wave), player.duration == 4, player.numberOfChannels == 1,
+                  player.play()
+            else {
+                return .failure(code: "invalid_response", message: "Could not play the venue recording.")
+            }
+            audition = player
+            log.info("Started simulator venue audio (4000 ms)")
+            return .success([:])
         }
 
         /// Asks the venue simulator (debug builds only) and checks its reply.

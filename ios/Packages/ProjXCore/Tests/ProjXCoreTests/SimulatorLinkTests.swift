@@ -20,10 +20,12 @@ struct SimulatorLinkTests {
         #expect(SimulatorLink.parse(url: "http://127.0.0.1:8790", device: nil) == nil)
     }
 
-    @Test func forwardsOnlyPartyMethods() {
+    @Test func forwardsOnlySimulatorMethods() {
         #expect(SimulatorLink.forwards("party.nearby"))
         #expect(SimulatorLink.forwards("party.join"))
         #expect(SimulatorLink.forwards("party.leave"))
+        #expect(SimulatorLink.forwards("simulator.listen"))
+        #expect(!SimulatorLink.forwards("simulator.stopListening"))
         #expect(!SimulatorLink.forwards("app.info"))
         #expect(!SimulatorLink.forwards("alignment.compute"))
     }

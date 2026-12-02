@@ -11,8 +11,13 @@
         headers: { 'content-type': 'application/json' },
         body: json,
       })
-        .then((response) => response.text())
-        .then((text) => port.onmessage?.({ data: text }))
+        .then((response) => response.json())
+        .then((reply) => {
+          // The audition button needs a native audio output.
+          const details = reply.result?.joined?.details;
+          if (details) delete details.simulatorAudio;
+          port.onmessage?.({ data: JSON.stringify(reply) });
+        })
         .catch(() => {
           // No reply: bridge.js times out the call after 10 s, as it would on a device.
         });

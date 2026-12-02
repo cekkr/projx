@@ -15,7 +15,10 @@ data class SimulatorLink(
 ) {
     companion object {
         /** Methods the link answers; every other method stays with [BridgeRouter]. */
-        val FORWARDED_METHODS = setOf("party.nearby", "party.join", "party.leave")
+        val FORWARDED_METHODS = setOf("party.nearby", "party.join", "party.leave", "simulator.listen")
+        /** A four-second, 48 kHz mono PCM16 clip with a 44-byte WAV header. */
+        const val AUDITION_WAVE_BYTES = 44 + 4 * 48_000 * 2
+        const val AUDITION_BASE64_LENGTH = ((AUDITION_WAVE_BYTES + 2) / 3) * 4
 
         /** The development machine as seen from the iOS Simulator (itself) and the Android emulator. */
         val ALLOWED_HOSTS = setOf("127.0.0.1", "localhost", "10.0.2.2")

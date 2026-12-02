@@ -38,14 +38,23 @@ export function spectrumMetrics(dsp: Dsp, pcm: Float32Array): SpectrumMetrics {
     bandRmsDbfs: [...bandPower].map((power) => db(Math.sqrt(power))),
     spectrumDbfs: [...powers].map((power) => db(Math.sqrt(power / Math.max(1, blocks)))) };
 }
-/** Lossless float WAV for offline microphone inspection; never used for live playback timing. */
-export function waveFile(pcm: Float32Array): Uint8Array {
-  const bytes = new Uint8Array(44 + pcm.byteLength), view = new DataView(bytes.buffer);
+/** Mono 48 kHz WAV for offline microphone inspection and debug listening. */
+export function waveFile(pcm: Float32Array, format: 'float' | 'pcm16' = 'float'): Uint8Array {
+  const sampleBytes = format === 'float' ? 4 : 2;
+  const dataBytes = pcm.length * sampleBytes;
+  const bytes = new Uint8Array(44 + dataBytes), view = new DataView(bytes.buffer);
   const label = (at: number, value: string) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
   label(0, 'RIFF'); view.setUint32(4, bytes.length - 8, true); label(8, 'WAVE'); label(12, 'fmt ');
-  view.setUint32(16, 16, true); view.setUint16(20, 3, true); view.setUint16(22, 1, true);
-  view.setUint32(24, PROGRAM_SAMPLE_RATE, true); view.setUint32(28, PROGRAM_SAMPLE_RATE * 4, true);
-  view.setUint16(32, 4, true); view.setUint16(34, 32, true); label(36, 'data'); view.setUint32(40, pcm.byteLength, true);
-  for (let i = 0; i < pcm.length; i++) view.setFloat32(44 + i * 4, pcm[i]!, true);
+  view.setUint32(16, 16, true); view.setUint16(20, format === 'float' ? 3 : 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, PROGRAM_SAMPLE_RATE, true); view.setUint32(28, PROGRAM_SAMPLE_RATE * sampleBytes, true);
+  view.setUint16(32, sampleBytes, true); view.setUint16(34, sampleBytes * 8, true);
+  label(36, 'data'); view.setUint32(40, dataBytes, true);
+  if (format === 'float') {
+    for (let i = 0; i < pcm.length; i++) view.setFloat32(44 + i * sampleBytes, pcm[i]!, true);
+  } else {
+    for (let i = 0; i < pcm.length; i++) {
+      view.setInt16(44 + i * sampleBytes, Math.round(Math.max(-1, Math.min(1, pcm[i]!)) * 32767), true);
+    }
+  }
   return bytes;
 }

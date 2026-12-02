@@ -107,3 +107,35 @@ test('the four phones join the booth party and the PA covers them', async () => 
   }
   assert.equal(delivery!.summary.late, ids.length);
 });
+
+test('a covered phone can audition the noisy DJ set and leaving ends access', async () => {
+  const { simulation, url } = simulator;
+  const phone = ids[0]!;
+  await eventually(() => simulation.details(phone), (details) => details?.simulatorAudio === true);
+  const listen = async () => (await fetch(`${url}api/bridge?device=${phone}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ method: 'simulator.listen' }),
+  })).json() as Promise<{ ok: boolean; result?: { waveBase64: string }; error?: { code: string } }>;
+
+  const reply = await listen();
+  assert.equal(reply.ok, true);
+  const wave = Buffer.from(reply.result!.waveBase64, 'base64');
+  assert.equal(wave.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(wave.readUInt16LE(20), 1, 'integer PCM');
+  assert.equal(wave.readUInt16LE(22), 1, 'mono');
+  assert.equal(wave.readUInt32LE(24), 48_000);
+  assert.equal(wave.length, 44 + 4 * 48_000 * 2);
+  assert.equal(wave.readInt16LE(44), 0);
+  assert.equal(wave.readInt16LE(wave.length - 2), 0);
+  let peak = 0;
+  let energy = 0;
+  for (let offset = 44; offset < wave.length; offset += 2) {
+    const sample = wave.readInt16LE(offset) / 32767;
+    energy += sample * sample;
+    peak = Math.max(peak, Math.abs(sample));
+  }
+  assert.ok(peak <= 0.181 && energy > 0.01, 'bounded, non-silent audio');
+  assert.equal(simulation.details(phone)?.playback, null, 'the monitor does not make the covered speaker play');
+  simulation.leave(phone);
+  assert.equal((await listen()).error?.code, 'simulator_audio_unavailable');
+});

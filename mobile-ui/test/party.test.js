@@ -188,12 +188,27 @@ describe('createPartySource', () => {
       return { location: 'ready', sets: [near], joined: { ...near, sync: 'in_sync' } };
     } });
     await source.nearby();
+    assert.equal(source.stale, false);
     code = 'offline';
     await assert.rejects(source.nearby());
+    assert.equal(source.stale, true);
     assert.equal(source.snapshot.joined.sync, 'in_sync');
+    code = null;
+    await source.nearby();
+    assert.equal(source.stale, false);
     code = 'unknown_method';
     await assert.rejects(source.nearby());
     assert.equal(source.snapshot, null);
+  });
+
+  test('venue audio uses the native debug bridge', async () => {
+    const calls = [];
+    const source = createPartySource({ platform: 'ios', call: async (method) => { calls.push(method); } });
+    await source.listen();
+    await source.stopListening();
+    assert.deepEqual(calls, ['simulator.listen', 'simulator.stopListening']);
+    assert.equal(normalizeSnapshot({ joined: { ...near, details: { simulatorAudio: true } } }).joined.details.simulatorAudio, true);
+    assert.equal(normalizeSnapshot({ joined: { ...near, details: { simulatorAudio: 'yes' } } }).joined.details.simulatorAudio, undefined);
   });
 });
 

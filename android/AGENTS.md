@@ -108,7 +108,8 @@ WebView configuration and the bridge endpoint.
     - Enables WebView debugging only in debuggable builds.
     - Installs `AssetClient`.
     - Requires `WebViewFeature.WEB_MESSAGE_LISTENER`, then registers `WebViewCompat.addWebMessageListener` for `ORIGIN` only. Main-frame messages only.
-  - `handle(json, reply)`: parses the request, routes it through `router.handle(JsonMaps.toMap(...))`, and echoes `id` into the envelope. Unparseable JSON gets a `bad_request` envelope. With a simulator link, `party.*` is forwarded on a background thread (`forward`, `HttpURLConnection`, 5 s) and answered on the main thread.
+  - `handle(json, reply)`: parses the request, routes it through `router.handle(JsonMaps.toMap(...))`, and echoes `id` into the envelope. Unparseable JSON gets a `bad_request` envelope. With a simulator link, simulator methods are forwarded on a background thread (`forward`, `HttpURLConnection`, 5 s) and answered on the main thread.
+  - `simulator.listen` validates the fixed-length WAV and prepares a `MediaPlayer` from an in-memory `MediaDataSource` on the worker. The activity starts it on the main thread and releases it on completion, explicit Stop, party changes, pause, or teardown. A cancelled request releases any player created later.
   - `AssetClient`: `shouldInterceptRequest` serves from `WebViewAssetLoader`. `shouldOverrideUrlLoading` blocks every host except the asset domain.
 - **Common mistakes:**
   - Using `addJavascriptInterface`. It is exposed to every origin and frame; keep `addWebMessageListener` with its origin allow-list.
@@ -210,7 +211,7 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 ### [`core/src/main/kotlin/com/projx/core/SimulatorLink.kt`](core/src/main/kotlin/com/projx/core/SimulatorLink.kt)
 
-The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachable`, as in `SimulatorLink.swift`.
+The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachable`, and the fixed audition WAV size, as in `SimulatorLink.swift`.
 
 - **Tests:** [`SimulatorLinkTest.kt`](core/src/test/kotlin/com/projx/core/SimulatorLinkTest.kt).
 

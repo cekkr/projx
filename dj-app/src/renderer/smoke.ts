@@ -344,6 +344,24 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     cleanupMobile();
     mobileRoot.replaceChildren();
 
+    let rejectPoll!: (error: Error) => void;
+    let listens = 0;
+    let stops = 0;
+    cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: false, declined: new Set() }, party: {
+      preview: false, snapshot: { ...cached, joined: { ...cached.joined, details: { simulatorAudio: true } } },
+      nearby: () => new Promise((_resolve, reject) => { rejectPoll = reject; }), join: async () => {}, leave: async () => {},
+      listen: async () => { listens++; }, stopListening: async () => { stops++; },
+    } });
+    const soundCheck = mobileRoot.querySelector<HTMLElement>('.sound-check')!;
+    soundCheck.querySelector('button')!.click();
+    check(await waitFor(() => soundCheck.textContent!.includes('Playing the simulated set')) && listens === 1,
+      'the simulator Sound check starts an audition through the native bridge');
+    rejectPoll(new Error('Simulator disconnected'));
+    check(await waitFor(() => soundCheck.hidden === true) && stops === 1 && mobileRoot.textContent!.includes('Checking party connection')
+      && !mobileRoot.textContent!.includes('In sync'), 'a failed poll stops venue audio and removes stale playing status');
+    cleanupMobile();
+    mobileRoot.replaceChildren();
+
     cleanupMobile = renderPlayer(mobileRoot, { player: { autoJoin: false, declined: new Set() }, party: {
       preview: false, snapshot: { location: 'ready', sets: [], joined: null },
       nearby: () => new Promise(() => {}), join: async () => {}, leave: async () => {},

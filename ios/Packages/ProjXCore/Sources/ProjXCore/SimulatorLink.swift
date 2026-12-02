@@ -6,7 +6,10 @@ import Foundation
 /// this machine. Pure: the shell does the HTTP request.
 public struct SimulatorLink: Equatable, Sendable {
     /// Methods the link answers; every other method stays with `BridgeRouter`.
-    public static let forwardedMethods: Set<String> = ["party.nearby", "party.join", "party.leave"]
+    public static let forwardedMethods: Set<String> = ["party.nearby", "party.join", "party.leave", "simulator.listen"]
+    /// A four-second, 48 kHz mono PCM16 clip with a 44-byte WAV header.
+    public static let auditionWaveBytes = 44 + 4 * 48_000 * 2
+    public static let auditionBase64Length = ((auditionWaveBytes + 2) / 3) * 4
     /// The development machine as seen from the iOS Simulator (itself) and the Android emulator.
     public static let allowedHosts: Set<String> = ["127.0.0.1", "localhost", "10.0.2.2"]
     public static let maxDeviceIdLength = 32

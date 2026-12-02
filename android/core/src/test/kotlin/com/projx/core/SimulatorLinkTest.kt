@@ -27,10 +27,12 @@ class SimulatorLinkTest {
     }
 
     @Test
-    fun forwardsOnlyPartyMethods() {
+    fun forwardsOnlySimulatorMethods() {
         assertTrue(SimulatorLink.forwards("party.nearby"))
         assertTrue(SimulatorLink.forwards("party.join"))
         assertTrue(SimulatorLink.forwards("party.leave"))
+        assertTrue(SimulatorLink.forwards("simulator.listen"))
+        assertFalse(SimulatorLink.forwards("simulator.stopListening"))
         assertFalse(SimulatorLink.forwards("app.info"))
         assertFalse(SimulatorLink.forwards("alignment.compute"))
     }

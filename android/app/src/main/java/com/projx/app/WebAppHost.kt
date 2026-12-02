@@ -3,8 +3,11 @@ package com.projx.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.media.MediaDataSource
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -38,6 +41,9 @@ class WebAppHost(
 
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private var audition: MediaPlayer? = null
+    private var auditionRequest = 0L
+    private var closed = false
 
     private val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
@@ -78,16 +84,103 @@ class WebAppHost(
         }
         val method = request.opt("method") as? String
         val link = simulator
+        if (link != null && method == "simulator.stopListening") {
+            stopSimulatorAudio()
+            reply(encode(BridgeResponse.Success(emptyMap())))
+            return
+        }
         if (link == null || method == null || !SimulatorLink.forwards(method)) {
             reply(encode(router.handle(JsonMaps.toMap(request))))
             return
         }
         // The simulator link does network I/O: off the main thread, and back to it to reply.
         val body = JSONObject().put("method", method).put("params", request.optJSONObject("params") ?: JSONObject()).toString()
+        if (method == "simulator.listen" || method == "party.join" || method == "party.leave") stopSimulatorAudio()
+        val ticket = auditionRequest
         io.execute {
             val response = forward(link, body)
-            main.post { reply(encode(response)) }
+            if (method == "simulator.listen" && response is BridgeResponse.Success) {
+                val player = prepareAudition(response.result["waveBase64"] as? String)
+                main.post {
+                    if (closed) player?.release()
+                    else reply(encode(startAudition(player, ticket)))
+                }
+            } else {
+                main.post { if (!closed) reply(encode(response)) }
+            }
         }
+    }
+
+    fun stopSimulatorAudio() {
+        auditionRequest++
+        audition?.release()
+        audition = null
+    }
+
+    fun close() {
+        closed = true
+        stopSimulatorAudio()
+        io.shutdownNow()
+    }
+
+    private fun prepareAudition(encoded: String?): MediaPlayer? {
+        if (encoded?.length != SimulatorLink.AUDITION_BASE64_LENGTH) return null
+        val wave = try {
+            Base64.decode(encoded, Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (wave.size != SimulatorLink.AUDITION_WAVE_BYTES) return null
+        val player = MediaPlayer()
+        return try {
+            player.setDataSource(object : MediaDataSource() {
+                override fun getSize() = wave.size.toLong()
+                override fun close() {}
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                    if (position !in 0L until wave.size.toLong()) return -1
+                    val start = position.toInt()
+                    val count = minOf(size, wave.size - start)
+                    wave.copyInto(buffer, offset, start, start + count)
+                    return count
+                }
+            })
+            player.prepare()
+            if (player.duration == 4_000) {
+                player
+            } else {
+                player.release()
+                null
+            }
+        } catch (_: IOException) {
+            player.release()
+            null
+        } catch (_: RuntimeException) {
+            player.release()
+            null
+        }
+    }
+
+    private fun startAudition(player: MediaPlayer?, ticket: Long): BridgeResponse {
+        if (ticket != auditionRequest) {
+            player?.release()
+            return BridgeResponse.Failure("simulator_audio_cancelled", "Venue audio was stopped.")
+        }
+        if (player != null) {
+            try {
+                player.setOnCompletionListener { if (audition === player) stopSimulatorAudio() }
+                player.setOnErrorListener { _, _, _ ->
+                    if (audition === player) stopSimulatorAudio()
+                    true
+                }
+                player.start()
+                audition = player
+                Log.i(TAG, "Started simulator venue audio (4000 ms)")
+                return BridgeResponse.Success(emptyMap())
+            } catch (_: IllegalStateException) {
+                player.release()
+            }
+        }
+        return BridgeResponse.Failure("invalid_response", "Could not play the venue recording.")
     }
 
     private fun forward(link: SimulatorLink, body: String): BridgeResponse = try {

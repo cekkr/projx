@@ -19,6 +19,7 @@ export function createPartySource(bridge, { preview = createPreviewParty } = {})
     leave: () => bridge.call('party.leave'),
   };
   let snapshot = null;
+  let stale = false;
   let generation = 0;
   let request = 0;
   let changing = 0;
@@ -40,15 +41,26 @@ export function createPartySource(bridge, { preview = createPreviewParty } = {})
     preview: browser,
     // Launch-only memory: routing to Settings must not erase the last known party state.
     get snapshot() { return snapshot; },
+    get stale() { return stale; },
+    ...(!browser ? {
+      listen: () => bridge.call('simulator.listen'),
+      stopListening: () => bridge.call('simulator.stopListening'),
+    } : {}),
     async nearby() {
       const current = generation;
       const latest = ++request;
       try {
         const next = normalizeSnapshot(await source.nearby());
-        if (current === generation && latest === request && !changing) snapshot = next;
+        if (current === generation && latest === request && !changing) {
+          snapshot = next;
+          stale = false;
+        }
         return next;
       } catch (error) {
-        if (current === generation && latest === request && !changing && error?.code === 'unknown_method') snapshot = null;
+        if (current === generation && latest === request && !changing) {
+          stale = true;
+          if (error?.code === 'unknown_method') snapshot = null;
+        }
         throw error;
       }
     },
@@ -88,6 +100,7 @@ export function normalizeDetails(value) {
   const number = (n, min = 0, max = Infinity) => Number.isFinite(n) && n >= min && n <= max ? n : null;
   const playback = value?.playback, delivery = value?.delivery, room = value?.room;
   return {
+    ...(value?.simulatorAudio === true ? { simulatorAudio: true } : {}),
     playback: playback && typeof playback === 'object' ? {
       afterStageMs: number(playback.afterStageMs, 0, 60_000),
       timing: TIMINGS.has(playback.timing) ? playback.timing : null,
