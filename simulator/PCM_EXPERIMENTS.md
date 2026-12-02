@@ -81,6 +81,27 @@ The longer pair increased accurate plans under ADC saturation from 1 to 7 and re
 
 All 54 slot profiles failed the modeled leakage and clipping screen. Peak below-20-kHz difference was −15.4 dBFS at a simulated microphone over a 171 ms analysis window. The probes remain offline.
 
+## Passive program timing under capture faults
+
+The booth trial times the PA from the existing program on four simulated phones. It correlates 2.7 s of music and uses the detected band with the lowest reported uncertainty. Each receiver gets a coarse location search window and a sample rate estimate. The simulator scores that band's arrival against the first acoustic path within 10 dB of the strongest, including any error left by clock conversion.
+
+```sh
+npm run experiment:passive-calibration -w projx-simulator -- --music "/path/to/track.mp3" --offset 1200
+```
+
+The 2026-12-02 run used 20:00–20:10 of *The Best of Beethoven - (320 Kbps).mp3* with three seeds and four receivers per scenario. The clean captures used the nominal sample rate. Drifted captures used ±250 and ±350 ppm. The supplied rate estimates undershot the drift magnitude by 40 ppm. Mixed faults combined loudspeaker saturation, brief ADC overload, impulses and 300 Hz–5 kHz interference. The restricted profile used the simulator's speaker response with 120 Hz and 800 Hz cutoffs. The same noise and microphone faults were rendered with the PA silent for each control.
+
+| Scenario | Within 1 ms, raw → corrected | Median absolute error, ms | Worst absolute error, ms |
+| --- | ---: | ---: | ---: |
+| Clean | 12/12 → 12/12 | 0.260 → 0.260 | 0.377 → 0.377 |
+| Clock drift | 9/12 → 12/12 | 0.804 → 0.325 | 1.289 → 0.443 |
+| Drift and mixed faults | 9/12 → 12/12 | 0.861 → 0.327 | 1.279 → 0.446 |
+| Drift, mixed faults and restricted bandwidth | 8/12 → 12/12 | 0.709 → 0.320 | 1.165 → 0.448 |
+
+Every capture with the PA playing returned an arrival in the first excerpt. A second run at 30:00–30:10 brought the drifted scenarios from 25 to 34 arrivals within 1 ms out of 36. It missed one arrival with mixed faults and one with restricted bandwidth. The worst error among arrivals after correction was 0.455 ms. Neither excerpt produced any silent-control detections.
+
+The results describe first-order simulated paths and a PA playing alone. Estimating the rate from device clocks and distinguishing simultaneous copies from several loudspeakers remain open.
+
 ## Verified 2026-09-27
 
 Track: *The Best of Beethoven - (320 Kbps).mp3*, mono downmix from 44.1 kHz. Excerpts 05:00–06:00 (garden, seed 20260927) and 30:00–31:00 (hill, its default seed). Both scenes contain twelve devices, including ten joined phone peers.

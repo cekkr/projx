@@ -128,6 +128,14 @@ export interface HostTiming {
   marginDb: number;
 }
 
+interface HostReference {
+  programLevelDb: number;
+  receiverClockUncertaintyS: number;
+  hostClockUncertaintyS: number;
+  /** Estimated microphone samples per program sample, anchored at the first sample. */
+  sampleRateRatio?: number;
+}
+
 /** A microphone's measurement of the PA, per band, with the truth for scoring. */
 export interface HostCapture {
   id: string;
@@ -384,24 +392,50 @@ export class ProgramCapture {
     return sorted[Math.floor(q * (sorted.length - 1))] ?? 0;
   }
 
+  /** Search and recording bounds given the predicted travel time on the program clock. */
+  static hostWindow(predictedS: number): { lagFromS: number; startS: number; length: number } {
+    const lagFromS = Math.max(0, predictedS - HOST_SEARCH_BEFORE_S);
+    return {
+      lagFromS,
+      startS: PROGRAM_EPOCH_S + lagFromS - GUARD / 48_000,
+      length: HOST_CHUNKS * CHUNK + HOST_WINDOWS * STEP + XCORR_SIZE,
+    };
+  }
+
   /**
    * Calibration: `receiver` times the PA per band from `HOST_CHUNKS` of program, only the PA playing, in
    * the window its coarse position `gps` predicts. With `silent`, the PA does not play (the control).
    */
   timeHost(pa: Device, receiver: Device, gps: { x: number; y: number }, silent = false): Array<HostTiming | undefined> {
     const scene = this.#scene;
-    const fs = scene.sampleRate;
     const c = speedOfSound(scene.estimator.temperatureC);
     const predicted = Math.hypot(gps.x - pa.x, gps.y - pa.y, pa.above - receiver.above) / c;
-    const lagFromS = Math.max(0, predicted - HOST_SEARCH_BEFORE_S);
+    const { lagFromS, startS, length } = ProgramCapture.hostWindow(predicted);
     const copies = silent ? [] : this.copiesAt(receiver, new Map([[pa.id, { delayS: 0, gainDb: 0, timingErrorS: 0 }]]));
-    const length = HOST_CHUNKS * CHUNK + HOST_WINDOWS * STEP + XCORR_SIZE;
-    const recording = this.render(receiver, copies, PROGRAM_EPOCH_S + lagFromS - GUARD / fs, length, silent ? 'host-control' : 'host');
+    const recording = this.render(receiver, copies, startS, length, silent ? 'host-control' : 'host');
+    return this.estimateHost(recording, lagFromS, {
+      programLevelDb: pa.programLevelDb,
+      receiverClockUncertaintyS: receiver.clockUncertaintyS,
+      hostClockUncertaintyS: pa.clockUncertaintyS,
+    });
+  }
+
+  /** Time the known program from a capture anchored at the search window's first sample. */
+  estimateHost(
+    recording: Float32Array,
+    lagFromS: number,
+    { programLevelDb, receiverClockUncertaintyS, hostClockUncertaintyS, sampleRateRatio = 1 }: HostReference,
+  ): Array<HostTiming | undefined> {
+    const fs = this.#scene.sampleRate;
+    const { length } = ProgramCapture.hostWindow(0);
+    if (!(sampleRateRatio >= 0.999 && sampleRateRatio <= 1.001)) throw new RangeError('invalid host capture rate');
+    if (recording.length <= Math.ceil((length - 1) * Math.max(1, sampleRateRatio))) throw new RangeError('incomplete host capture');
+    const samples = sampleRateRatio === 1 ? recording : this.#dsp.warp(recording, sampleRateRatio, 0, length);
     // The program at the PA's nominal level, as the recording's scale sees the known program.
-    const reference = splToDigital(scene, pa.programLevelDb) / this.#rms;
+    const reference = splToDigital(this.#scene, programLevelDb) / this.#rms;
     const found = CENTRES.map((_, band) => {
       const [low, high] = [BAND_EDGES_HZ[band]!, BAND_EDGES_HZ[band + 1]!];
-      const envelope = this.#envelope(recording, HOST_CHUNKS, HOST_WINDOWS, low, high);
+      const envelope = this.#envelope(samples, HOST_CHUNKS, HOST_WINDOWS, low, high);
       const floor = ProgramCapture.#median(envelope);
       const strongest = envelope.reduce((max, value) => Math.max(max, value), 0);
       const ratio = PROGRAM_DETECT_RATIO[band]!;
@@ -413,15 +447,15 @@ export class ProgramCapture {
       // of lags around the peak is enough.
       const lag = Math.round(first.lag);
       const offset = Math.min(Math.max(0, lag - (STEP >> 1)), (HOST_WINDOWS - 1) * STEP);
-      const gain = this.#phat ? this.#envelope(recording, HOST_CHUNKS, 1, low, high, false, offset)[lag - offset]! : first.value;
+      const gain = this.#phat ? this.#envelope(samples, HOST_CHUNKS, 1, low, high, false, offset)[lag - offset]! : first.value;
       // A correlation peak is about one over the bandwidth wide, and a whitened peak's margin over the
       // envelope's median is not an SNR: σ shrinks with the square root of the margin from half the
       // width (the bass bands time to about a millisecond, the upper ones to tens of microseconds).
       const timing = Math.max(TIMING_FLOOR_S, 0.5 / (high - low) / 10 ** (marginDb / 40));
       return {
         propagationS: lagFromS + first.lag / fs,
-        sigmaS: Math.hypot(timing, receiver.clockUncertaintyS, pa.clockUncertaintyS),
-        levelDb: pa.programLevelDb + 20 * Math.log10(Math.max(gain, 1e-12) / reference),
+        sigmaS: Math.hypot(timing, receiverClockUncertaintyS, hostClockUncertaintyS),
+        levelDb: programLevelDb + 20 * Math.log10(Math.max(gain, 1e-12) / reference),
         marginDb,
       };
     });

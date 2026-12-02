@@ -172,6 +172,7 @@ Speaker placement and the per-speaker delay and gain MUST be detected automatica
 - **Temperature:** from the DJ app's configuration or a weather lookup by location, default 20 °C. It enters only through `c(T)`.
 - **Simulator wind experiment:** a linear wind profile lets measurements distinguish a reciprocal range from the directed travel time used by the planner. The comparison uses optional scene inputs and ideal clocks for the directed reports. See [P2P §59.6](P2P_SoundPropagationProtocol.md#596-what-runs-one-way) for the model and validation.
 - **Continuous refinement (later):** re-estimate from the program material itself (cross-correlating the known transmitted audio against the microphone signal) so drift and movement are corrected without new probe sounds.
+  - The offline booth experiment compares the same capture before and after resampling to the program clock with an independently supplied rate estimate. It tests a silent PA as a control and scores propagation against the simulated paths. [Passive program timing](../simulator/PCM_EXPERIMENTS.md#passive-program-timing-under-capture-faults)
 - **Privacy:** microphone audio and precise location are processed on the device that captured them. Only derived values leave the device: delay (ns), distance (m), and a coarse zone identifier. Nothing is recorded or persisted. See the root handbook's privacy principle.
 
 ## 8. Nearby discovery and reach — Planned

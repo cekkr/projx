@@ -1,0 +1,31 @@
+import { readFile } from 'node:fs/promises';
+import { Dsp } from 'projx-dsp';
+import { argument, localProgram } from './local-track.ts';
+import { runPassiveCalibration } from './passive-calibration.ts';
+
+const music = argument('--music', process.env.SIM_MUSIC);
+if (!music) throw new Error('usage: npm run experiment:passive-calibration -w projx-simulator -- --music <file> [--offset <s>]');
+const offset = Number(argument('--offset', '1200'));
+const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
+const program = await localProgram(dsp, music, offset, 10);
+const seeds = [20261202, 20261203, 20261204];
+const trials = seeds.map((seed) => runPassiveCalibration(dsp, program.pcm, seed));
+console.log(`${program.title}. Seeds ${seeds.join(', ')}. Four booth phones per seed.\n`);
+console.log('| Scenario | Rate correction | Accurate / found / total | Median / worst absolute error (ms) | False controls | Clipped samples |');
+console.log('| --- | --- | ---: | ---: | ---: | ---: |');
+for (const [index, { name }] of trials[0]!.entries()) {
+  const receivers = trials.flatMap((trial) => trial[index]!.receivers);
+  for (const mode of ['uncorrected', 'corrected'] as const) {
+    const results = receivers.map((receiver) => receiver[mode]);
+    const arrivals = results.flatMap(({ arrival }) => arrival ? [arrival] : []);
+    const accurate = arrivals.filter(({ within1Ms }) => within1Ms).length;
+    const errors = arrivals.flatMap(({ errorMs }) => errorMs === null ? [] : [errorMs]).sort((a, b) => a - b);
+    const middle = Math.floor(errors.length / 2);
+    const median = errors.length % 2 ? errors[middle] : errors.length
+      ? (errors[middle - 1]! + errors[middle]!) / 2 : undefined;
+    const worst = errors.at(-1);
+    const controls = results.filter(({ falseDetection }) => falseDetection).length;
+    const clipped = receivers.reduce((sum, receiver) => sum + receiver.clipped, 0);
+    console.log(`| ${name} | ${mode} | ${accurate} / ${arrivals.length} / ${receivers.length} | ${median?.toFixed(3) ?? '—'} / ${worst?.toFixed(3) ?? '—'} | ${controls} | ${clipped} |`);
+  }
+}

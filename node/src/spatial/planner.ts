@@ -613,7 +613,14 @@ export class AcousticPlanner {
         continue;
       }
       const firstComponent = origin;
-      const worst = this.#worstSpeakers(participants, nodes, solved.componentOf, coherence, out, options.thinByLevel)
+      const violationsBySpeaker = new Map<number, Violation[]>();
+      for (const violation of coherence.violations) {
+        addToIndex(violationsBySpeaker, violation.first.emitter, violation);
+        if (violation.second.emitter !== violation.first.emitter) {
+          addToIndex(violationsBySpeaker, violation.second.emitter, violation);
+        }
+      }
+      const worst = this.#worstSpeakers(participants, nodes, solved.componentOf, coherence, violationsBySpeaker, out, options.thinByLevel)
         .filter((index) => (exclusionsIn.get(firstComponent[index]!) ?? 0) < exclusionBudget(firstComponent[index]!));
       if (worst.length === 0) {
         break;
@@ -621,7 +628,7 @@ export class AcousticPlanner {
       // Lower the worst speaker of each separate conflict before excluding it: it keeps playing, masked
       // where it conflicts (P2P §57.4). Only a component's worst that cannot be lowered any further is
       // excluded (one per component per pass); the others wait for a later pass.
-      const lowered = options.thinByLevel ? worst.filter((index) => this.#thin(index, coherence.violations, observations, gains, gains)) : [];
+      const lowered = options.thinByLevel ? this.#lowerWorst(worst, violationsBySpeaker, observations, gains) : [];
       for (const index of lowered) thinned.add(index);
       const excludedIn = new Set<number>();
       for (const index of worst.filter((entry) => !lowered.includes(entry))) {
@@ -956,7 +963,7 @@ export class AcousticPlanner {
     const byPoint = new Map<number, WeightedObservation[]>();
     for (const observation of observations) {
       if (observation.effective > 0) {
-        byPoint.set(observation.point, [...(byPoint.get(observation.point) ?? []), observation]);
+        addToIndex(byPoint, observation.point, observation);
       }
     }
     // Speakers incoherent against another speaker at their own microphone, per band: never attenuated
@@ -1200,7 +1207,7 @@ export class AcousticPlanner {
     const byPoint = new Map<number, WeightedObservation[]>();
     for (const observation of observations) {
       if (observation.emitter === hostIndex) hostAt.set(observation.point, observation);
-      if (observation.playing && observation.effective > 0) byPoint.set(observation.point, [...(byPoint.get(observation.point) ?? []), observation]);
+      if (observation.playing && observation.effective > 0) addToIndex(byPoint, observation.point, observation);
     }
     const target = minRelevance * 10 ** (-maskMarginDb / 20);
     const cuts = new Map<string, Cut>();
@@ -1235,25 +1242,34 @@ export class AcousticPlanner {
    * Thinning by level (P2P §57.4): the worst speaker of an incoherent component is lowered, in every
    * band where it fails a pair, until it is masked at each failing point (its own microphone included:
    * its listeners then hear the neighbour it conflicted with). It keeps playing; its last band stays at
-   * −24 dB. Returns false when nothing can come down any more (then it is excluded).
+   * −24 dB. Returns the speakers whose gains came down.
    */
-  #thin(index: number, violations: readonly Violation[], observations: readonly WeightedObservation[], gains: Gains, effective: Gains): boolean {
+  #lowerWorst(
+    worst: readonly number[],
+    violationsBySpeaker: ReadonlyMap<number, readonly Violation[]>,
+    observations: readonly WeightedObservation[],
+    gains: Gains,
+  ): number[] {
     const { minRelevance, maskMarginDb } = this.#options;
     const target = minRelevance * 10 ** (-maskMarginDb / 20);
     const byPoint = new Map<number, WeightedObservation[]>();
     for (const observation of observations) {
-      if (observation.playing && observation.effective > 0) byPoint.set(observation.point, [...(byPoint.get(observation.point) ?? []), observation]);
+      if (observation.playing && observation.effective > 0) addToIndex(byPoint, observation.point, observation);
     }
-    const cuts = new Map<string, Cut>();
-    for (const violation of violations) {
-      const mine = violation.first.emitter === index ? violation.first : violation.second.emitter === index ? violation.second : undefined;
-      if (!mine) {
-        continue;
+    return worst.filter((index) => {
+      const cuts = new Map<string, Cut>();
+      for (const violation of violationsBySpeaker.get(index)!) {
+        const mine = violation.first.emitter === index ? violation.first : violation.second;
+        let others = 0;
+        for (const observation of byPoint.get(violation.point) ?? []) {
+          if (observation.emitter !== index) {
+            others = Math.max(others, observation.relevance * gains[observation.emitter]![observation.band]!);
+          }
+        }
+        recordCut(cuts, index, violation.band, Math.min(gains[index]![violation.band]!, (target * others) / mine.relevance));
       }
-      const others = Math.max(0, ...(byPoint.get(violation.point) ?? []).filter((o) => o.emitter !== index).map((o) => o.relevance * effective[o.emitter]![o.band]!));
-      recordCut(cuts, index, violation.band, Math.min(gains[index]![violation.band]!, (target * others) / mine.relevance));
-    }
-    return applyCuts(cuts.values(), gains, true);
+      return applyCuts(cuts.values(), gains, true);
+    });
   }
 
   /**
@@ -1535,7 +1551,7 @@ export class AcousticPlanner {
     const byPoint = new Map<number, WeightedObservation[]>();
     for (const observation of observations) {
       if (observation.counts && delays[observation.emitter] !== undefined) {
-        byPoint.set(observation.point, [...(byPoint.get(observation.point) ?? []), observation]);
+        addToIndex(byPoint, observation.point, observation);
       }
     }
     const violation = new Map<number, number>();
@@ -1591,6 +1607,7 @@ export class AcousticPlanner {
     nodes: readonly GraphNode[],
     componentOf: readonly number[],
     coherence: Coherence,
+    violationsBySpeaker: ReadonlyMap<number, readonly Violation[]>,
     out: ReadonlySet<number>,
     separate: boolean,
   ): number[] {
@@ -1613,7 +1630,7 @@ export class AcousticPlanner {
       } else if (!separate || speakers.has(index)) {
         continue;
       }
-      const mine = coherence.violations.filter((entry) => entry.first.emitter === index || entry.second.emitter === index);
+      const mine = violationsBySpeaker.get(index)!;
       const overlaps = mine.some((entry) => points.has(entry.point) || speakers.has(entry.first.emitter) || speakers.has(entry.second.emitter));
       if (overlaps && chosen.some((other) => componentOf[other] === component)) continue;
       chosen.push(index);
@@ -1658,6 +1675,12 @@ interface Cut {
   emitter: number;
   band: number;
   gain: number;
+}
+
+function addToIndex<T>(index: Map<number, T[]>, key: number, entry: T): void {
+  const entries = index.get(key);
+  if (entries) entries.push(entry);
+  else index.set(key, [entry]);
 }
 
 /** Keeps the deepest cut per (speaker, band). */

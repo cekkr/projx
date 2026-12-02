@@ -59,8 +59,8 @@ export function agreeOnArrival(estimates: ReadonlyArray<number | null>): number 
   return valid.reduce((sum, value) => sum + value, 0) / valid.length;
 }
 
-/** Paired seeded interference is applied consistently to captures with and without announces. */
-function disturbance(kind: StressCase, seed: number, mixRms: number) {
+/** Paired seeded interference is applied consistently to captures with and without the source. */
+export function calibrationDisturbance(kind: StressCase, seed: number, mixRms: number, band: { lowHz: number; highHz: number } = BAND) {
   return (request: MixRequest, input: Float32Array) => {
     const random = mulberry32(hashSeed(`${request.receiver.id}:${request.windowStartS}`, seed));
     if (kind === 'adc-saturation' || kind === 'mixed') {
@@ -78,7 +78,7 @@ function disturbance(kind: StressCase, seed: number, mixRms: number) {
       }
     }
     if (kind === 'interference' || kind === 'mixed') {
-      const hz = BAND.lowHz + (BAND.highHz - BAND.lowHz) * random();
+      const hz = band.lowHz + (band.highHz - band.lowHz) * random();
       const phase = 2 * Math.PI * random();
       const start = Math.round((0.04 + 0.09 * random()) * FS);
       const length = Math.round((0.08 + 0.14 * random()) * FS);
@@ -172,7 +172,7 @@ export function runCalibrationStress(dsp: Dsp, seed: number, cases: readonly Str
     const key = hashSeed(kind, seed);
     const random = mulberry32(key);
     pa.speaker.drive = kind === 'speaker-saturation' || kind === 'mixed' ? 4 + 8 * random() : originalDrive;
-    const renderer = new ProgramRenderer(scene, dsp, music, { disturbMicrophone: disturbance(kind, key, splToDigital(scene, 65)) });
+    const renderer = new ProgramRenderer(scene, dsp, music, { disturbMicrophone: calibrationDisturbance(kind, key, splToDigital(scene, 65)) });
     const render = (receiver: Device, attempt: number, slot?: Slot) => {
       const windowStartS = attempt * SLOT_S;
       return renderer.render(scene, { receiver, windowStartS, length: WINDOW_SAMPLES,

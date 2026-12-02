@@ -805,19 +805,22 @@ describe('AcousticPlanner', () => {
     assert.deepEqual(states(planner), { dj: 'aligned', A: 'aligned', B: 'aligned' });
   });
 
-  /** Two pairs of friends far apart, both hearing the PA: two separate conflicts in one component. */
-  function twoPairs(options: Partial<PlannerOptions> = {}): AcousticPlanner {
+  /** Pairs of friends far apart, all hearing the PA and connected through it. */
+  function friendPairs(pairs: ReadonlyArray<readonly [string, string]>, options: Partial<PlannerOptions> = {}): AcousticPlanner {
     const planner = new AcousticPlanner(options);
     planner.addMember('dj', 'host');
     planner.report('dj', reportOf([], window(0)), 0);
-    for (const id of ['A', 'B', 'C', 'D']) planner.addMember(id, 'speaker');
+    for (const pair of pairs) for (const id of pair) planner.addMember(id, 'speaker');
     const other = (peerId: string) => ({ ...observe(peerId, 3 * MS), relevance: 0.5 });
-    planner.report('A', reportOf([observe('dj', 20 * MS), observe('A', 300_000), other('B')]), 0);
-    planner.report('B', reportOf([observe('dj', 20 * MS), observe('B', 300_000), other('A')]), 0);
-    planner.report('C', reportOf([observe('dj', 40 * MS), observe('C', 300_000), other('D')]), 0);
-    planner.report('D', reportOf([observe('dj', 40 * MS), observe('D', 300_000), other('C')]), 0);
+    for (const [index, [first, second]] of pairs.entries()) {
+      const front = (index + 1) * 20 * MS;
+      planner.report(first, reportOf([observe('dj', front), observe(first, 300_000), other(second)]), 0);
+      planner.report(second, reportOf([observe('dj', front), observe(second, 300_000), other(first)]), 0);
+    }
     return planner;
   }
+
+  const twoPairs = (options?: Partial<PlannerOptions>) => friendPairs([['A', 'B'], ['C', 'D']], options);
 
   test('separate conflicts in one component are each lowered, as a single conflict is (P2P §57.4)', () => {
     const planner = twoPairs();
@@ -828,6 +831,22 @@ describe('AcousticPlanner', () => {
     assert.deepEqual(plans.get('D')!.bandGainDb, [0, 0, 0, -13.1, 0, 0]);
     assert.deepEqual(plans.get('C')!.bandGainDb, [0, 0, 0, -7.1, 0, 0]);
     assert.deepEqual(states(planner), { dj: 'aligned', A: 'aligned', B: 'aligned', C: 'aligned', D: 'aligned' });
+  });
+
+  test('lowering many independent conflicts keeps the plans of each individual pair', () => {
+    const pairs = Array.from({ length: 24 }, (_, i) => [`A${i}`, `B${i}`] as const);
+    const planner = friendPairs(pairs);
+    const plans = planner.solve(0);
+    assert.equal(plans.size, 49);
+    const reference = friendPairs([['A', 'B']]).solve(0);
+    for (const [index, pair] of pairs.entries()) {
+      for (const [participant, id] of pair.entries()) {
+        const single = reference.get(participant === 0 ? 'A' : 'B')!;
+        const plan = plans.get(id)!;
+        assert.deepEqual(plan.bandGainDb, single.bandGainDb);
+        assert.equal(plan.delayNanos, single.delayNanos + index * 20 * MS);
+      }
+    }
   });
 
   test('the exclusion budget is at least maxExclusions, and a share of the component\'s speakers', () => {
