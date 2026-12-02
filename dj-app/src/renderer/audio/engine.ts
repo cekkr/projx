@@ -1,9 +1,9 @@
 // Owns the AudioContext, the analyzer worklet and every capture source (input devices and test tones).
 // Each source gets its own analyzer node; analysis frames are delivered to subscribers.
 
-import { DEFAULT_TRANSITION_LIMITS, minimumTransitionNanos } from 'projx-node-helper/spatial';
 import type { DjClockReply } from '../../shared/ipc.ts';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
+import { DjSetDelay } from './dj-set-delay.ts';
 import { captureOutputClock, ProgramOutputClock, type OutputClock } from './output-clock.ts';
 import { tapProgram, type ProgramPacket } from './program-encoder.ts';
 
@@ -32,9 +32,6 @@ interface ActiveSource extends CaptureSource {
   output: AudioNode;
 }
 
-/** Points per ramp curve: the quintic is smooth, so the audio graph's linear interpolation between them is exact to µs. */
-const RAMP_POINTS = 512;
-
 /**
  * The DJ set through this computer (docs/PROTOCOL.md §10.7): every source mixed and delayed to the
  * output, the delay moved only along §9.6's quintic ramps, never written as a jump.
@@ -42,9 +39,7 @@ const RAMP_POINTS = 512;
 interface DjSetOutput {
   mix: GainNode;
   delay: DelayNode;
-  /** Where its delay is heading, and when (context time) the ramp there ends. */
-  targetS: number;
-  rampEndS: number;
+  timing: DjSetDelay;
   stopProgram?: () => void;
 }
 
@@ -214,7 +209,8 @@ export class AudioEngine {
     const clock = sample && ProgramOutputClock.start(sample);
     if (!clock || set !== this.#djSet) throw new Error('The LAN output clock is unavailable');
     if (set.stopProgram) throw new Error('The program is already being encoded');
-    const disconnect = tapProgram(set.mix, this.#sink!, clock, readClock, onPacket, (error) => {
+    set.timing.discardBefore(set.mix.context.currentTime);
+    const disconnect = tapProgram(set.mix, this.#sink!, set.timing, clock, readClock, onPacket, (error) => {
       set.stopProgram = undefined;
       onError(error);
     });
@@ -250,7 +246,7 @@ export class AudioEngine {
     const delay = new DelayNode(context, { maxDelayTime: Math.max(0.05, maxDelayS + 0.05), delayTime: 0 });
     mix.connect(delay).connect(context.destination);
     for (const source of this.#sources.values()) source.output.connect(mix);
-    this.#djSet = { mix, delay, targetS: 0, rampEndS: context.currentTime };
+    this.#djSet = { mix, delay, timing: new DjSetDelay(context.currentTime) };
   }
 
   /**
@@ -263,20 +259,8 @@ export class AudioEngine {
     const set = this.#djSet;
     const context = this.#context;
     if (!set || !context) return null;
-    const from = set.targetS;
-    const delta = Math.min(targetS, set.delay.delayTime.maxValue) - from;
-    if (delta === 0) return set.rampEndS;
-    const durationS = minimumTransitionNanos(Math.round(delta * 1e9), DEFAULT_TRANSITION_LIMITS) / 1e9;
-    const startS = Math.max(context.currentTime + 0.01, set.rampEndS);
-    const curve = new Float32Array(RAMP_POINTS + 1);
-    for (let i = 0; i <= RAMP_POINTS; i++) {
-      const v = i / RAMP_POINTS;
-      curve[i] = from + delta * v * v * v * (10 + v * (-15 + 6 * v));
-    }
-    set.delay.delayTime.setValueCurveAtTime(curve, startS, durationS);
-    set.targetS = from + delta;
-    set.rampEndS = startS + durationS;
-    return set.rampEndS;
+    if (!set.stopProgram) set.timing.discardBefore(context.currentTime);
+    return set.timing.rampTo(set.delay.delayTime, targetS, context.currentTime);
   }
 
   /** The DJ set's delay now (it may be ramping), seconds; null when it does not play through this computer. */

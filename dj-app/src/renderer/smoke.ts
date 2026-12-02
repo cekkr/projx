@@ -7,6 +7,7 @@ import type { DjApi, SmokeReport, PartyStatus } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
 import { createProgramBuffer, PROGRAM_FRAME_US, ProgramBufferWriter, type ProgramEncoderMessage } from './audio/program-buffer.ts';
 import type { ProgramPacket } from './audio/program-encoder.ts';
+import { DjSetDelay } from './audio/dj-set-delay.ts';
 import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
@@ -65,12 +66,12 @@ async function decodeProgramRms(packets: readonly ProgramPacket[], epoch: number
   try {
     decoder.configure(config);
     for (const packet of packets) {
-      // Exercise the transport format with distinct timing inputs. These offsets are test data.
+      // Capture and acoustic latency are fixture values. The delayed hardware position is live.
       const frame = {
         epoch,
         sequence: BigInt(packet.sequence),
         captureReferenceNanos: packet.referenceNanos - 15_000_000n,
-        presentationReferenceNanos: packet.referenceNanos + 100_000_000n,
+        presentationReferenceNanos: packet.outputReferenceNanos + 15_000_000n,
         payload: packet.payload,
       };
       const wire = encodeProgramDatagram(frame);
@@ -90,6 +91,33 @@ async function decodeProgramRms(packets: readonly ProgramPacket[], epoch: number
   } finally {
     if (decoder.state !== 'closed') decoder.close();
   }
+}
+
+async function checkRenderedPaDelay(): Promise<number> {
+  const rate = 48_000;
+  const context = new OfflineAudioContext(1, 15 * rate, rate);
+  const timing = new DjSetDelay(0);
+  const delay = new DelayNode(context, { maxDelayTime: 0.05, delayTime: 0 });
+  timing.rampTo(delay.delayTime, 0.004, 0.1);
+  timing.rampTo(delay.delayTime, 0.001, 1);
+  const source = context.createBufferSource();
+  source.buffer = context.createBuffer(1, context.length, rate);
+  const inputTimes = [0.05, 2, 4, 6, 8, 10, 12, 14];
+  for (const inputS of inputTimes) source.buffer.getChannelData(0)[Math.round(inputS * rate)] = 1;
+  source.connect(delay).connect(context.destination);
+  source.start();
+  const samples = (await context.startRendering()).getChannelData(0);
+  let worstError = 0;
+  for (const inputS of inputTimes) {
+    let peak = Math.round(inputS * rate);
+    for (let i = peak + 1; i <= (inputS + 0.01) * rate; i++) {
+      if (samples[i]! > samples[peak]!) peak = i;
+    }
+    if (samples[peak]! < 0.45) throw new Error('The rendered PA impulse is missing');
+    const expected = (inputS + Number(timing.stampDelayNanos(inputS)) / 1e9) * rate;
+    worstError = Math.max(worstError, Math.abs(peak - expected));
+  }
+  return worstError;
 }
 
 async function announceProgramStream(api: DjApi, hostPeerId: string, packet: Pick<ProgramPacket, 'sequence' | 'decoderConfig'>): Promise<number> {
@@ -402,6 +430,8 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     const now = engine.djSetDelayS ?? -1;
     check(Math.abs(rampEnd - startedAt - expectedS) < 0.1 && now >= 0 && now < 0.001,
       `DJ set through this computer: ramp to 145 ms over ${(rampEnd - startedAt).toFixed(1)} s (§9.6 limit ${expectedS.toFixed(1)} s), ${(now * 1000).toFixed(4)} ms after 0.2 s`);
+    const renderedError = await checkRenderedPaDelay();
+    check(renderedError <= 1, `PA timestamp agrees with Chromium's rendered delay to ${renderedError.toFixed(3)} samples`);
     await engine.setDjSet(null);
     const enabling = engine.setDjSet(0.3);
     await engine.setDjSet(null);
@@ -449,6 +479,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
         return api.clock.probe();
       };
       await engine.startProgramEncoding(probe, (packet) => packets.push(packet), (error) => { encoderError = error; });
+      engine.rampDjSet(0.004);
       if (!await waitFor(() => packets.length >= 16 || encoderError !== undefined) || encoderError) {
         throw encoderError ?? new Error('No Opus packets from the PA mix');
       }
@@ -472,10 +503,17 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
         const previous = packets[index - 1]!;
         const sequenceStep = BigInt(packet.sequence - previous.sequence);
         const stampStep = packet.referenceNanos - previous.referenceNanos;
-        return sequenceStep > 0n && stampStep >= sequenceStep * 9_990_000n && stampStep <= sequenceStep * 10_010_000n;
+        const outputStep = packet.outputReferenceNanos - previous.outputReferenceNanos;
+        return sequenceStep > 0n && stampStep >= sequenceStep * 9_990_000n && stampStep <= sequenceStep * 10_010_000n
+          && outputStep >= sequenceStep * 9_979_000n && outputStep <= sequenceStep * 10_021_000n;
       });
+      const last = packets.at(-1)!;
+      const realizedDelay = last.outputReferenceNanos - last.referenceNanos;
       check(refreshed && encoderClockProbes >= 25 && continuous,
         `PA clock stayed continuous past its initial anchor horizon (${packets.length} packets, ${encoderClockProbes} IPC probes)`);
+      check(batch[0]!.outputReferenceNanos - batch[0]!.referenceNanos < 10_000n
+        && realizedDelay >= 3_996_000n && realizedDelay <= 4_004_000n,
+      `live Opus packets tracked the PA's look-ahead ramp to ${(Number(realizedDelay) / 1e6).toFixed(3)} ms`);
       const stopped = await api.party.stop();
       check(stopped.state === 'idle', `party stopped (${stopped.state})`);
       check(await waitFor(() => !document.body.textContent!.includes('DJ audio clock linked') && engine.djSetDelayS === null),

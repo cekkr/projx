@@ -56,15 +56,15 @@ test('stamps the undelayed program grid with signed nanoseconds and preserves se
     contextNanos: 125_000_001n, referenceNanos: 3_000_000n, ipcUncertaintyNanos: 250_000n, outputLatencyS: 0.034,
   };
   const clock = ProgramOutputClock.start(anchor)!;
-  assert.equal(clock.referenceNanos(12), -2_000_001n);
-  assert.equal(clock.referenceNanos(15), 27_999_999n);
-  assert.equal(clock.referenceNanos(12.5), undefined);
-  assert.equal(clock.referenceNanos(14), undefined);
-  assert.equal(clock.referenceNanos(15), undefined);
-  assert.equal(clock.referenceNanos(-1), undefined);
-  assert.equal(clock.referenceNanos(Number.MAX_SAFE_INTEGER), undefined);
+  assert.equal(clock.stamp(12)?.referenceNanos, -2_000_001n);
+  assert.equal(clock.stamp(15)?.referenceNanos, 27_999_999n);
+  assert.equal(clock.stamp(12.5)?.referenceNanos, undefined);
+  assert.equal(clock.stamp(14)?.referenceNanos, undefined);
+  assert.equal(clock.stamp(15)?.referenceNanos, undefined);
+  assert.equal(clock.stamp(-1)?.referenceNanos, undefined);
+  assert.equal(clock.stamp(Number.MAX_SAFE_INTEGER)?.referenceNanos, undefined);
   const atLimit = ProgramOutputClock.start({ ...anchor, referenceNanos: (1n << 63n) - 1n })!;
-  assert.equal(atLimit.referenceNanos(13), undefined);
+  assert.equal(atLimit.stamp(13)?.referenceNanos, undefined);
 });
 
 const GRID_NANOS = 10_000_000n;
@@ -90,7 +90,7 @@ test('tracks a fast or slow clock over 15 minutes without stepping the packet ti
         assert.ok(clock.refresh(programAnchor(sequence, driftPpm, jitter[(sequence / 200) % jitter.length]!)));
       }
       if (sequence % 137 === 0) continue; // An encoder overrun skips a grid position.
-      const current = clock.referenceNanos(sequence);
+      const current = clock.stamp(sequence)?.referenceNanos;
       assert.notEqual(current, undefined);
       const nominalStep = BigInt(sequence - lastSequence) * GRID_NANOS;
       assert.ok(current! - last >= nominalStep * 999n / 1_000n && current! - last <= nominalStep * 1_001n / 1_000n);
@@ -115,11 +115,11 @@ test('rejects broken anchors and stops extrapolating beyond the last trusted obs
   assert.equal(clock.refresh({ ...programAnchor(200), referenceNanos: initial.referenceNanos - 1n }), false);
   assert.equal(clock.refresh(programAnchor(200, 0n, 25_000_000n)), false);
   assert.equal(clock.refresh({ ...programAnchor(400), ipcUncertaintyNanos: 2_000_001n }), false);
-  assert.equal(clock.referenceNanos(800), REF_ORIGIN + 8_000_000_000n);
-  assert.equal(clock.referenceNanos(801), undefined);
+  assert.equal(clock.stamp(800)?.referenceNanos, REF_ORIGIN + 8_000_000_000n);
+  assert.equal(clock.stamp(801)?.referenceNanos, undefined);
   assert.equal(clock.refresh(programAnchor(600)), true);
   assert.equal(clock.refresh(programAnchor(500)), false);
-  assert.equal(clock.referenceNanos(801), REF_ORIGIN + 8_010_000_000n);
+  assert.equal(clock.stamp(801)?.referenceNanos, REF_ORIGIN + 8_010_000_000n);
 });
 
 test('does not track a sustained clock rate outside the correction range', () => {
@@ -128,5 +128,32 @@ test('does not track a sustained clock rate outside the correction range', () =>
   assert.equal(clock.refresh(programAnchor(400, 1_500n)), true);
   assert.equal(clock.refresh(programAnchor(600, 1_500n)), false);
   assert.equal(clock.refresh(programAnchor(800, 1_500n)), false);
-  assert.equal(clock.referenceNanos(1_201), undefined);
+  assert.equal(clock.stamp(1_201)?.referenceNanos, undefined);
+});
+
+test('keeps both positions on a continuous mapping when the rate changes inside the PA look-ahead', () => {
+  const clock = ProgramOutputClock.start(programAnchor(0))!;
+  const delayNanos = 500_000_000n;
+  assert.deepEqual(clock.stamp(200, delayNanos), {
+    referenceNanos: REF_ORIGIN + 2_000_000_000n,
+    outputReferenceNanos: REF_ORIGIN + 2_500_000_000n,
+  });
+  assert.ok(clock.refresh(programAnchor(200, 400n)));
+  assert.deepEqual(clock.stamp(201, delayNanos), {
+    referenceNanos: REF_ORIGIN + 2_010_000_000n,
+    outputReferenceNanos: REF_ORIGIN + 2_510_001_000n,
+  });
+  assert.equal(clock.stamp(249, delayNanos)?.referenceNanos, REF_ORIGIN + 2_490_000_000n);
+  assert.equal(clock.stamp(250, delayNanos)?.referenceNanos, REF_ORIGIN + 2_500_000_000n);
+  assert.equal(clock.stamp(251, delayNanos)?.referenceNanos, REF_ORIGIN + 2_510_001_000n);
+});
+
+test('rejects invalid or unrepresentable delayed positions without consuming the frame', () => {
+  const clock = ProgramOutputClock.start({ ...programAnchor(0), referenceNanos: (1n << 63n) - 25_000_001n })!;
+  assert.equal(clock.stamp(1, -1n), undefined);
+  assert.equal(clock.stamp(1, 25_000_000n), undefined);
+  assert.equal(clock.stamp(1, 8_000_000_000n), undefined);
+  assert.notEqual(clock.stamp(1, 14_000_000n), undefined);
+  assert.equal(clock.stamp(2, 0n), undefined);
+  assert.notEqual(clock.stamp(2, 5_000_000n), undefined);
 });

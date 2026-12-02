@@ -28,6 +28,16 @@ interface ClockPosition {
   referenceNanos: bigint;
 }
 
+interface ClockSegment {
+  base: ClockPosition;
+  driftPpb: bigint;
+}
+
+interface ProgramClockStamp {
+  referenceNanos: bigint;
+  outputReferenceNanos: bigint;
+}
+
 function validAnchor(clock: OutputClock): boolean {
   return clock.contextNanos >= 0n && isInt64(clock.contextNanos) && isInt64(clock.referenceNanos)
     && clock.ipcUncertaintyNanos >= 0n && clock.ipcUncertaintyNanos <= MAX_IPC_UNCERTAINTY_NANOS;
@@ -59,15 +69,15 @@ function projectReference(position: ClockPosition, contextNanos: bigint, driftPp
   return position.referenceNanos + delta + roundRatio(delta * driftPpb, NANOS_PER_SECOND);
 }
 
-/** Tracks the undelayed hardware stream position of the program's chronological 10 ms frames. */
+/** Tracks the undelayed and realized hardware positions of chronological 10 ms frames. */
 export class ProgramOutputClock {
   readonly #anchors: OutputClock[];
-  #base: ClockPosition;
-  #driftPpb = 0n;
-  #lastStamp: ClockPosition | undefined;
+  readonly #segments: ClockSegment[];
+  #lastInputNanos: bigint | undefined;
+  #lastOutput: ClockPosition | undefined;
 
   private constructor(clock: OutputClock) {
-    this.#base = clock;
+    this.#segments = [{ base: clock, driftPpb: 0n }];
     this.#anchors = [clock];
   }
 
@@ -93,22 +103,40 @@ export class ProgramOutputClock {
     const measuredDrift = span >= MIN_RATE_SPAN_NANOS
       ? clampDrift(roundRatio((anchor.referenceNanos - first.referenceNanos - span) * NANOS_PER_SECOND, span))
       : 0n;
-    this.#base = this.#lastStamp ?? anchor;
-    const phaseError = projectReference(anchor, this.#base.contextNanos, measuredDrift) - this.#base.referenceNanos;
+    const base = this.#lastOutput ?? anchor;
+    const phaseError = projectReference(anchor, base.contextNanos, measuredDrift) - base.referenceNanos;
     const correction = roundRatio(phaseError * NANOS_PER_SECOND, PHASE_CORRECTION_NANOS);
-    this.#driftPpb = clampDrift(measuredDrift + correction);
+    const segment = { base, driftPpb: clampDrift(measuredDrift + correction) };
+    if (!this.#lastOutput || this.#segments.at(-1)!.base.contextNanos === base.contextNanos) {
+      this.#segments[this.#segments.length - 1] = segment;
+    } else {
+      this.#segments.push(segment);
+    }
     return true;
   }
 
-  referenceNanos(sequence: number): bigint | undefined {
-    if (!Number.isSafeInteger(sequence) || sequence < 0) return undefined;
-    const contextNanos = BigInt(sequence) * PROGRAM_FRAME_NANOS;
-    if (!isInt64(contextNanos) || (this.#lastStamp && contextNanos <= this.#lastStamp.contextNanos)
-      || contextNanos - this.#anchors.at(-1)!.contextNanos > MAX_EXTRAPOLATION_NANOS) return undefined;
-    const referenceNanos = projectReference(this.#base, contextNanos, this.#driftPpb);
-    if (!isInt64(referenceNanos)) return undefined;
-    this.#lastStamp = { contextNanos, referenceNanos };
-    return referenceNanos;
+  stamp(sequence: number, outputDelayNanos = 0n): ProgramClockStamp | undefined {
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || outputDelayNanos < 0n) return undefined;
+    const inputNanos = BigInt(sequence) * PROGRAM_FRAME_NANOS;
+    const outputNanos = inputNanos + outputDelayNanos;
+    if (!isInt64(outputNanos) || (this.#lastInputNanos !== undefined && inputNanos <= this.#lastInputNanos)
+      || (this.#lastOutput && outputNanos <= this.#lastOutput.contextNanos)
+      || outputNanos - this.#anchors.at(-1)!.contextNanos > MAX_EXTRAPOLATION_NANOS) return undefined;
+    // Undelayed positions can still be behind the latest rate change, which was anchored at
+    // the last issued hardware position. Keep the older slopes until both positions pass them.
+    let inputSegment = 0;
+    while (inputSegment + 1 < this.#segments.length && this.#segments[inputSegment + 1]!.base.contextNanos <= inputNanos) {
+      inputSegment++;
+    }
+    const input = this.#segments[inputSegment]!;
+    const output = this.#segments.at(-1)!;
+    const referenceNanos = projectReference(input.base, inputNanos, input.driftPpb);
+    const outputReferenceNanos = projectReference(output.base, outputNanos, output.driftPpb);
+    if (!isInt64(referenceNanos) || !isInt64(outputReferenceNanos)) return undefined;
+    if (inputSegment > 0) this.#segments.splice(0, inputSegment);
+    this.#lastInputNanos = inputNanos;
+    this.#lastOutput = { contextNanos: outputNanos, referenceNanos: outputReferenceNanos };
+    return { referenceNanos, outputReferenceNanos };
   }
 }
 

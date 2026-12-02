@@ -1,9 +1,13 @@
+import type { DjSetDelay } from './dj-set-delay.ts';
 import { PROGRAM_CLOCK_REFRESH_MS, type OutputClock, type ProgramOutputClock } from './output-clock.ts';
-import { createProgramBuffer, type OpusStreamConfig, type ProgramEncoderMessage } from './program-buffer.ts';
+import { createProgramBuffer, PROGRAM_FRAME_US, type OpusStreamConfig, type ProgramEncoderMessage } from './program-buffer.ts';
 
 export interface ProgramPacket {
   sequence: number;
+  /** Hardware position on the undelayed mix grid. */
   referenceNanos: bigint;
+  /** Position through the PA delay line, before acoustic latency. */
+  outputReferenceNanos: bigint;
   payload: Uint8Array<ArrayBuffer>;
   /** Present on the first packet and when a capture gap starts a new Opus stream. */
   decoderConfig?: OpusStreamConfig;
@@ -12,6 +16,7 @@ export interface ProgramPacket {
 export function tapProgram(
   mix: AudioNode,
   mutedSink: AudioNode,
+  timing: DjSetDelay,
   clock: ProgramOutputClock,
   readClock: () => Promise<OutputClock | null>,
   onPacket: (packet: ProgramPacket) => void,
@@ -66,14 +71,15 @@ export function tapProgram(
       fail(data.message);
       return;
     }
-    const referenceNanos = clock.referenceNanos(data.sequence);
-    if (referenceNanos === undefined) {
+    const { sequence, payload, decoderConfig } = data;
+    const delayNanos = timing.stampDelayNanos(sequence * PROGRAM_FRAME_US / 1e6);
+    const stamp = clock.stamp(sequence, delayNanos);
+    if (!stamp) {
       fail('The LAN output clock is stale or outside the program range');
       return;
     }
-    const { sequence, payload, decoderConfig } = data;
     try {
-      onPacket({ sequence, referenceNanos, payload, decoderConfig });
+      onPacket({ sequence, ...stamp, payload, decoderConfig });
     } finally {
       Atomics.sub(packetsInFlight, 0, 1);
     }
