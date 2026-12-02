@@ -198,6 +198,7 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 `ProgramFrameBuffer.start` anchors a 300-slot, first-copy buffer for validated packets in one epoch. The receiver calls `takeNext` at the decode decision and consumes each slot once. The delivery estimator finalizes outcomes independently.
 
+- The relay also looks up individual slots and advances across expired repair slots in this buffer.
 - **Tests:** [`ProgramFrameBufferTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramFrameBufferTests.swift) checks wraparound, exhaustion and the [shared playout trace](../docs/program-playback-vectors.tsv).
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/PlaybackGapTracker.swift`](Packages/ProjXCore/Sources/ProjXCore/PlaybackGapTracker.swift)
@@ -209,6 +210,12 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 `ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDeliverySlot` runs in sequence order after the repair deadline. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock.
 
 [`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) and tests the delivery reset and stale completions.
+
+### [`Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift)
+
+`ProgramRelayBuffer` retains first-copy wire datagrams for an announced epoch. `availableSequences` supplies inventory and `repairDatagram` checks the monotonic repair wait and latest useful send instant. The transport calls `advanceWindow` as slots close and discards the buffer when the stream or session ends.
+
+[`ProgramRelayBufferTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramRelayBufferTests.swift) runs the [shared relay trace](../docs/program-relay-vectors.tsv) and verifies two in-memory hops into the receiver.
 
 ## Commands
 
@@ -272,7 +279,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
 3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and finalize delivery slots after repair. Wire the decode slots and playback decisions to the Opus decoder and hardware clock. Report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
-5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On iOS: CoreBluetooth L2CAP channels, `NSBluetoothAlwaysUsageDescription`, and a background mode check (a backgrounded relay may be suspended).
+5. **The Bluetooth mesh (§10.4).** Connect links to the core's `ProgramRelayBuffer`, exchange have-maps, and add feeder election and the DJ laptop's seed near the booth. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the edges fixed by hand (no white safe areas, light and dark).
 8. **iOS specifics.** `NSLocalNetworkUsageDescription` and Bonjour for LAN mode; the `audio` background mode for playback; App Transport Security needed no exception for the loopback simulator link, but a LAN or cloud helper needs TLS.

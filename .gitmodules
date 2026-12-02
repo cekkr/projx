@@ -1,0 +1,6 @@
+[submodule "thirds/Kabootar"]
+	path = thirds/Kabootar
+	url = https://github.com/royalpinto007/Kabootar.git
+[submodule "thirds/bitchat"]
+	path = thirds/bitchat
+	url = https://github.com/permissionlesstech/bitchat.git

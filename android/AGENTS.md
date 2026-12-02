@@ -238,6 +238,7 @@ The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachab
 
 `ProgramFrameBuffer.start` anchors a 300-slot, first-copy buffer for validated packets in one epoch. The receiver serializes access and calls `takeNext` at the decode decision to consume each slot once. The delivery estimator finalizes outcomes independently.
 
+- The relay also looks up individual slots and advances across expired repair slots in this buffer.
 - **Tests:** [`ProgramFrameBufferTest.kt`](core/src/test/kotlin/com/projx/core/ProgramFrameBufferTest.kt) checks wraparound, exhaustion and the [shared playout trace](../docs/program-playback-vectors.tsv).
 
 ### [`core/src/main/kotlin/com/projx/core/PlaybackGapTracker.kt`](core/src/main/kotlin/com/projx/core/PlaybackGapTracker.kt)
@@ -249,6 +250,12 @@ The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachab
 `ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDeliverySlot` runs in sequence order after the repair deadline. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock.
 
 [`ProgramReceiverTest.kt`](core/src/test/kotlin/com/projx/core/ProgramReceiverTest.kt) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) and tests the delivery reset and stale completions.
+
+### [`core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt`](core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt)
+
+`ProgramRelayBuffer` retains first-copy wire datagrams for an announced epoch. `availableSequences` supplies inventory and `repairDatagram` checks the monotonic repair wait and latest useful send instant. The transport calls `advanceWindow` as slots close and discards the buffer when the stream or session ends.
+
+[`ProgramRelayBufferTest.kt`](core/src/test/kotlin/com/projx/core/ProgramRelayBufferTest.kt) runs the [shared relay trace](../docs/program-relay-vectors.tsv) and verifies two in-memory hops into the receiver.
 
 ## Commands
 
@@ -299,7 +306,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
 3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and finalize delivery slots after repair. Wire the decode slots and playback decisions to the Opus decoder and hardware clock. Report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
-5. **The Bluetooth mesh (§10.4).** Links to up to four neighbours, have-maps, repair, feeder election, and the DJ laptop's seed near the booth. On Android: BLE L2CAP connection-oriented channels, and `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) requested when the feature starts; a foreground service keeps a relay alive.
+5. **The Bluetooth mesh (§10.4).** Connect links to the core's `ProgramRelayBuffer`, exchange have-maps, and add feeder election and the DJ laptop's seed near the booth. Evaluate BLE L2CAP connection-oriented channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) when the feature starts, and measure relay lifetime with a foreground service.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** Espresso or UI Automator tests that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the insets fixed by hand: the page below the status bar and the code field above the keyboard.
 8. **Android specifics.** Guard the web message listener with an `if (!WebViewFeature.isFeatureSupported(…))` so lint sees it; replace `allowBackup` with `dataExtractionRules` (no data is backed up: nothing is persisted); read the simulator link in `onNewIntent` too; report the output route's kind (`AudioDeviceInfo` type: Bluetooth A2DP/LE, line, USB) for the output check, since guests plug in every kind of loudspeaker (the simulator's garden); `INTERNET` moves to the main manifest with the helper client; a foreground service with the `mediaPlayback` type for playback.

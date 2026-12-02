@@ -46,6 +46,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - The DJ can announce the Opus decoder configuration and a new epoch over the helper's reliable control connection. The helper replays the latest announcement to late joiners. Both phone cores validate announcements and use them to configure packet intake.
   - The Swift and Kotlin speaker cores measure delivery over the last 30 seconds of finalized 10 ms frames and compute a delay window. They order and deduplicate program packets, convert capture and arrival clocks for delivery measurement, check decoded-frame deadlines, and decide when to conceal gaps or fade.
   - Both native cores connect these steps in `ProgramReceiver`. A copy that misses playback can still count toward delivery. Decoder callbacks carry their slot, and only timely decoded frames receive a submission instant.
+  - Both native cores provide a bounded relay buffer that deduplicates datagrams across routes, lists held sequences for a future have-map, and returns original packets for deadline-gated Bluetooth repair. Live radio links remain planned.
   - FFT, metering, and probe cross-correlation kernels.
   - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
   - The venue simulator: a hill with acoustics (terrain, buildings and walls, ground impedance, loudspeaker distortion and directivity in any orientation, Bluetooth speakers, Doppler), simulated phones running the real mobile UI, the DJ app connected through an embedded helper, a calibration prototype with coded announces, rate-matched detection of moving devices and a per-band output check, the whole §9 alignment loop through the helper's planner, and a prototype of speaker roles that lets quiet speakers follow the flow (P2P §51).
@@ -84,6 +85,12 @@ Source-of-truth order, highest first. When sources disagree, follow the higher o
 7. Git history: chronology only.
 
 No roadmap, ADR (architecture decision record), product specification, contribution guide, or license file exists yet. Do not cite one.
+
+### Bluetooth mesh references
+
+- [Kabootar architecture](thirds/Kabootar/docs/ARCHITECTURE.md) demonstrates a transport-independent routing core with stable message IDs, bounded store-and-forward, and tests for intermittent links. Use its deduplication and cache limits as inspiration for short-lived program repair.
+- [Bitchat whitepaper](thirds/bitchat/WHITEPAPER.md) describes simultaneous BLE central and peripheral roles, hop limits and duplicate-aware forwarding. Use it to compare discovery, connection scheduling and suppression in crowded meshes.
+- Both are pinned research submodules. Read [PROTOCOL §10.4](docs/PROTOCOL.md#104-hybrid-delivery-internet-and-bluetooth) for projX timing, session-local identifiers and frame deadlines. Initialize the references with `git submodule update --init -- thirds/Kabootar thirds/bitchat`.
 
 ## Collaboration and Maintenance Rules
 
@@ -225,6 +232,7 @@ Sound is not synchronized to one clock everywhere, and not to one wavefront eith
 - **Native receiver timing ([`PROTOCOL.md` §4](docs/PROTOCOL.md#4-playback-scheduling) and §10.2):** `DeliveryWindowEstimator` accepts strictly consecutive, finalized 10 ms sequence slots with availability or explicit loss. It bounds the last 3,000 slots, computes the 99.5 % arrival quantile with integer indexing, and offers no playable window above 5 % missing or when its compensated minimum reaches the 3 s budget. The receiver starts a fresh estimator on epoch or clock-mapping reset. `PlaybackSchedule.frameSubmitTimeNanos` takes the PA's acoustic presentation instant and a fresh clock estimate, returns the local deadline only when it is representable and the frame can be submitted by then, and accepts readiness exactly at the deadline.
 - **Native packet ordering and gap decisions ([`PROTOCOL.md` §10.2](docs/PROTOCOL.md#102-delivery-bound-and-the-live-zone)):** `ProgramFrameBuffer` keeps the first packet for each slot in a 300-frame forward window and consumes slots once in sequence order. `PlaybackGapTracker` starts silent, conceals the first two consecutive missing or late frames during playback, requests fade-out on the third, and requests fade-in at recovery. Reset both on a stream epoch change. Keep delivery measurement independent of playback admission. `DeliveryWindowEstimator.finalizeReceivedFrame` uses the capture reference instant and the local arrival with its receipt-time clock estimate, rejecting unavailable, negative or unrepresentable measurements before advancing its cursor.
 - **`ProgramReceiver`** joins intake, delivery and decode decisions outside the audio callback. It validates each datagram for one announced epoch. Its independent receipt window accepts repairs after their decode slot and holds unmeasurable arrivals for a usable copy. The transport closes delivery slots after repair. Playback checks the pending decode slot, the active clock and playable delay, and the frame's PA presentation instant. A caller that loses its clock or playable plan clears scheduled audio and the gap state starts in silence. See [`PROTOCOL.md` §10.2](docs/PROTOCOL.md#102-delivery-bound-and-the-live-zone).
+- **`ProgramRelayBuffer`** retains the first wire copy per sequence in one announced epoch and a transport-controlled 300-slot window. Repair starts after 60 ms from local receipt and requires time before the transport's latest useful send instant. The transport advances past retired slots and discards the buffer on epoch change or disconnect. See [`PROTOCOL.md` §10.4](docs/PROTOCOL.md#native-relay-buffer).
 - **Wire names:** roles are `"host"` and `"speaker"`. Never serialize the Kotlin enum `name`.
 - **Network exposure:** the standalone helper binds loopback by default (`PROJX_HOST`). The DJ app's embedded helper binds `0.0.0.0` only while a LAN party is running. The simulator and its embedded helper bind loopback only. There is no authentication yet, so never expose a helper publicly without TLS and the planned access control. The phone apps' simulator link exists only in debug builds, reaches only `127.0.0.1`, `localhost`, or `10.0.2.2`, and only Android debug builds declare `INTERNET`.
 - **Placeholder identifiers:** bundle ID and applicationId `com.projx.app` are placeholders. Choose the final identifiers before the first store upload.
@@ -298,6 +306,10 @@ npm workspace root (`node`, `dsp`, `dj-app`, `mobile-ui`, `simulator`), Node ≥
 
 The single lockfile for all JavaScript workspaces. Commit it with every dependency change.
 
+### [`.gitmodules`](.gitmodules)
+
+Records the upstream URLs for the pinned [Kabootar](thirds/Kabootar) and [Bitchat](thirds/bitchat) research submodules under `thirds/`. Product builds use the native projX implementation.
+
 ### [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
 
 Normative synchronization model:
@@ -333,6 +345,10 @@ Shared examples of accepted and rejected program announcements for the helper an
 ### [`docs/program-receiver-vectors.tsv`](docs/program-receiver-vectors.tsv)
 
 Shared trace of datagram arrivals, decoder completions, delivery finalizations and bound queries through the native receiver. It exercises reordering, late repair, duplicate copies, separate capture and PA presentation instants, and loss of the clock or plan.
+
+### [`docs/program-relay-vectors.tsv`](docs/program-relay-vectors.tsv)
+
+Shared Swift and Kotlin trace for relay admission, first-copy deduplication, available sequences, repair timing and retirement across gaps and epoch changes.
 
 ### [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md)
 
@@ -734,6 +750,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **DJ clock:** `PartyStatus.helperRoundTripNanos` and local `clock:probe` IPC in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts), `djNowNanos` in [`party.ts`](dj-app/src/main/party.ts), the TypeScript estimator in [`clock-sync.ts`](dj-app/src/shared/clock-sync.ts), and the hardware mapping in [`output-clock.ts`](dj-app/src/renderer/audio/output-clock.ts).
 - **Phone helper control:** [`SpeakerSession.swift`](ios/Packages/ProjXCore/Sources/ProjXCore/SpeakerSession.swift) and [`SpeakerSession.kt`](android/core/src/main/kotlin/com/projx/core/SpeakerSession.kt). The cores consume decoded v0 control frames. The app shells own future transport and permissions.
 - [`ProgramReceiver.swift`](ios/Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift) and [`ProgramReceiver.kt`](android/core/src/main/kotlin/com/projx/core/ProgramReceiver.kt) accept datagrams for the `ProgramStream` selected by the control session. The transport owns receipt times and repair deadlines. The audio engine owns decoding, current plan and hardware submission.
+- [`ProgramRelayBuffer.swift`](ios/Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift) and [`ProgramRelayBuffer.kt`](android/core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt) expose held sequences and deadline-gated packet lookup for the planned Bluetooth transport.
 - **iOS entry:** [`ios/ProjX/ProjXApp.swift`](ios/ProjX/ProjXApp.swift).
 - **Android launcher:** [`MainActivity.kt`](android/app/src/main/java/com/projx/app/MainActivity.kt).
 - **Phone screens (`#/` player, `#/settings`):** [`mobile-ui/www/js/main.js`](mobile-ui/www/js/main.js).
@@ -784,6 +801,8 @@ xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/plat
 ```
 
 Verification record:
+
+- **Bluetooth repair buffer (2026-12-02).** The Swift and Kotlin cores passed 79 and 88 tests respectively. Both ran the 40-step shared trace and passed original datagrams through two in-memory relay hops into `ProgramReceiver`. Git initialized both research submodules at their pinned revisions. Live links and physical-device tests remain planned.
 
 - **Realized PA output timestamps (2026-12-02).** All 422 JavaScript tests passed, including the seeded simulator report. The Electron smoke test matched Chromium's rendered impulses within 0.496 samples at 48 kHz and checked 900 live Opus packets through a 4 ms PA ramp and 25 IPC probes. The Swift and Kotlin core suites passed 77 and 86 tests. The three-seed calibration stress rerun reproduced all seven documented policy totals and the leakage screen. Capture timestamps, acoustic PA latency, and playback on physical phones remain to be measured or implemented.
 
@@ -899,6 +918,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Receiver deadline admission and rolling delivery bounds | [Playback vectors](docs/playback-schedule-vectors.tsv), [delivery vectors](docs/delivery-window-vectors.tsv), and both native cores' `PlaybackSchedule` and `DeliveryWindowEstimator` suites |
 | Receiver packet ordering, gap decisions and arrival clock conversion | [Playout trace](docs/program-playback-vectors.tsv), [availability vectors](docs/frame-availability-vectors.tsv), and both native cores' `ProgramFrameBuffer` and `DeliveryWindowEstimator` suites |
 | Integrated receive path, late repairs, delivery resets and stale decode callbacks | [Shared receiver trace](docs/program-receiver-vectors.tsv), [`ProgramReceiverTests.swift`](ios/Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift), and [`ProgramReceiverTest.kt`](android/core/src/test/kotlin/com/projx/core/ProgramReceiverTest.kt) |
+| Relay deduplication, repair deadlines, signed limits, retirement, and delivery through two in-memory hops | [Shared relay trace](docs/program-relay-vectors.tsv), [`ProgramRelayBufferTests.swift`](ios/Packages/ProjXCore/Tests/ProjXCoreTests/ProgramRelayBufferTests.swift), and [`ProgramRelayBufferTest.kt`](android/core/src/test/kotlin/com/projx/core/ProgramRelayBufferTest.kt) |
 | Simulator band-limited delivery accounting, wind shear, refraction, rendered two-way ranging bias and directed planner observations | [`delivery.test.ts`](simulator/test/delivery.test.ts), [`stream.test.ts`](simulator/test/stream.test.ts), [`festival.test.ts`](simulator/test/festival.test.ts), [`world.test.ts`](simulator/test/world.test.ts), and [`calibration.test.ts`](simulator/test/calibration.test.ts) |
 | Spatial alignment in TypeScript (§9 vectors, solver, planner, messages, the relay field and lowering of P2P §57, level regulation of P2P §58) | [`node/test/spatial.test.ts`](node/test/spatial.test.ts), with the same vectors as the Swift and Kotlin suites |
 | Phone bridge client, player discovery logic (sync states, `details`), graph model, formatting (the Sound check) | [`mobile-ui/test/`](mobile-ui/test) |
@@ -1014,6 +1034,9 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 7. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
 8. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
 9. Program delivery (§10): the datagram transport in the helper, the Bluetooth mesh on both platforms (seed from the DJ app, repair, feeder offload), transport-driven finalization after repair deadlines, reporting measured windows, and re-planning when delivery degrades.
+   - **Started:** both native cores store recent wire datagrams by epoch and sequence and expose available slots and deadline-gated repair.
+   - Compare BLE discovery and cross-platform links using the [mesh references](#bluetooth-mesh-references). Wire party-scoped links to the native cores. Define a compact, bounded have-map, suppress redundant sends using receipts known at send time, and enforce per-neighbour retry and hop limits.
+   - Measure discovery and reconnect latency, control and payload airtime, and frames delivered before deadline on mixed iOS and Android devices. Include link churn and an active Bluetooth audio route before testing booth seeding and feeder offload at larger scale.
 10. Continue [`docs/P2P_SoundPropagationProtocol.md`](docs/P2P_SoundPropagationProtocol.md) beyond the §9 slice:
    - Wire the phones: a helper client that sends `acoustic.report` built from calibration, and executes accepted plans through `DelayTrajectory` in the native audio engines.
    - Use offline coded-announce trials to compare timing signatures, code separation and self-cancellation. Apply the booth stress cases to passive program correlation and measure recovery under clock drift and real route limits. Live peer recognition uses the network.

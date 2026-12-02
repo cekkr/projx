@@ -34,8 +34,25 @@ public struct ProgramFrameBuffer<Packet: Sendable>: Sendable {
         return true
     }
 
-    func peekNext() -> Packet? {
-        nextSequence.flatMap { slots[Int($0 % Int64(Self.capacity))] }
+    func packet(at sequence: Int64) -> Packet? {
+        guard let nextSequence, sequence >= nextSequence, sequence - nextSequence < Int64(Self.capacity) else {
+            return nil
+        }
+        return slots[Int(sequence % Int64(Self.capacity))]
+    }
+
+    func peekNext() -> Packet? { nextSequence.flatMap { packet(at: $0) } }
+
+    /// Retires slots when the transport closes repair deadlines, including across long outages.
+    mutating func advance(to sequence: Int64) -> Bool {
+        guard let nextSequence, sequence >= nextSequence else { return false }
+        let count = sequence - nextSequence
+        if count >= Int64(Self.capacity) {
+            self = Self(firstSequence: sequence)
+        } else {
+            for _ in 0..<count { _ = takeNext() }
+        }
+        return true
     }
 
     /// Consumes a slot even if its packet is missing. The cursor ends after the last signed sequence.

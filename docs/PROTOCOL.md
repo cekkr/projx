@@ -333,6 +333,14 @@ Every speaker takes the program over two networks at once.
 
 The simulator has an **opt-in have-map experiment**, not a wire contract: forwarding is scheduled after receipt plus queue/repair wait, and a copy is suppressed only after the neighbour's receipt plus an inventory delay. In-flight copies still count as transmissions. The paired no-inventory and 0/20/60 ms runs, at two radio capacities and stream sizes, are in [`PHONE_EXPERIMENTS.md` §4](../simulator/PHONE_EXPERIMENTS.md#4-delayed-have-maps-avoiding-redundant-bluetooth-payloads). Inventory bytes, loss and contention remain unmodelled, so the reported payload savings do not establish net capacity. Default simulator scenes retain the previous model.
 
+#### Native relay buffer
+
+The Swift and Kotlin cores implement the local storage and lookup for repair. The transport creates one buffer for the announced stream epoch, starting at an active sequence at or after the announcement's first sequence. Within the 300-slot window (3 s at 10 ms per slot), a valid packet from that epoch fills its sequence once. Copies from different routes share the same slot and preserve the first bytes and local receipt instant. A packet outside the window cannot move it.
+
+The transport advances the window past closed repair slots even during gaps in traffic. The buffer drops retired packets and exposes only the sequences still held, in ascending order, for a future have-map. It is independent of the receiver's playback and delivery cursors. Discard it on disconnect or stream epoch change.
+
+When a neighbour still needs a sequence, the transport can fetch its original datagram once 60 ms have elapsed since local receipt and while the current monotonic time is strictly before the latest useful send instant. The transport must derive that instant with time for the link and the recipient's deadline. A missing or retired frame yields no packet. Per-neighbour request tracking, limits on retries and hops, the have-map encoding, and the radio link are planned.
+
 #### Program datagram v1
 
 One datagram carries one 10 ms raw mono Opus packet. Integer fields use big-endian byte order. The transport supplies the exact datagram boundary. The packet is 33–1,024 bytes including the 32-byte header.

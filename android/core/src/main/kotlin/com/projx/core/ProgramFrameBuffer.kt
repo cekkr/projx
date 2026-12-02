@@ -23,7 +23,27 @@ class ProgramFrameBuffer<Packet : Any> private constructor(firstSequence: Long) 
         return true
     }
 
-    internal fun peekNext(): Packet? = nextSequence?.let { slots[(it % CAPACITY).toInt()] }
+    internal fun packet(at: Long): Packet? {
+        val next = nextSequence ?: return null
+        if (at < next || at - next >= CAPACITY) return null
+        return slots[(at % CAPACITY).toInt()]
+    }
+
+    internal fun peekNext(): Packet? = nextSequence?.let(::packet)
+
+    /** Retires slots when the transport closes repair deadlines, including across long outages. */
+    internal fun advance(to: Long): Boolean {
+        val next = nextSequence ?: return false
+        if (to < next) return false
+        val count = to - next
+        if (count >= CAPACITY) {
+            slots.fill(null)
+            nextSequence = to
+        } else {
+            repeat(count.toInt()) { takeNext() }
+        }
+        return true
+    }
 
     /** Consumes a slot even if its packet is missing. The cursor ends after the last signed sequence. */
     fun takeNext(): Packet? {
