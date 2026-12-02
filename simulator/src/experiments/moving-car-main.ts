@@ -3,7 +3,8 @@ import { Dsp } from 'projx-dsp';
 import { danceLoop, FS } from './codec-bench.ts';
 import { argument, localProgram } from './local-track.ts';
 import { waveFile } from './metrics.ts';
-import { CAR_RENDER_BLOCK, CAR_TRIAL_SECONDS, runMovingCar } from './moving-car.ts';
+import { CAR_RENDER_BLOCK, runMovingCar } from './moving-car.ts';
+import { CAR_ROAD_OFFSET_M, CAR_TRIAL_SECONDS } from '../world/moving-car.ts';
 
 const dsp = await Dsp.instantiate(await readFile(new URL(import.meta.resolve('projx-dsp/projx-dsp.wasm'))));
 const music = argument('--music', process.env.SIM_MUSIC);
@@ -18,7 +19,7 @@ const timings = trial.blockTimesMs.toSorted((a, b) => a - b);
 const p99 = timings[Math.ceil(0.99 * timings.length) - 1]!;
 const overBudget = timings.filter((ms) => ms > blockBudgetMs).length;
 
-console.log(`${program.title}. ${CAR_TRIAL_SECONDS} s at 100 km/h, road 60 m from the PA.`);
+console.log(`${program.title}. ${CAR_TRIAL_SECONDS} s at 100 km/h, road ${CAR_ROAD_OFFSET_M} m from the PA.`);
 console.log(`Peak cabin timing error ${trial.maxErrorMs.toFixed(3)} ms (fixed delay ${trial.maxFixedErrorMs.toFixed(1)} ms).`);
 console.log(`Playback rate ${trial.minRate.toFixed(4)}–${trial.maxRate.toFixed(4)}×. Source advance ${trial.minCursorStep.toFixed(4)}–${trial.maxCursorStep.toFixed(4)} samples per output sample.`);
 console.log(`${trial.unavailableFrames} unavailable samples. ${trial.fadedFrames} samples below full gain including the startup fade.`);

@@ -84,6 +84,8 @@ export interface Device {
   external?: ExternalSpeaker;
   /** Horizontal velocity while it calibrates (a phone carried by a dancer), m/s. Truth only. */
   velocity?: { x: number; y: number };
+  /** Use the moving cabin reference for this device's debug phone audition. */
+  audition?: 'moving-car';
   /** Probe level: RMS sound pressure level in the probe band at 1 m on axis, dB SPL. */
   probeLevelDb: number;
   /** Music level: overall SPL at 1 m on axis at full volume, dB SPL. */

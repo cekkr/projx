@@ -35,7 +35,7 @@ async function eventually<T>(read: () => T, accept: (value: T) => boolean, timeo
 
 const ids = BOOTH_PHONES.map((entry) => entry.id);
 
-test('a host-planned late update silences the phone until its accepted plan is active again', async (t) => {
+test('a late update stays silent and an excluded speaker whispers while it can meet the wavefront', async (t) => {
   const scene = boothScene();
   scene.calibrationMode = 'oracle';
   scene.network.mode = 'ideal';
@@ -68,9 +68,28 @@ test('a host-planned late update silences the phone until its accepted plan is a
   assert.equal(audible(), false);
   assert.equal(simulation.details(device.id)?.playback, null);
   assert.equal(simulation.alignment().devices[device.id]?.planVersion, 1);
+  state('excluded');
+  await eventually(nearby, (snapshot) => snapshot?.sync === 'in_sync');
+  assert.ok(audible());
+  const whisper = simulation.details(device.id)?.playback;
+  assert.equal(whisper?.timing, 'wavefront');
+  assert.ok(whisper.softerDb! >= 36);
+  const levelAtPhone = (mode: 'none' | 'planned') => simulation.listen(device.x, device.y, mode).speakers
+    .find((speaker) => speaker.deviceId === device.id)?.levelDb;
+  assert.ok(levelAtPhone('none')! - levelAtPhone('planned')! >= 35.9, 'the listener render includes the cut');
+  assert.equal(simulation.delivery()?.devices[device.id]?.state, 'wavefront');
+  assert.equal(simulation.alignment().devices[device.id]?.plannerState, 'excluded');
+  simulation.updateSettings({ delivery: 'internet' });
+  simulation.calibrate();
+  await eventually(nearby, (snapshot) => snapshot?.sync === 'standby' || snapshot?.sync === 'no_signal');
+  assert.equal(audible(), false);
+  assert.equal(simulation.details(device.id)?.playback, null);
+  simulation.updateSettings({ delivery: 'ideal' });
+  simulation.calibrate();
   state('wavefront');
   await eventually(nearby, (snapshot) => snapshot?.sync === 'in_sync');
   assert.ok(audible());
+  assert.ok(simulation.details(device.id)?.playback?.softerDb === 0);
 });
 
 test('the laptop seeds a chain: each booth phone at its hop, and Bluetooth halves the delivery bound', () => {

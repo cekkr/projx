@@ -10,7 +10,7 @@
 import type { Dsp } from 'projx-dsp';
 import { describePlayer, normalizeSnapshot } from 'projx-mobile-ui/party';
 import { isSessionCode } from 'projx-node-helper/protocol';
-import { DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'projx-node-helper/spatial';
+import { BAND_COUNT, DEFAULT_PLANNER_OPTIONS, parseAcousticStatus, type AcousticStatus } from 'projx-node-helper/spatial';
 import { measureAmbience, type Ambience } from '../calibration/ambience.ts';
 import { ProgramCapture } from '../calibration/capture.ts';
 import { bandNoiseDb } from '../calibration/render.ts';
@@ -19,13 +19,14 @@ import { coarseLocation, runCalibration, type CalibrationOptions, type Calibrati
 import { runSoundings, type SoundingReport } from '../calibration/sounding.ts';
 import { danceLoop } from '../experiments/codec-bench.ts';
 import { waveFile } from '../experiments/metrics.ts';
+import { movingCarAudition } from '../experiments/moving-car.ts';
 import { compareDelivery, distanceFromPa, summarizeDelivery, wavefrontDelays, type DeliveryOutcome, type DeliverySummary } from '../transport/compare.ts';
 import {
   DEFAULT_ADAPTIVE, DELIVERY_MODES, freezeIntervals, playbackStats, programRun, simulateDelivery, TRANSPORTS, type DeliveryDevice, type DeliveryMode, type DeliveryRun, type PlaybackStats, type Transport,
 } from '../transport/delivery.ts';
 import { listenerTaps, renderResponses } from '../world/auralize.ts';
 import { arrivalsAt, computeField, type FieldMap, type Playback } from '../world/field.ts';
-import { groundUnder, isPrimary, micPosition, type Path } from '../world/propagation.ts';
+import { groundUnder, isPrimary, micPosition, sourceOf, type Path } from '../world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, hillScene, LISTENER_HEIGHT_M, PROBES, type Device, type Scene } from '../world/scene.ts';
 import { heightAt, onGround } from '../world/terrain.ts';
 import { AlignmentClient, audibleTogether, capabilitiesOf, deliveryWindow, type DeliveryWindow, type DeviceAlignment } from './alignment.ts';
@@ -48,6 +49,8 @@ const TIMINGS: Record<string, 'stage' | 'wavefront' | 'relay'> = { aligned: 'sta
 const PROGRAM_CODEC = 'Opus';
 const AUDITION_SECONDS = 4;
 const AUDITION_LEVEL = 0.18;
+const WHISPER_GAIN_DB = -36;
+const WHISPER_NEAR_LEVEL_DB = 65;
 
 /** A joined phone's sound check (docs/BRIDGE.md §4 `details`). */
 export interface PhoneDetails {
@@ -245,6 +248,8 @@ export class Simulation {
   #clockSyncScale = DEFAULT_CLOCK_SYNC_SCALE;
   #boothPending = false;
   #report: CalibrationReport | null = null;
+  #calibratedSessionCode: string | null = null;
+  #carAudition: Float32Array | undefined;
   /** The last output checks, and the members and scene revision they were run for. */
   #soundings: { key: string; report: SoundingReport } | null = null;
   #sceneRevision = 0;
@@ -413,7 +418,7 @@ export class Simulation {
         const undelivered = this.settings.delivery !== 'ideal' && delivery !== undefined
           && delivery.boundS === null && delivery.limitedBoundS === null;
         phone.sync = undelivered ? 'no_signal'
-          : state && SILENCED.has(state) ? 'standby'
+          : state && SILENCED.has(state) ? this.#whisper(id) ? 'in_sync' : 'standby'
             : state === 'late' ? 'covered'
               : follows || phone.alignment?.playableDelayS() != null ? 'in_sync' : 'calibrating';
       }
@@ -505,6 +510,7 @@ export class Simulation {
         deviceIds: members, ...(soundings ? { soundings } : {}),
       });
     }
+    this.#calibratedSessionCode = this.#booth()?.sessionCode ?? null;
     this.#calibratedMembers = members.join(',');
     this.#runDelivery();
     this.#classify();
@@ -636,6 +642,29 @@ export class Simulation {
     return clients;
   }
 
+  /** A local fallback for a conflicting speaker, using a measured appointment and on-time program. */
+  #whisper(id: string): (Playback & { timing: 'wavefront' | 'relay' }) | null {
+    if (!this.#report || (this.#following() && this.#followers.has(id))) return null;
+    const phone = this.#phones.get(id);
+    const state = phone?.alignment?.plannerState?.state;
+    if (!state || !SILENCED.has(state) || phone?.sessionCode !== this.#calibratedSessionCode) return null;
+    const device = this.scene.devices.find((entry) => entry.id === id);
+    const { minDelayS, maxDelayS } = this.#deliveryWindow(id);
+    if (!device || minDelayS === null) return null;
+    const paId = this.#pa?.id;
+    const observation = this.#report.observations[id]?.filter((row) => row.emitterId === paId
+      && row.sigmaS * 1e9 <= DEFAULT_PLANNER_OPTIONS.wavefrontMaxSigmaNanos).sort((a, b) => a.sigmaS - b.sigmaS)[0];
+    const timing = observation ? 'wavefront' : 'relay';
+    if (!observation && !this.#report.hostInaudible?.includes(id)) return null;
+    const delayS = observation ? this.#paDelayS() + observation.propagationS
+      : Math.max(minDelayS, this.#paDelayS() + DEFAULT_PLANNER_OPTIONS.relayDelayNanos / 1e9);
+    if (delayS < minDelayS || delayS > maxDelayS) return null;
+    const nearLevelDb = sourceOf(device).programLevelDb - 20 * Math.log10(Math.max(0.05, device.selfDistanceM));
+    const gainDb = Math.min(WHISPER_GAIN_DB, WHISPER_NEAR_LEVEL_DB - nearLevelDb);
+    const latencyErrorS = (this.#report.devices.find((entry) => entry.id === id)?.latency.errorMs ?? 0) / 1000;
+    return { delayS, gainDb, timingErrorS: device.syncErrorS - latencyErrorS, timing };
+  }
+
   /**
    * How the booth plays with the delays its devices accepted. A DJ-app PA plays at 0: the DJ app does
    * not feed it, so that is the only delay it accepts. The booth PA is the DJ's live sound, so it plays
@@ -653,7 +682,11 @@ export class Simulation {
       const client = clients.get(device.id);
       const live = device.kind === 'pa' && this.#booth() ? this.#paDelayS() : null;
       const delayS = device.kind === 'phone' ? client?.playableDelayS() ?? null : client?.targetDelayS() ?? live;
-      if (delayS === null) continue;
+      if (delayS === null) {
+        const whisper = this.#whisper(device.id);
+        if (whisper) playback.set(device.id, whisper);
+        continue;
+      }
       const bandGainsDb = client?.targetBandGainsDb();
       playback.set(device.id, { delayS, gainDb: 0, timingErrorS: device.syncErrorS - latencyError(device.id), ...(bandGainsDb ? { bandGainsDb } : {}) });
     }
@@ -712,7 +745,15 @@ export class Simulation {
     const result: AlignmentView['measuredPoints'] = [];
     for (const [deviceId, observations] of Object.entries(report.observations)) {
       const device = this.scene.devices.find((entry) => entry.id === deviceId);
-      const speakers = audibleTogether(observations, (id) => (planned.has(id) ? planned.get(id)!.bandGainsDb : null), DEFAULT_PLANNER_OPTIONS.minRelevance);
+      const speakers = audibleTogether(observations, (id) => {
+        const play = planned.get(id);
+        if (!play) return null;
+        if (!('timing' in play)) return play.bandGainsDb;
+        return Array.from({ length: BAND_COUNT }, (_, band) => {
+          const gain = play.bandGainsDb?.[band];
+          return gain === null ? null : play.gainDb + (gain ?? 0);
+        });
+      }, DEFAULT_PLANNER_OPTIONS.minRelevance);
       if (!device || speakers.length < 2) continue;
       const subset = (source: ReadonlyMap<string, Playback>) => new Map(speakers.map((id) => [id, source.get(id)!]));
       const unaligned = new Map(speakers.map((id) => [id, { delayS: 0, gainDb: 0, timingErrorS: planned.get(id)!.timingErrorS }]));
@@ -739,6 +780,12 @@ export class Simulation {
     const bandLimited = new Set<string>();
     for (const entry of run.devices) {
       const client = clients.get(entry.deviceId);
+      const whisper = this.#whisper(entry.deviceId);
+      if (whisper) {
+        delays.set(entry.deviceId, whisper.delayS);
+        states.set(entry.deviceId, whisper.timing);
+        continue;
+      }
       const delay = client?.playableDelayS();
       if (delay !== null && delay !== undefined) delays.set(entry.deviceId, delay);
       if (delays.has(entry.deviceId) && run.bandLimitedRun && client?.usesBandLimited()) bandLimited.add(entry.deviceId);
@@ -924,15 +971,16 @@ export class Simulation {
     const phone = this.#phones.get(deviceId);
     if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode) return null;
     const client = phone.alignment;
-    const delayS = client.playableDelayS();
+    const whisper = this.#whisper(deviceId);
+    const delayS = whisper?.delayS ?? client.playableDelayS();
     const view = this.delivery()?.devices[deviceId];
     const state = client.plannerState?.state;
     const gains = client.targetBandGainsDb()?.filter((gain): gain is number => gain !== null) ?? [];
     // After the stage: after the DJ set plays, which may wait for the DJ zone (PROTOCOL §10.7).
     const playback = delayS === null || phone.sync !== 'in_sync' ? null : {
       afterStageMs: Math.round(Math.max(0, delayS - this.#paDelayS()) * 1e4) / 10,
-      timing: (state && TIMINGS[state]) ?? (state ? null : 'stage'),
-      softerDb: gains.length ? Math.round(-Math.max(...gains) * 10) / 10 : null,
+      timing: whisper?.timing ?? ((state && TIMINGS[state]) ?? (state ? null : 'stage')),
+      softerDb: whisper ? Math.round(-whisper.gainDb * 10) / 10 : gains.length ? Math.round(-Math.max(...gains) * 10) / 10 : null,
       ...(view?.bandLimited ? { bandLimited: true } : {}),
     };
     const delivery = !view ? null : {
@@ -950,23 +998,31 @@ export class Simulation {
       noiseDb: this.#ambienceOf(device).noiseDb,
       speakersHeard: observations ? new Set(observations.map((entry) => entry.emitterId).filter((id) => id !== deviceId)).size : 0,
     };
-    return { playback, delivery, room, ...(this.#report ? { simulatorAudio: true } : {}) };
+    return { playback, delivery, room, ...(this.#auditionReady(deviceId, phone.sessionCode) ? { simulatorAudio: true } : {}) };
   }
 
-  /** A finite, rendered monitor at the phone's microphone, with venue noise and the current plans. */
+  #auditionReady(deviceId: string, sessionCode: string | null): boolean {
+    return sessionCode !== null && sessionCode === this.#calibratedSessionCode && this.#report?.deviceIds.includes(deviceId) === true;
+  }
+
+  /** A finite monitor of the venue at the phone, or the reference car's cabin program. */
   #audition(deviceId: string): BridgeReply {
     const phone = this.#phones.get(deviceId);
     const device = this.scene.devices.find((entry) => entry.id === deviceId);
-    if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode || !this.#report) {
+    if (!device || !phone?.alignment || phone.sessionCode !== this.#booth()?.sessionCode || !this.#auditionReady(deviceId, phone.sessionCode)) {
       return fail('simulator_audio_unavailable', 'Join the simulated DJ set and wait for Sound check.');
     }
-    const track = danceLoop(AUDITION_SECONDS, this.scene.seed);
+    const car = device.audition === 'moving-car';
+    const track = car ? (this.#carAudition ??= movingCarAudition(this.#options.dsp, AUDITION_SECONDS, this.scene.seed))
+      : danceLoop(AUDITION_SECONDS, this.scene.seed);
     const capture = new ProgramCapture(this.scene, this.#options.dsp, track);
-    const copies = capture.copiesAt(device, this.#plannedPlayback());
+    const copies = car ? [] : capture.copiesAt(device, this.#plannedPlayback());
     const recording = capture.render(device, copies, 0, track.length, 'phone-audition');
+    const carLevel = 10 ** ((car ? this.#whisper(deviceId)?.gainDb ?? 0 : 0) / 20);
     const fade = Math.round(this.scene.sampleRate * 0.02);
     for (let index = 0; index < recording.length; index++) {
-      recording[index]! *= AUDITION_LEVEL * Math.min(1, index / fade, (recording.length - 1 - index) / fade);
+      const sample = car ? Math.max(-1, Math.min(1, recording[index]! + track[index]! * carLevel)) : recording[index]!;
+      recording[index] = sample * AUDITION_LEVEL * Math.min(1, index / fade, (recording.length - 1 - index) / fade);
     }
     return { ok: true, result: { waveBase64: Buffer.from(waveFile(recording, 'pcm16')).toString('base64') } };
   }

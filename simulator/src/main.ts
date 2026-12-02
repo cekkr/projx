@@ -1,6 +1,6 @@
 // Entry point: `npm start -w projx-simulator` (or `npm run start:festival -w projx-simulator`). Reads
 // SIM_PORT, SIM_HELPER_PORT, the scene (`--scene <name>` or SIM_SCENE: `hill`, the default,
-// `festival`, `garden`, `booth`, `countryside`, or `plain`), and a local track for the listening panel (`--music <file>` or SIM_MUSIC), starts the simulator on loopback, and prints where to point the browser and the DJ app.
+// `festival`, `garden`, `booth`, `countryside`, `plain`, or `moving-car`), and a local track for the listening panel (`--music <file>` or SIM_MUSIC), starts the simulator on loopback, and prints where to point the browser and the DJ app.
 
 import { startSimulator } from './server/app.ts';
 import { statSync } from 'node:fs';
@@ -10,6 +10,7 @@ import { boothScene } from './world/booth.ts';
 import { countrysideScene } from './world/countryside.ts';
 import { festivalScene } from './world/festival.ts';
 import { gardenScene } from './world/garden.ts';
+import { movingCarScene } from './world/moving-car.ts';
 import { plainScene } from './world/plain.ts';
 import { hillScene } from './world/scene.ts';
 
@@ -24,7 +25,7 @@ function port(name: string, fallback: number): number {
   return value;
 }
 
-const scenes = { hill: hillScene, festival: festivalScene, garden: gardenScene, booth: boothScene, countryside: countrysideScene, plain: plainScene };
+const scenes = { hill: hillScene, festival: festivalScene, garden: gardenScene, booth: boothScene, countryside: countrysideScene, plain: plainScene, 'moving-car': movingCarScene };
 const sceneArgument = process.argv.indexOf('--scene');
 const sceneName = (sceneArgument > 0 ? process.argv[sceneArgument + 1] : process.env.SIM_SCENE)?.trim() || 'hill';
 if (!Object.hasOwn(scenes, sceneName)) {
@@ -59,7 +60,8 @@ const simulator = await startSimulator({
   port: port('SIM_PORT', 8790), helperPort: port('SIM_HELPER_PORT', 8788), scene, music: appleMusicPreviews(),
   ...(local ? { localTrack: local } : {}),
 });
-const firstPhone = scene.devices.find((device) => device.kind === 'phone')?.id ?? 'p1';
+const firstPhone = (scene.devices.find((device) => device.audition === 'moving-car')
+  ?? scene.devices.find((device) => device.kind === 'phone'))?.id ?? 'p1';
 console.log(`projX simulator (${sceneName}, ${scene.devices.length} devices): ${simulator.url}`);
 console.log(`Helper for the DJ app (Network → Remote helper): ${simulator.helperUrl}`);
 console.log(`Phone UI: ${simulator.url}phone/?device=${firstPhone}`);

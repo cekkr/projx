@@ -47,7 +47,7 @@ test('the booth aligns through the helper planner: plans verified, acknowledged,
   // Far phones no one hears together with the PA play on its wavefront (§10.3).
   const wavefront = planner.speakers.filter((speaker) => speaker.state === 'wavefront');
   assert.ok(wavefront.length >= 1, JSON.stringify(planner.speakers));
-  // Every aligned or wavefront member accepted its plan; the others stay silent rather than echo.
+  // Every aligned or wavefront member accepted its plan; whisper playback is a local fallback.
   const accepted = Object.entries(view.devices).filter(([, device]) => device.state === 'accepted').map(([id]) => id);
   assert.equal(accepted.length, aligned.length + wavefront.length);
   assert.ok(accepted.includes('pa'));
@@ -59,16 +59,19 @@ test('the booth aligns through the helper planner: plans verified, acknowledged,
     assert.ok(point.unalignedMs > 50, `${point.deviceId}: ${point.unalignedMs} ms unaligned`);
   }
 
-  // Phones play (and their screens say "in sync") only with an accepted plan.
+  // A phone can also be in sync while following a measured appointment at whisper level.
   const response = await fetch(`${simulator.url}api/state`);
   const state = await response.json() as { phones: Record<string, { sync: string; sessionCode: string | null }> };
   for (const [id, phone] of Object.entries(state.phones)) {
     if (!phone.sessionCode) continue;
     // Silent phones say why (BRIDGE §4): silenced by the planner, covered by the PA, or still waiting.
     const plannerState = view.devices[id]?.plannerState;
-    const expected = ['excluded', 'incoherent', 'infeasible'].includes(plannerState ?? '') ? 'standby'
+    const conflicting = ['excluded', 'incoherent', 'infeasible'].includes(plannerState ?? '');
+    const whispering = conflicting && simulation.delivery()?.devices[id]?.plannedMs != null;
+    const expected = conflicting ? (whispering ? 'in_sync' : 'standby')
       : accepted.includes(id) ? 'in_sync' : plannerState === 'late' ? 'covered' : 'calibrating';
     await eventually(() => simulation.state().phones as Record<string, { sync: string }>, (phones) => phones[id]!.sync === expected);
+    if (whispering) assert.ok(simulation.details(id)!.playback!.softerDb! >= 36);
   }
 
   // A playing phone's sound check: its plan, its delivery, and what its microphone heard (BRIDGE §4).

@@ -1,6 +1,7 @@
 import type { Dsp } from 'projx-dsp';
 import { speedOfSound } from '../world/atmosphere.ts';
-import { FS, lowpass } from './codec-bench.ts';
+import { CAR_ROAD_OFFSET_M, CAR_ROUTE_LATENCY_S, CAR_TEMPERATURE_C, CAR_TRIAL_SECONDS } from '../world/moving-car.ts';
+import { danceLoop, FS, lowpass } from './codec-bench.ts';
 
 const NANOS_PER_SECOND = 1e9;
 const MAX_OBSERVATION_AGE_NANOS = 250_000_000;
@@ -66,16 +67,14 @@ export class MotionPlayout {
   }
 }
 
-export const CAR_TRIAL_SECONDS = 14;
 export const CAR_RENDER_BLOCK = 128;
 const PREROLL_S = 1;
-const ROUTE_LATENCY_NANOS = 60_000_000;
+const ROUTE_LATENCY_NANOS = CAR_ROUTE_LATENCY_S * NANOS_PER_SECOND;
 const DECODED_PROGRAM_LATENCY_NANOS = 30_000_000;
 const OBSERVATION_PERIOD_NANOS = 50_000_000;
 const OBSERVATION_LATENCY_NANOS = 20_000_000;
 const CAR_SPEED_MPS = 100 / 3.6;
-const ROAD_OFFSET_M = 60;
-const SOUND_SPEED_MPS = speedOfSound(20);
+const SOUND_SPEED_MPS = speedOfSound(CAR_TEMPERATURE_C);
 
 function carAlongRoadM(timeS: number): number {
   return (timeS - CAR_TRIAL_SECONDS / 2) * CAR_SPEED_MPS;
@@ -107,7 +106,7 @@ export function runMovingCar(dsp: Dsp, program: Float32Array) {
     while (measuredAtNanos + OBSERVATION_LATENCY_NANOS <= submitNanos) {
       const timeS = measuredAtNanos / NANOS_PER_SECOND;
       const alongM = carAlongRoadM(timeS);
-      const rangeM = Math.hypot(alongM, ROAD_OFFSET_M);
+      const rangeM = Math.hypot(alongM, CAR_ROAD_OFFSET_M);
       const delayNanos = Math.round(rangeM / SOUND_SPEED_MPS * NANOS_PER_SECOND + 100_000 * Math.sin(17 * timeS));
       const delayRate = (CAR_SPEED_MPS * alongM / rangeM + 0.1 * Math.cos(13 * timeS)) / SOUND_SPEED_MPS;
       playout.observe({ measuredAtNanos, delayNanos, delayRate }, measuredAtNanos + OBSERVATION_LATENCY_NANOS);
@@ -137,7 +136,7 @@ export function runMovingCar(dsp: Dsp, program: Float32Array) {
       }
       if (playout.gain < 1) fadedFrames++;
 
-      const trueDelayS = Math.hypot(carAlongRoadM(frame / FS), ROAD_OFFSET_M) / SOUND_SPEED_MPS;
+      const trueDelayS = Math.hypot(carAlongRoadM(frame / FS), CAR_ROAD_OFFSET_M) / SOUND_SPEED_MPS;
       if (frame === 0) fixedDelayS = playout.delayS;
       maxFixedErrorMs = Math.max(maxFixedErrorMs, 1000 * Math.abs(fixedDelayS - trueDelayS));
       maxErrorMs = Math.max(maxErrorMs, 1000 * Math.abs(playout.delayS - trueDelayS));
@@ -154,4 +153,11 @@ export function runMovingCar(dsp: Dsp, program: Float32Array) {
     blockTimesMs.push(performance.now() - started);
   }
   return { pcm, minRate, maxRate, maxRateStep, minCursorStep, maxCursorStep, maxErrorMs, maxFixedErrorMs, unavailableFrames, fadedFrames, blockTimesMs };
+}
+
+/** An excerpt centred on closest approach for the bounded native debug audition. */
+export function movingCarAudition(dsp: Dsp, durationS: number, seed: number): Float32Array {
+  const { pcm } = runMovingCar(dsp, danceLoop(PREROLL_S + CAR_TRIAL_SECONDS, seed));
+  const start = Math.round((CAR_TRIAL_SECONDS - durationS) / 2 * FS);
+  return pcm.slice(start, start + durationS * FS);
 }
