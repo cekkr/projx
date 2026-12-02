@@ -122,6 +122,13 @@ No roadmap, ADR (architecture decision record), product specification, contribut
 - Playback MUST be scheduled against the audio hardware clock: `AVAudioTime` on iOS, `AudioTimestamp` on Android, and `AudioContext` time / `outputLatency` on the DJ app. It MUST NOT be scheduled with UI timers, `sleep`, coroutine `delay`, or `setTimeout`.
 - Precision loss is a bug. Keep nanosecond integers end to end.
 
+### Moving cars are a playback reference
+
+- A phone routed to a car's sound system is a potential moving speaker. Its playback should follow the local acoustic appointment in real time. An approaching car reads the program faster as its propagation delay shrinks. A receding car slows down as the delay grows. At closest approach the rate passes smoothly through nominal.
+- Use timestamped on-device observations and predict the appointment at the actual acoustic output instant, including the car route's latency and hardware clock drift. Keep precise position and raw calibration audio on the device. Run motion tracking locally between planner updates and advance one continuous fractional source cursor. Keep delay and rate continuous across updates, with no audible seeks, repeated blocks, or missing blocks while observations and decoded audio are available.
+- The stationary §9.6 ramp's ±0.1% correction is too small for sustained motion. Where timing is stale, uncertain, or beyond the delivery window, apply the existing fade and concealment policy. Re-anchor after reaching silence. Verify coherence and attenuation separately wherever moving and stationary speakers overlap. A moving car cannot define a fixed calibration point.
+- The reference is a 100 km/h car passing 60 m from the PA. Run `npm run experiment:moving-car -w projx-simulator` to check the rendered PCM cursor, timing error, decoded sample availability, and processing budget. Use `-- --music <local-file> --offset 30 --out <new.wav>` to repeat with a local excerpt such as `hollywood.mp3` on macOS. The default generated track makes the check reproducible offline. The reference currently runs in the simulator. Live car playback requires native transport, clocked audio output and measured route latency on both phone platforms. [Protocol §9.6 moving speaker trial](docs/PROTOCOL.md#moving-speaker-trial)
+
 ### Automatic calibration, not manual setup
 
 - Users MUST NOT be asked to enter distances, delays, or volumes. Placement and per-speaker delay come from **microphone-based acoustic time of flight** (precise), assisted by **location and proximity signals** (coarse); see [`PROTOCOL.md` §7](docs/PROTOCOL.md#7-automatic-calibration--planned).
@@ -795,6 +802,7 @@ npm run maps -w projx-simulator      # regenerate the reference maps in docs/gra
 npm run experiment:pcm -w projx-simulator -- --scene garden --pcm <mono f32> --sample-rate 44100 --out <dir>   # simulator/PCM_EXPERIMENTS.md
 npm run experiment:calibration-stress -w projx-simulator  # seeded fault, redundancy and leakage comparisons
 npm run experiment:passive-calibration -w projx-simulator -- --music ~/Music/track.mp3 --offset 1200  # passive booth timing under capture faults, macOS
+npm run experiment:moving-car -w projx-simulator  # continuous motion playout against the PA wavefront
 npm run experiment:codec -w projx-simulator -- --out <dir> [--pcm <mono f32> --sample-rate 44100] [--opus]       # simulator/CODEC_EXPERIMENTS.md
 npm run experiment:phones -w projx-simulator   # simulator/PHONE_EXPERIMENTS.md: speakers heard, room noise, the program as data (about 25 s)
 npm run experiment:optimization -w projx-simulator # simulator/OPTIMIZATION_EXPERIMENTS.md: joint delay, level, stream and transport comparisons
@@ -810,6 +818,8 @@ xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/plat
 ```
 
 Verification record:
+
+- **Moving car playback reference (2026-12-02).** The seeded track and a 15-second excerpt of local `hollywood.mp3` produced a 14-second pass at 100 km/h. Peak simulated cabin timing error was 0.787 ms with rate tracking and 418 ms with a fixed delay. Playback stayed at 0.9220–1.0784× with zero unavailable samples. All 5,250 rendered blocks in the MP3 trial took less than their 2.67 ms budget. The 426 existing workspace tests and both new motion tests passed, along with 84 Swift tests, 93 Kotlin tests, the Electron smoke test and both debug builds. Physical devices and vehicle audio routes still need validation. [Moving speaker trial](docs/PROTOCOL.md#moving-speaker-trial)
 
 - **Planner lowering and passive program timing (2026-12-02).** All 426 JavaScript tests passed, including the seeded simulator report. The Electron smoke test passed. The 200-pair planner benchmark preserved all plans and status and reduced median time from 2.77 s to 2.26 s. The seeded plain also matched exactly. Across two excerpts from the local Beethoven MP3, rate correction brought the drifted booth captures from 51 to 70 of 72 arrivals within 1 ms. Two corrected captures missed the arrival, and none of the silent controls detected one. [Passive booth trial](simulator/PCM_EXPERIMENTS.md#passive-program-timing-under-capture-faults)
 
@@ -932,6 +942,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Shorter offline recognition signals and motion pilot | [PCM tests](simulator/test/program.test.ts) and [frequency-pilot tests](simulator/test/pilot.test.ts) |
 | Seeded capture faults, network descriptor deadlines, retry agreement and leakage screening | [Calibration stress tests](simulator/test/calibration-stress.test.ts) |
 | Passive program timing, sample-rate correction and silent controls | [Passive calibration tests](simulator/test/passive-calibration.test.ts) |
+| Moving car PCM timing, monotonic cursor, rate continuity, stale observations and silent recovery | [Moving car tests](simulator/test/moving-car.test.ts) |
 | Local Opus program sequencing, gaps, PA clock tags and decoded level | [`program-buffer.test.ts`](dj-app/test/program-buffer.test.ts), `output-clock.test.ts`, and the [Electron smoke test](dj-app/src/renderer/smoke.ts) |
 | Program datagram bytes, field validation, epoch admission and clock use | [Shared byte vectors](docs/program-datagram-vectors.tsv), [DJ codec tests](dj-app/test/program-datagram.test.ts), both native `ProgramDatagram` suites, and the [Electron smoke test](dj-app/src/renderer/smoke.ts) |
 | Reliable program announcements, permissions, late joins and epoch resets | [Shared stream vectors](docs/program-stream-vectors.tsv), both native `ProgramDatagram` and `SpeakerSession` suites, [helper tests](node/test/server.test.ts), [DJ party tests](dj-app/test/party.test.ts), and the [Electron smoke test](dj-app/src/renderer/smoke.ts) |
@@ -1070,6 +1081,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
    - Phones apply their plan's band gains through a six-band filter bank that reconstructs the program at 0 dB (P2P §18), never above the level the user set.
    - Group activation at a shared instant, after the clock-authority decision; zone field deformation (P2P §46.5); pilot assignment (P2P §16).
    - Speaker roles (P2P §51): the planner classifies leaders, followers, islands, and groups, and sends followers a "follow" entry with a level cap; followers lock to the leaders' flow from their microphones (a contract change, after validation on real phones).
+   - Moving car playback. Validate estimates from device position and passive audio against the [moving speaker trial](docs/PROTOCOL.md#moving-speaker-trial), then drive the native hardware-clock resampler from those observations. Measure curve and stop tracking, clock and route changes, buffer pressure, and timing and gain where the car overlaps other speakers.
    - Estimate per-band relevance, output latency and Bluetooth route response from the program audio. Measure Doppler and rate matching with the `dsp` resampler. Compare the faster pilot and codes offline (P2P §53.3–§53.4).
 
 ## Task Start and Handoff Checklist
