@@ -223,4 +223,12 @@ Run the DJ app:
 npm start -w projx-dj-app
 ```
 
+Build a standalone macOS test app using the installed Electron runtime:
+
+```bash
+npm run package:macos -w projx-dj-app -- --smoke
+```
+
+The command tests the extracted app and writes a ZIP containing the ad-hoc-signed bundle to `dj-app/build/`. Unzip it and open **projX DJ Set.app** for local testing.
+
 Contributors and AI agents: start with [`AGENTS.md`](AGENTS.md).

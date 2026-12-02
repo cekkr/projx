@@ -12,6 +12,7 @@
     "build": "npm run build -w projx-dsp && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke-test",
+    "package:macos": "npm run build -w projx-dsp && node scripts/package-macos.mjs",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.worklet.json && tsc --noEmit -p tsconfig.worker.json",
     "check": "npm run typecheck && npm test"

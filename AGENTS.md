@@ -49,6 +49,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - Both native cores buffer recent program datagrams, exchange a compact have-map through a transport interface, and suppress redundant or late Bluetooth repairs per neighbour. Live radio links remain planned.
   - FFT, metering, and probe cross-correlation kernels.
   - The DJ app's party control and multi-input analysis (verified in a headless Electron run).
+  - An ad-hoc-signed macOS DJ development app packaged as a ZIP with an extracted-app smoke test.
   - The venue simulator: a hill with acoustics (terrain, buildings and walls, ground impedance, loudspeaker distortion and directivity in any orientation, Bluetooth speakers, Doppler), simulated phones running the real mobile UI, the DJ app connected through an embedded helper, a calibration prototype with coded announces, rate-matched detection of moving devices and a per-band output check, the whole §9 alignment loop through the helper's planner, and a prototype of speaker roles that lets quiet speakers follow the flow (P2P §51).
   - A first slice of spatial alignment ([`PROTOCOL.md` §9](docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): band controls, plan acceptance, and jump-free delay transitions in the native cores; the delay-graph solver and session planner in the helper (the default planner) and the DJ app (the fallback).
   - The planner's side of the delay budget ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)): `late` speakers in the live zone around the PA, far speakers on the PA's `wavefront`, and exclusions per component, so 130 phones plan together.
@@ -777,6 +778,7 @@ npm ci
 npm run check                       # typecheck + tests across workspaces; verifies the graph-js browser bundle
 npm run build:graph -w projx-mobile-ui # regenerate checked-in graph vendor asset after a dependency change
 npm run smoke -w projx-dj-app        # headless Electron end-to-end (FAFT on WebGPU included)
+npm run package:macos -w projx-dj-app -- --smoke # build the local macOS ZIP and test its extracted app
 npm start -w projx-dj-app            # run the DJ app
 npm start -w projx-node-helper       # standalone helper on 127.0.0.1:8787
 npm start -w projx-simulator         # venue simulator: dashboard 127.0.0.1:8790, helper ws://127.0.0.1:8788/ws
@@ -807,6 +809,8 @@ xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/plat
 ```
 
 Verification record:
+
+- **Standalone macOS DJ development app (2026-12-02).** All 59 DJ tests and the source-tree Electron smoke test passed. The Apple silicon archive passed recursive signature checks after extraction and ran the same smoke test outside the checkout with a fresh profile. That test brought up a LAN party, decoded the local Opus stream, and verified renderer isolation. Packaging left the source-tree build intact. Physical audio capture, network permission prompts, and Intel builds still need validation.
 
 - **Noisy Garden Party on both phone apps (2026-12-02).** An iPhone 17 Simulator XCTest started and stopped the venue audition, and a Pixel 10 Pro emulator played it through the native Android bridge. Both apps hid stale Sound check data when the venue stopped and rejoined after a restart. In the seeded music-on and hybrid datagram trial, the simulated PA's 300 ms look-ahead budget raised planned playback from zero to eight of ten phones. All 84 Swift, 93 Kotlin and 424 JavaScript tests passed, including the seeded report. The Electron smoke test and both debug builds passed. Android release packaged with release lint excluded because the lint tools were unavailable offline. [Garden trial setup](simulator/AGENTS.md#commands)
 
@@ -910,7 +914,7 @@ Verification record:
 
 Graph UI: `@guinetik/graph-js` 0.0.5 is bundled locally in `mobile-ui/www/js/vendor` with its licenses and shared with the DJ app via `projx-mobile-ui/network-graph`. The mobile `check` command verifies reproducibility. No CDN or new permissions are needed; upstream persistent logging is disabled. The optional joined peer-map prototype is documented in BRIDGE §4 without changing native bridge v1.
 
-Network use: dependency installation (npm registry, Gradle and Maven repositories), the Electron binary download from GitHub releases, and the simulator's listening panel, which fetches a random Apple Music preview (the public iTunes Search API and `*.apple.com`) only when asked, keeping it in memory. There is no signing, packaging, or release pipeline yet.
+Network use: dependency installation (npm registry, Gradle and Maven repositories), the Electron binary download from GitHub releases, and the simulator's listening panel, which fetches a random Apple Music preview (the public iTunes Search API and `*.apple.com`) only when asked, keeping it in memory. The macOS development packager uses the installed Electron runtime and signs locally.
 
 ## Test Ownership Map
 
@@ -942,6 +946,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Debug simulator link, audible venue clip and connection loss | `SimulatorLinkTests.swift` ⇄ `SimulatorLinkTest.kt`, [booth tests](simulator/test/booth.test.ts), [party-source tests](mobile-ui/test/party.test.js) |
 | DJ party service (both planner modes, the DJ set's look-ahead), app:// protocol and security headers, speaker-state overview and equalization display | [`dj-app/test/`](dj-app/test), including [`speaker-overview.test.ts`](dj-app/test/speaker-overview.test.ts) |
 | DJ app end to end (worklet + WebAssembly + party + isolation + shared graph/mobile DOM interactions) | [`dj-app/src/renderer/smoke.ts`](dj-app/src/renderer/smoke.ts) via `npm run smoke -w projx-dj-app` |
+| macOS archive round trip, nested code signatures, and packaged DJ app startup | [`dj-app/scripts/package-macos.mjs`](dj-app/scripts/package-macos.mjs) via `npm run package:macos -w projx-dj-app -- --smoke` |
 
 Known test gaps:
 
@@ -1001,7 +1006,7 @@ Known test gaps:
 ### Experimental / Scaffold
 
 - Phone app shells. The player screen runs in a desktop browser on simulated parties; inside the apps it waits for the discovery bridge methods.
-- The DJ app booth UI (no menu, no packaging).
+- The DJ app booth UI (no custom application menu).
 
 ### Known Gaps
 
@@ -1027,7 +1032,7 @@ Known test gaps:
   13. Rhythm across bands: reports can now carry each band's level (`bandLevelDb`), so the planner can weigh a far PA's bass against a speaker's mids; levels above the noise, and how the relay decisions should use them, are not designed.
   14. The party level: the median speaker's own level at its zone's edge (61.0 dB on the plain) or a level the DJ sets; and the hearing ceiling (96 dB SPL per band, unweighted) against a standard's A-weighted limit.
 - **Decided:** phones keep a DJ mode for later, hidden in Settings. Players are the default, and the DJ desktop app is the host today.
-- The DJ app has no packaging, signing, or update pipeline, and has not been tested on Windows or Linux. Multichannel capture per device may be limited by Chromium.
+- The DJ app's macOS development package is ad-hoc-signed. Developer ID signing, notarization, and auto-update remain planned. Windows and Linux packages still need implementation and testing. Multichannel capture per device may be limited by Chromium.
 - The phone apps have run only on the iOS Simulator and the Android emulator (driving simulated phones), never on a device. A speaker aimed back at the PA reads "In sync"; silent phones say why only where native knows the planner's state (in the simulator, its booth party, whether the simulated DJ or the DJ app holds it with the helper planning).
 - Room noise can be measured only while a phone is silent (its own program's residual masks it), so a phone measures before it plays; how real echo cancellation on phones compares with the simulator's 25 dB is unmeasured.
 - AGP is pinned at 9.0.0 (9.4.1 exists).
@@ -1046,7 +1051,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
    - On-device microphone capture and location-assisted grouping support passive timing and leave unsupported paths unmeasured.
 5. Phone helper client and party join: connect the native control sessions to the WebSocket and the discovery bridge methods. Add location-based discovery with the reach rule and auto-join ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)) and the session code, QR code, and LAN discovery fallbacks.
 6. Phone DJ mode (hosting from a phone), reached from Settings.
-7. DJ app packaging for macOS, Windows, and Linux, and loopback capture.
+7. DJ app distribution: extend the local macOS package to Developer ID signing and notarization, add Windows and Linux packages, and implement loopback capture.
 8. ML features through a worker and ONNX Runtime Web (WebGPU), once a model is chosen.
 9. Program delivery (§10): the datagram transport in the helper, the Bluetooth mesh on both platforms (seed from the DJ app, repair, feeder offload), supplying repair deadlines from the active transport, reporting measured windows, and re-planning when delivery degrades.
    - **Implemented in the native cores:** bounded relay storage, [have-map v1](docs/PROTOCOL.md#bluetooth-have-map-v1), per-link repair selection with fresh inventory, deadlines and one accepted enqueue per slot, and delivery finalization against local repair deadlines.

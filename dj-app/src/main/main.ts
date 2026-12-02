@@ -16,6 +16,10 @@ protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
 if (smokeTest) {
+  if (process.argv.includes('--expect-packaged') && !app.isPackaged) {
+    console.error('smoke test: expected the standalone app bundle');
+    app.exit(2);
+  }
   // The smoke test starts audio without a user gesture.
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 }

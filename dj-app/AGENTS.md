@@ -21,12 +21,13 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
   - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `projx-dsp` WebAssembly kernels in an AudioWorklet.
   - A headless smoke test.
+  - A standalone macOS development ZIP with an ad-hoc signature and an opt-in smoke test of the extracted app.
 - **Not implemented:**
   - Sending program packets to speakers.
   - Phone app connections and automatic calibration. Real devices do not feed acoustic observations to the planner yet.
   - Measuring the PA's acoustic output latency.
   - ML.
-  - Packaging, signing, and auto-update.
+  - Windows and Linux packaging, Developer ID signing, notarization, and auto-update.
 
 ## Architecture
 
@@ -85,6 +86,7 @@ Workspace `projx-dj-app`: `"type": "module"`, `main: dist/main.cjs`.
   - `build`: builds `projx-dsp`, then runs esbuild.
   - `start`: build, then `electron .`.
   - `smoke`: build, then `electron . --smoke-test`.
+  - `package:macos`: build a versioned ZIP with the installed Electron runtime. Pass `-- --smoke` to launch a scratch extraction and run the headless test.
   - `test`: `node --test`.
   - `typecheck`: the four programs.
   - `check`: typecheck + test.
@@ -95,6 +97,11 @@ Workspace `projx-dj-app`: `"type": "module"`, `main: dist/main.cjs`.
 esbuild bundles five entries: main (CJS, `electron` external, plus `ws`'s optional native add-ons `bufferutil`/`utf-8-validate` external), preload (CJS), renderer (ESM), worklet (ESM), and program encoder worker (ESM). It then copies `index.html`, `styles.css`, the shared graph stylesheet and third-party licenses, and `projx-dsp.wasm` (resolved via `import.meta.resolve('projx-dsp/projx-dsp.wasm')`) into `dist/renderer/`.
 
 - **Common mistakes:** Emitting main as ESM. The bundled CommonJS `ws` would then fail on dynamic `require`.
+- Packaging passes a fresh output directory to the same builder, so it leaves the developer's `dist/` available.
+
+### [`scripts/package-macos.mjs`](scripts/package-macos.mjs) and [`scripts/macos-audio-input.plist`](scripts/macos-audio-input.plist)
+
+The macOS packager copies the installed workspace Electron runtime, checks its version and architecture, and builds the app into the copy's `Contents/Resources/app`. The app uses its own bundle identifier and purpose strings for selected audio inputs and local helper connections. The packager signs the nested executables and frameworks before the app and applies the audio-input entitlement to the app. It verifies both the staged bundle and the extracted ZIP before replacing the previous archive. `--smoke` uses a temporary profile outside the checkout and requires Electron to report that it is packaged. [Electron application packaging](https://www.electronjs.org/docs/latest/tutorial/application-distribution), [Apple code signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac).
 
 ### [`src/shared/ipc.ts`](src/shared/ipc.ts)
 
@@ -299,6 +306,7 @@ npm ci                                  # all workspaces
 node node_modules/electron/install.js      # fetch the Electron binary (checksum-verified) if dist/ is missing
 npm run check -w projx-dj-app            # typecheck + Node tests (verified 2026-09-27)
 npm run smoke -w projx-dj-app            # headless end-to-end run (verified 2026-10-05, macOS arm64, WebGPU on Apple Metal 3)
+npm run package:macos -w projx-dj-app -- --smoke # standalone local ZIP and extracted-app smoke test
 npm start -w projx-dj-app                # run the app
 ```
 
@@ -310,9 +318,9 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
 
 - **Multichannel capture:** Chromium may cap a single `getUserMedia` track at 2 channels on some platforms and drivers, even when the interface exposes more. Capturing several devices at once works. If a DJ interface's 4–8 channels are needed from one device, add a native capture add-on (miniaudio or PortAudio), which needs user approval. Verify with the target hardware first.
 - **System audio / DJ software output:** capturing Traktor, Rekordbox, etc. needs a loopback device (BlackHole on macOS, virtual cables or WASAPI loopback via `desktopCapturer` on Windows). This is not wired yet.
-- **macOS permissions:** packaged builds need `NSMicrophoneUsageDescription` and the audio-input entitlement. Development runs use Electron's own Info.plist.
+- **macOS permissions:** the local app bundle has `NSMicrophoneUsageDescription`, `NSLocalNetworkUsageDescription`, and the audio-input entitlement. Source-tree runs use Electron's own Info.plist. A physical input and LAN permission prompts still need validation from the packaged app. [Apple local network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
 - **Not implemented:**
-  - Packaging (electron-builder or Forge), code signing, notarization, and auto-update.
+  - Windows and Linux packaging, public distribution signing and notarization, and auto-update.
   - An application menu.
   - Live datagram delivery and phone playback.
   - Passive acoustic calibration from program material ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
