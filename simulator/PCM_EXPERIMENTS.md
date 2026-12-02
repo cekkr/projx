@@ -46,6 +46,41 @@ Both profiles ran on the same garden scene and a two-second synthetic 48 kHz mon
 
 The fast run passed the arrival check. The reference run reproduced one arrival more than 1 ms from any modeled path after cancellation, including when rerun from the prior commit. Shorter bursts reduced coverage in this comparison. These measurements came from rendered PCM.
 
+## Calibration under saturation and noise
+
+Run the standalone booth experiment with three fixed seeds and a synthetic dance loop. It renders the PA and four receiving phones without a local track, audio output, sockets or a device lab. It prints a Markdown comparison by default. The `--json` option includes each receiver's delivery outcome, measured delays, clipping and leakage scores.
+
+```sh
+npm run experiment:calibration-stress -w projx-simulator
+npm run --silent experiment:calibration-stress -w projx-simulator -- --json > /tmp/projx-calibration-stress.json
+```
+
+Each seed compares clean captures, increased loudspeaker drive, temporary microphone gain that overloads the ADC, broadband impulsive noise, a narrow-band interferer in the probe band, and a combination. Seeds vary the burst positions, gain, interference frequency and phase. A probe and its control share the same program, noise and fault realizations, including the same clipping stage. Each code uses the 20.5–23.4 kHz band and the existing source filter. The longer option puts two distinct 99.7 ms codes 12 ms apart at the same peak level. A retry sends a new code 600 ms after the first slot and keeps its level. The adaptive policy retries when a phone lacks credible evidence. The confirmation policy always requires two matching slots.
+
+The detector looks within the expected code window from the scheduled emission and coarse location. It rejects a burst with more than 1% clipped samples in the detected code and two estimates that differ by more than 1 ms. The candidate must still match the coarse-location gate. The experiment compares accepting a single acoustic estimate with requiring timely receipt of that slot's descriptor over the simulated cell, three-hop Bluetooth mesh, or either. The existing network model supplies the independent delivery traces. Each trace uses a 150 ms deadline, the booth cell at 90% background load, and mesh hops of 35–55 ms with 12% retry probability. The network supplies the expected identity and schedule. The local recording supplies the propagation time. The experiment models downlink receipt, with ideal knowledge at the DJ of which phones need a retry. It leaves out request latency, acknowledgement loss, authentication and real radio behavior.
+
+The production planner runs in process on the resulting one-way PA observations and a nominal self-path per phone. The run isolates the calibration effect with ideal music delivery and known output latency. The synchronization metric compares the actual modeled PA and phone arrivals at each planned phone's microphone at 1 kHz, including the seeded clock residual. This is a timing comparison at the microphones in one booth. Per-band coherence, listener coverage and physical calibration need their own measurements.
+
+Every paired capture includes a below-20-kHz spectrum check. A slot fails the separate leakage screen if any of the five sampled microphones shows a detectable difference below 20 kHz or clips in either capture. The screen uses the existing FFT resolution and display floor. It is a simulator diagnostic. ADC clipping can create artifacts in the recording, and humans can sometimes hear tones above 20 kHz. Dedicated probes remain offline. [Human hearing measurements](https://www.jstage.jst.go.jp/article/ast/27/1/27_1_12/_article)
+
+### Results, 2026-12-02
+
+Each policy had 72 phone observations available across the six conditions and three seeds. This table gives the timing results before the leakage screen.
+
+| Policy | Planned within 1 ms | Plans | Wrong acoustic arrivals |
+| --- | ---: | ---: | ---: |
+| One burst, acoustic baseline | 29 | 29 | 0 |
+| One burst, internet only | 18 | 18 | 0 |
+| One burst, Bluetooth only | 22 | 22 | 0 |
+| One burst, either route | 25 | 25 | 0 |
+| Longer pair, either route | 45 | 46 | 1 |
+| Retry on missing evidence, either route | 35 | 36 | 1 |
+| Require two matching slots, either route | 23 | 23 | 0 |
+
+The longer pair increased accurate plans under ADC saturation from 1 to 7 and recovered 4 in mixed conditions where the single burst yielded zero. The longer pair spans 211.3 ms and the single burst spans 99.7 ms. A retry can extend the exchange to 699.7 ms from the first burst. No-announce controls accepted zero candidates.
+
+All 54 slot profiles failed the modeled leakage and clipping screen. Peak below-20-kHz difference was −15.4 dBFS at a simulated microphone over a 171 ms analysis window. The probes remain offline.
+
 ## Verified 2026-09-27
 
 Track: *The Best of Beethoven - (320 Kbps).mp3*, mono downmix from 44.1 kHz. Excerpts 05:00–06:00 (garden, seed 20260927) and 30:00–31:00 (hill, its default seed). Both scenes contain twelve devices, including ten joined phone peers.

@@ -62,6 +62,8 @@ export interface ProgramOptions {
   cancelProgram?: boolean;
   /** Silence the announces without changing the slot structure, for false-positive controls. */
   silenceAnnounces?: boolean;
+  /** Optional offline disturbance at the microphone input, before the ADC clamps samples. */
+  disturbMicrophone?: (request: MixRequest, input: Float32Array) => void;
   /** Optional diagnostic microphone callback, before self-announce cancellation. */
   onCapture?: (request: MixRequest, pcm: Float32Array) => void;
 }
@@ -193,6 +195,7 @@ export class ProgramRenderer {
       const filtered = this.#dsp.convolve(white, kernel);
       for (let i = 0; i < output.length; i++) output[i]! += filtered[i + 2 * HALF]! * scale;
     });
+    this.#options.disturbMicrophone?.(request, output);
     for (let i = 0; i < output.length; i++) output[i] = Math.max(-1, Math.min(1, output[i]!));
     this.#options.onCapture?.(request, output);
     return output;

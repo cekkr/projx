@@ -8,6 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "experiment:calibration-stress": "npm run build -w projx-dsp && node src/experiments/calibration-stress-main.ts",
     "experiment:pcm": "npm run build -w projx-dsp && node src/experiments/main.ts",
     "experiment:codec": "npm run build -w projx-dsp && node src/experiments/codec.ts",
     "experiment:eq-codec": "npm run build -w projx-dsp && node src/experiments/eq-codec.ts",

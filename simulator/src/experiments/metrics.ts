@@ -1,8 +1,9 @@
 import type { Dsp } from 'projx-dsp';
 import { PROGRAM_SAMPLE_RATE } from '../calibration/program.ts';
 export const FFT_BANDS = [0, 120, 300, 1_000, 2_500, 5_000, 16_000, 20_000, 24_000];
+export const PCM_DBFS_FLOOR = -240;
 export interface SpectrumMetrics { rmsDbfs: number; peakDbfs: number; clipped: number; maxAudibleWindowDbfs: number; bandRmsDbfs: number[]; spectrumDbfs: number[] }
-const db = (value: number) => value > 1e-12 ? 20 * Math.log10(value) : -240;
+const db = (value: number) => value > 1e-12 ? 20 * Math.log10(value) : PCM_DBFS_FLOOR;
 /** Hann-windowed 8192-point Welch spectra, 50% overlap, with energy/coherent-gain correction. */
 export function spectrumMetrics(dsp: Dsp, pcm: Float32Array): SpectrumMetrics {
   const n = 8192, { input } = dsp.configureFft(n);
