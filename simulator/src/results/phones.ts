@@ -13,6 +13,7 @@ import { runSoundings } from '../calibration/sounding.ts';
 import { danceLoop } from '../experiments/codec-bench.ts';
 import { planInProcess } from '../transport/compare.ts';
 import { BLUETOOTH_HEADER_BYTES, DEFAULT_ADAPTIVE, playbackStats, programRun, type DeliveryMode, type NetworkSpec, type Transport } from '../transport/delivery.ts';
+import { HAVE_MAP_BYTES } from '../transport/have-map.ts';
 import { encodeProgram, STREAM_PROFILES, streamToPhones, type StreamRun } from '../transport/stream.ts';
 import { boothScene } from '../world/booth.ts';
 import { festivalScene } from '../world/festival.ts';
@@ -250,11 +251,19 @@ function haveMapSection(): string[] {
   const phones = phonesOf(festival);
   const pa = festival.devices.find((device) => device.kind === 'pa')!;
   const rows: string[][] = [];
+  const policies = [
+    ...[null, 0, 0.02, 0.06].map((delay) => ({
+      label: delay === null ? 'No inventory' : `Continuous ${delay * 1000} ms`, delay, snapshots: undefined,
+    })),
+    ...[0.02, 0.06, 0.1].map((intervalS) => ({
+      label: `Every ${intervalS * 1000} ms`, delay: 0.02, snapshots: { intervalS, lossFraction: 0.1 },
+    })),
+  ];
   for (const capacityKbps of [700, 200]) {
     for (const [bitrateKbps, frameS] of [[128, 0.02], [64, 0.01]] as const) {
-      for (const haveMapDelayS of [null, 0, 0.02, 0.06]) {
+      for (const { label, delay: haveMapDelayS, snapshots: haveMapSnapshots } of policies) {
         const network: NetworkSpec = { ...festival.network, bitrateKbps, frameS, adaptive: null,
-          bluetooth: { ...festival.network.bluetooth, capacityKbps, haveMapDelayS } };
+          bluetooth: { ...festival.network.bluetooth, capacityKbps, haveMapDelayS, ...(haveMapSnapshots ? { haveMapSnapshots } : {}) } };
         const scene = { ...festival, network };
         const { run, delays, status } = planInProcess(scene, report, phones, 'offload', 'datagram');
         const playing = status.speakers.filter((entry) => phones.includes(entry.peerId) && delays.has(entry.peerId)
@@ -267,12 +276,19 @@ function haveMapSection(): string[] {
           missed += stats.stalledFraction * 100;
         }
         const n = Math.max(1, playing.length);
-        const sends = [...run.bluetoothSends.values()];
-        const perSendKbps = (bitrateKbps * frameS * 1000 + BLUETOOTH_HEADER_BYTES * 8) / ((network.measureS + network.playS) * 1000);
+        const durationKiloS = (run.measureFrames + run.playFrames) * run.frameS * 1000;
+        const perSendKbps = (bitrateKbps * frameS * 1000 + BLUETOOTH_HEADER_BYTES * 8) / durationKiloS;
+        const perControlKbps = (HAVE_MAP_BYTES + BLUETOOTH_HEADER_BYTES) * 8 / durationKiloS;
+        let payload = 0, control = 0, busiest = 0;
+        for (const [id, sends] of run.bluetoothSends) {
+          const payloadKbps = sends * perSendKbps;
+          const controlKbps = (run.bluetoothControlSends?.get(id) ?? 0) * perControlKbps;
+          payload += payloadKbps;
+          control += controlKbps;
+          busiest = Math.max(busiest, payloadKbps + controlKbps);
+        }
         rows.push([String(capacityKbps), `${bitrateKbps} / ${frameS * 1000} ms`,
-          haveMapDelayS === null ? 'No inventory' : `${haveMapDelayS * 1000} ms`,
-          (sends.reduce((a, b) => a + b, 0) * perSendKbps).toFixed(0),
-          (Math.max(0, ...sends) * perSendKbps).toFixed(0),
+          label, payload.toFixed(0), control.toFixed(0), busiest.toFixed(0),
           String([...run.bluetoothLoad.values()].filter((load) => load > 1).length),
           String(playing.length), fixed(median(run.devices.map((device) => device.boundS === null ? NaN : device.boundS * 1000)), 0),
           (missed / n).toFixed(2), (frozen / n).toFixed(2)]);
@@ -281,10 +297,10 @@ function haveMapSection(): string[] {
   }
   return [
     '## 4. Delayed have-maps: avoiding redundant Bluetooth payloads', '',
-    'An opt-in event model of the festival, offload over datagrams. Each first receipt schedules forwarding after the radio queue (or the repair wait). At transmission time a neighbour is skipped only if its receipt plus the have-map delay is already in the past; a copy still in flight does not suppress a send. The immediate sender and the origin never need a copy back. All admitted transmissions count, including duplicates. Edge/frame random draws are paired across policies. The first idle-radio pass estimates offered load, and the second applies queueing and capacity drops, as in the default model.', '',
-    'No inventory is the paired event-model baseline, not the legacy eager-push accounting used in sections 2–3 and the default scenes. Zero milliseconds is an ideal information bound; 20 and 60 ms expose stale information. These are payload-only savings: have-map bytes, loss, contention and scheduling are not modelled, so this is not a net radio-capacity claim or a proposed wire format. Encoding and the booth link keep the scene defaults. Plans use the real helper planner in process; missed frames and freezes are measured at each playing phone’s planned deadline.', '',
-    'The queue/drop parameters are frozen from the first pass, not iterated to equilibrium or enforced by a packet scheduler. Forwarding changes in the second pass can therefore exceed the assumed radio capacity; “Overloaded radios” counts the first-pass offered loads. The low-capacity rows expose this approximation and must not be read as achievable radio throughput.', '',
-    'Payload, radio load and median bound describe the full stream. Missed frames and freezes use the selected stream per phone. The model simulates full and lighter traffic independently.', '',
-    markdownTable(['Radio kbit/s', 'Stream kbit/s / frame', 'Inventory delay', 'Payload kbit/s, mesh total', 'Busiest radio kbit/s', 'Overloaded radios', 'Playing', 'Median full bound ms', 'Missed %', 'Frozen s/min'], rows), '',
+    'The festival uses offload over datagrams. Each first receipt schedules forwarding after the radio queue or repair wait. The sender skips a neighbour only when it already knows that the neighbour holds the frame. The origin and immediate sender need no copy back. All admitted payload transmissions count, including duplicates. The rows use paired payload edge and frame draws.', '',
+    'The no-inventory baseline uses the same event model. Continuous inventory supplies idealised receipt knowledge at a fixed delay with no control traffic. Periodic inventory attempts a 54-byte have-map plus 12 bytes of link overhead in each direction per interval. Each link has a seeded phase and 10% snapshot loss. A snapshot takes 20 ms to arrive, covers only receipts known when it was sampled, and expires 100 ms after arrival. Every attempt consumes offered radio capacity, including losses.', '',
+    'The first pass estimates offered load. The second pass reserves control capacity and applies queueing and capacity drops to payloads. Control transit is fixed, and the model assumes stable links and independent radio budgets. The busiest-radio column adds admitted payload and attempted control. This two-pass approximation can exceed the assumed radio capacity. Interference, inventory retirement and contention across radios require measurements.', '',
+    'Payload, radio load and median bound describe the full stream. The real helper planner runs in process. Missed frames and freezes use the selected stream per phone at its planned deadline. The model simulates full and lighter traffic independently.', '',
+    markdownTable(['Radio kbit/s', 'Stream kbit/s / frame', 'Inventory', 'Payload kbit/s', 'Control kbit/s', 'Busiest radio kbit/s', 'Overloaded radios', 'Playing', 'Median full bound ms', 'Missed %', 'Frozen s/min'], rows), '',
   ];
 }

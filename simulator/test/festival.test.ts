@@ -172,9 +172,10 @@ test('switching to TCP to every phone freezes more; the comparison covers every 
   simulation.updateSettings({ delivery: 'offload', transport: 'datagram' });
 });
 
-test('delayed have-maps feed real helper plans and the simulated phone Sound check', async () => {
+test('periodic have-maps feed real helper plans and the simulated phone Sound check', async () => {
   const scene = festivalScene();
   scene.network.bluetooth.haveMapDelayS = 0.02;
+  scene.network.bluetooth.haveMapSnapshots = { intervalS: 0.06, lossFraction: 0.1 };
   const experimental = await startSimulator({ port: 0, helperPort: 0, scene,
     calibrationDebounceMs: 300, plannerOptions: { debounceNanos: 0, minIntervalNanos: 0 } });
   try {

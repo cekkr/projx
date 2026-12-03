@@ -85,30 +85,42 @@ The festival with one stream for everyone against the adaptive ladder of [`PROTO
 
 ## 4. Delayed have-maps: avoiding redundant Bluetooth payloads
 
-An opt-in event model of the festival, offload over datagrams. Each first receipt schedules forwarding after the radio queue (or the repair wait). At transmission time a neighbour is skipped only if its receipt plus the have-map delay is already in the past; a copy still in flight does not suppress a send. The immediate sender and the origin never need a copy back. All admitted transmissions count, including duplicates. Edge/frame random draws are paired across policies. The first idle-radio pass estimates offered load, and the second applies queueing and capacity drops, as in the default model.
+The festival uses offload over datagrams. Each first receipt schedules forwarding after the radio queue or repair wait. The sender skips a neighbour only when it already knows that the neighbour holds the frame. The origin and immediate sender need no copy back. All admitted payload transmissions count, including duplicates. The rows use paired payload edge and frame draws.
 
-No inventory is the paired event-model baseline, not the legacy eager-push accounting used in sections 2–3 and the default scenes. Zero milliseconds is an ideal information bound; 20 and 60 ms expose stale information. These are payload-only savings: have-map bytes, loss, contention and scheduling are not modelled, so this is not a net radio-capacity claim or a proposed wire format. Encoding and the booth link keep the scene defaults. Plans use the real helper planner in process; missed frames and freezes are measured at each playing phone’s planned deadline.
+The no-inventory baseline uses the same event model. Continuous inventory supplies idealised receipt knowledge at a fixed delay with no control traffic. Periodic inventory attempts a 54-byte have-map plus 12 bytes of link overhead in each direction per interval. Each link has a seeded phase and 10% snapshot loss. A snapshot takes 20 ms to arrive, covers only receipts known when it was sampled, and expires 100 ms after arrival. Every attempt consumes offered radio capacity, including losses.
 
-The queue/drop parameters are frozen from the first pass, not iterated to equilibrium or enforced by a packet scheduler. Forwarding changes in the second pass can therefore exceed the assumed radio capacity; “Overloaded radios” counts the first-pass offered loads. The low-capacity rows expose this approximation and must not be read as achievable radio throughput.
+The first pass estimates offered load. The second pass reserves control capacity and applies queueing and capacity drops to payloads. Control transit is fixed, and the model assumes stable links and independent radio budgets. The busiest-radio column adds admitted payload and attempted control. This two-pass approximation can exceed the assumed radio capacity. Interference, inventory retirement and contention across radios require measurements.
 
-Payload, radio load and median bound describe the full stream. Missed frames and freezes use the selected stream per phone. The model simulates full and lighter traffic independently.
+Payload, radio load and median bound describe the full stream. The real helper planner runs in process. Missed frames and freezes use the selected stream per phone at its planned deadline. The model simulates full and lighter traffic independently.
 
-| Radio kbit/s | Stream kbit/s / frame | Inventory delay | Payload kbit/s, mesh total | Busiest radio kbit/s | Overloaded radios | Playing | Median full bound ms | Missed % | Frozen s/min |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 700 | 128 / 20 ms | No inventory | 38518 | 771 | 7 | 123 | 191 | 0.52 | 0.20 |
-| 700 | 128 / 20 ms | 0 ms | 20540 | 531 | 1 | 121 | 187 | 0.65 | 0.26 |
-| 700 | 128 / 20 ms | 20 ms | 30503 | 633 | 5 | 122 | 188 | 0.63 | 0.25 |
-| 700 | 128 / 20 ms | 60 ms | 37359 | 701 | 7 | 123 | 191 | 0.52 | 0.20 |
-| 700 | 64 / 10 ms | No inventory | 21715 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
-| 700 | 64 / 10 ms | 0 ms | 12582 | 405 | 0 | 122 | 181 | 0.23 | 0.11 |
-| 700 | 64 / 10 ms | 20 ms | 19532 | 450 | 0 | 122 | 181 | 0.23 | 0.11 |
-| 700 | 64 / 10 ms | 60 ms | 21708 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
-| 200 | 128 / 20 ms | No inventory | 18772 | 258 | 88 | 105 | 213 | 0.79 | 0.22 |
-| 200 | 128 / 20 ms | 0 ms | 8904 | 403 | 48 | 118 | 227 | 1.33 | 0.31 |
-| 200 | 128 / 20 ms | 20 ms | 8131 | 251 | 86 | 108 | 217 | 1.26 | 0.24 |
-| 200 | 128 / 20 ms | 60 ms | 8214 | 198 | 88 | 105 | 213 | 0.79 | 0.22 |
-| 200 | 64 / 10 ms | No inventory | 17407 | 252 | 60 | 121 | 200 | 0.42 | 0.09 |
-| 200 | 64 / 10 ms | 0 ms | 8743 | 235 | 15 | 124 | 190 | 0.28 | 0.11 |
-| 200 | 64 / 10 ms | 20 ms | 9562 | 240 | 52 | 120 | 200 | 0.31 | 0.09 |
-| 200 | 64 / 10 ms | 60 ms | 14756 | 237 | 60 | 121 | 200 | 0.42 | 0.09 |
+| Radio kbit/s | Stream kbit/s / frame | Inventory | Payload kbit/s | Control kbit/s | Busiest radio kbit/s | Overloaded radios | Playing | Median full bound ms | Missed % | Frozen s/min |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 700 | 128 / 20 ms | No inventory | 38518 | 0 | 771 | 7 | 123 | 191 | 0.52 | 0.20 |
+| 700 | 128 / 20 ms | Continuous 0 ms | 20540 | 0 | 531 | 1 | 121 | 187 | 0.65 | 0.26 |
+| 700 | 128 / 20 ms | Continuous 20 ms | 30503 | 0 | 633 | 5 | 122 | 188 | 0.63 | 0.25 |
+| 700 | 128 / 20 ms | Continuous 60 ms | 37359 | 0 | 701 | 7 | 123 | 191 | 0.52 | 0.20 |
+| 700 | 128 / 20 ms | Every 20 ms | 29707 | 9346 | 677 | 10 | 124 | 193 | 0.62 | 0.24 |
+| 700 | 128 / 20 ms | Every 60 ms | 35559 | 3115 | 679 | 10 | 123 | 191 | 0.59 | 0.23 |
+| 700 | 128 / 20 ms | Every 100 ms | 36706 | 1869 | 687 | 7 | 123 | 191 | 0.52 | 0.20 |
+| 700 | 64 / 10 ms | No inventory | 21715 | 0 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | Continuous 0 ms | 12582 | 0 | 405 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | Continuous 20 ms | 19532 | 0 | 450 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | Continuous 60 ms | 21708 | 0 | 515 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | Every 20 ms | 20773 | 9346 | 672 | 1 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | Every 60 ms | 21422 | 3115 | 574 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 700 | 64 / 10 ms | Every 100 ms | 21541 | 1869 | 551 | 0 | 122 | 181 | 0.23 | 0.11 |
+| 200 | 128 / 20 ms | No inventory | 18772 | 0 | 258 | 88 | 105 | 213 | 0.79 | 0.22 |
+| 200 | 128 / 20 ms | Continuous 0 ms | 8904 | 0 | 403 | 48 | 118 | 227 | 1.33 | 0.31 |
+| 200 | 128 / 20 ms | Continuous 20 ms | 8131 | 0 | 251 | 86 | 108 | 217 | 1.26 | 0.24 |
+| 200 | 128 / 20 ms | Continuous 60 ms | 8214 | 0 | 198 | 88 | 105 | 213 | 0.79 | 0.22 |
+| 200 | 128 / 20 ms | Every 20 ms | 4625 | 9346 | 211 | 88 | 96 | 213 | 1.04 | 0.28 |
+| 200 | 128 / 20 ms | Every 60 ms | 7500 | 3115 | 201 | 88 | 103 | 209 | 0.76 | 0.22 |
+| 200 | 128 / 20 ms | Every 100 ms | 8719 | 1869 | 205 | 88 | 105 | 209 | 0.72 | 0.21 |
+| 200 | 64 / 10 ms | No inventory | 17407 | 0 | 252 | 60 | 121 | 200 | 0.42 | 0.09 |
+| 200 | 64 / 10 ms | Continuous 0 ms | 8743 | 0 | 235 | 15 | 124 | 190 | 0.28 | 0.11 |
+| 200 | 64 / 10 ms | Continuous 20 ms | 9562 | 0 | 240 | 52 | 120 | 200 | 0.31 | 0.09 |
+| 200 | 64 / 10 ms | Continuous 60 ms | 14756 | 0 | 237 | 60 | 121 | 200 | 0.42 | 0.09 |
+| 200 | 64 / 10 ms | Every 20 ms | 5509 | 9346 | 211 | 80 | 101 | 202 | 0.68 | 0.11 |
+| 200 | 64 / 10 ms | Every 60 ms | 11636 | 3115 | 226 | 60 | 116 | 200 | 0.33 | 0.09 |
+| 200 | 64 / 10 ms | Every 100 ms | 13539 | 1869 | 233 | 60 | 121 | 200 | 0.38 | 0.09 |
 

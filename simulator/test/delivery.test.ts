@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
 import { compareDelivery, distanceFromPa, planInProcess, summarizeDelivery } from '../src/transport/compare.ts';
 import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, forwardMeshFrame, freezeIntervals, playbackStats, programRun, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
+import { snapshotLink } from '../src/transport/have-map.ts';
+import { mulberry32 } from '../src/world/random.ts';
 import { FESTIVAL_PHONES, festivalScene } from '../src/world/festival.ts';
 
 // The cell and the mesh alone, with the DJ set playing at once (§10.2's live zone): no booth link, no
@@ -274,6 +276,25 @@ test('have-maps suppress only known receipts, never a future or in-flight copy',
   assert.equal(race.time[3], 0.01);
 });
 
+test('periodic inventory uses only fresh snapshots delivered after sampling the receipt', () => {
+  const intervalS = 0.25;
+  const phaseS = mulberry32(7)() * intervalS;
+  const link = snapshotLink({ intervalS, lossFraction: 0 }, 7, 1);
+  const transitS = 0.02;
+  const deliveredS = phaseS + transitS;
+  assert.equal(link.attempts, 4);
+  assert.equal(link.knows(phaseS, deliveredS, transitS, 1), true);
+  assert.equal(link.knows(phaseS, deliveredS + 0.001, transitS, 1), true);
+  assert.equal(link.knows(phaseS, deliveredS - 0.001, transitS, 1), false);
+  assert.equal(link.knows(phaseS + 0.001, deliveredS + 0.001, transitS, 1), false);
+  assert.equal(link.knows(phaseS, deliveredS + 0.101, transitS, 1), false);
+  assert.equal(link.knows(phaseS, deliveredS + 0.1, transitS, 1), true);
+  assert.equal(link.knows(phaseS, deliveredS + 0.001, transitS, 0), false);
+  const lost = snapshotLink({ intervalS, lossFraction: 1 }, 7, 1);
+  assert.equal(lost.attempts, 4);
+  assert.equal(lost.knows(phaseS, deliveredS + 0.001, transitS, 1), false);
+});
+
 test('mesh forwarding preserves frame causality, source bitrate, and alternate routes after a drop', () => {
   const neighbours = [[1, 2], [0, 3], [0, 3], [1, 2], []];
   const input = new Float64Array([0.02, Infinity, Infinity, Infinity, Infinity]);
@@ -303,4 +324,22 @@ test('have-map delivery is opt-in, deterministic, and rejects invalid inventory 
   for (const haveMapDelayS of [-1, NaN, Infinity]) {
     assert.throws(() => simulateDelivery(scene, { ...network, bluetooth: { ...network.bluetooth, haveMapDelayS } }, options), RangeError);
   }
+});
+
+test('lost snapshots still take airtime and leave payloads without receipt knowledge', () => {
+  const bt = { ...scene.network.bluetooth, capacityKbps: 700 };
+  const network = { ...scene.network, adaptive: null, bandLimited: null, measureS: 1, playS: 2 };
+  const options = { deviceIds: phones, mode: 'offload' as const, transport: 'datagram' as const };
+  const baseline = simulateDelivery(scene, { ...network, bluetooth: { ...bt, haveMapDelayS: null } }, options);
+  const scheduled = { ...network, bluetooth: { ...bt, haveMapDelayS: 0.02, haveMapSnapshots: { intervalS: 0.02, lossFraction: 1 } } };
+  const lost = simulateDelivery(scene, scheduled, options);
+  const repeat = simulateDelivery(scene, scheduled, options);
+  assert.deepEqual(lost.bluetoothControlSends, repeat.bluetoothControlSends);
+  assert.deepEqual(lost.availability, repeat.availability);
+  assert.equal([...lost.bluetoothControlSends!.values()].reduce((sum, attempts) => sum + attempts, 0), 300 * lost.links.length);
+  for (const [id, attempts] of lost.bluetoothControlSends!) {
+    const additional = attempts * 66 * 8 / (3 * bt.capacityKbps * 1000);
+    assert.ok(Math.abs(lost.bluetoothLoad.get(id)! - baseline.bluetoothLoad.get(id)! - additional) <= 0.0011, id);
+  }
+  assert.throws(() => simulateDelivery(scene, { ...scheduled, bluetooth: { ...scheduled.bluetooth, haveMapDelayS: null } }, options), RangeError);
 });

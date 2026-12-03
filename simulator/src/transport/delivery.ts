@@ -41,6 +41,7 @@
 
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';
 import type { Device, Scene } from '../world/scene.ts';
+import { HAVE_MAP_BYTES, snapshotLink, type SnapshotPolicy } from './have-map.ts';
 
 export type DeliveryMode = 'ideal' | 'internet' | 'hybrid' | 'offload';
 export const DELIVERY_MODES: readonly DeliveryMode[] = ['ideal', 'internet', 'hybrid', 'offload'];
@@ -88,9 +89,10 @@ export interface BluetoothSpec {
    * BLE 2M PHY between phones carries about 0.7–1.4 Mbit/s of L2CAP data on quiet air, less in a crowd).
    */
   capacityKbps: number;
-  /** Experiment: delayed inventory suppresses sends at transmission time. Null uses the same event
-   * model without inventories; absent preserves the legacy model. Control traffic is not modelled. */
+  /** One-way inventory transit delay. Null selects the event model without inventories. */
   haveMapDelayS?: number | null;
+  /** With a finite inventory delay, send and charge periodic control snapshots over each link. */
+  haveMapSnapshots?: SnapshotPolicy;
 }
 
 /** Bytes a Bluetooth packet adds to a frame: L2CAP and ATT headers, a sequence number. */
@@ -272,9 +274,11 @@ export interface DeliveryRun {
    * sends it only where its repair is the neighbour's first copy. Air time, not latency: the model's hop
    * time grows with the load it offers (`bluetoothLoad`), and an overloaded radio drops what it cannot send.
    * With `haveMapDelayS` present, counts actual admitted payload sends, including duplicates;
-   * inventories suppress only receipts known by transmission time. Control traffic is excluded.
+   * inventories suppress only receipts known by transmission time.
    */
   bluetoothSends: Map<string, number>;
+  /** Control snapshots attempted by each radio, including losses, when scheduled inventory is active. */
+  bluetoothControlSends?: Map<string, number>;
   /** Each mesh node's offered load (see `DeliveryDevice.bluetoothLoad`), by id (`host` for the DJ laptop). */
   bluetoothLoad: Map<string, number>;
   /** The rung the mesh carried, kbit/s; null without adaptive bitrate or a mesh. */
@@ -352,14 +356,23 @@ function simulateProgram(
   if (haveMapDelayS !== undefined && haveMapDelayS !== null && (!Number.isFinite(haveMapDelayS) || haveMapDelayS < 0)) {
     throw new RangeError('haveMapDelayS must be a finite non-negative delay, null, or absent');
   }
+  const snapshots = network.bluetooth.haveMapSnapshots;
+  if (snapshots && (haveMapDelayS == null || !Number.isFinite(snapshots.intervalS) || snapshots.intervalS < 0.01
+    || !(snapshots.lossFraction >= 0 && snapshots.lossFraction <= 1))) {
+    throw new RangeError('have-map snapshots require a transit delay, an interval of at least 10 ms and a loss fraction in [0, 1]');
+  }
   const adaptive = options.mode === 'ideal' ? null : network.adaptive ?? null;
   const usesMesh = options.mode === 'hybrid' || options.mode === 'offload';
   if (adaptive && usesMesh && options.meshKbps === undefined) {
     // The mesh's rung: from every radio's offered load at the top rung, which scales with its packets.
     const ladder = adaptive.ladderKbps;
     const top = simulateProgram(scene, network, { ...options, meshKbps: ladder[0]! });
-    const maxLoad = Math.max(0, ...top.bluetoothLoad.values());
-    const fits = ladder.find((kbps) => maxLoad * packetBytes(kbps, network.frameS) / packetBytes(ladder[0]!, network.frameS) <= adaptive.meshLoad);
+    const fits = ladder.find((kbps) => [...top.bluetoothLoad].every(([id, load]) => {
+      const durationS = (top.measureFrames + top.playFrames) * top.frameS;
+      const control = snapshotLoad(top.bluetoothControlSends?.get(id) ?? 0, durationS, network.bluetooth.capacityKbps);
+      return control + Math.max(0, load - control) * packetBytes(kbps, network.frameS)
+        / packetBytes(ladder[0]!, network.frameS) <= adaptive.meshLoad;
+    }));
     const meshKbps = fits ?? ladder.at(-1)!;
     if (meshKbps === ladder[0]) return top;
     const run = simulateProgram(scene, network, { ...options, meshKbps });
@@ -382,6 +395,10 @@ function simulateProgram(
     ...links.map((link) => ({ id: link.device.id, x: link.device.x, y: link.device.y, bluetooth: link.bluetooth }))];
   const neighbours = mesh(nodes, network.bluetooth);
   const hopsFromHost = bfs(neighbours, 0);
+  const snapshotLinks = usesMesh && snapshots ? neighbours.map((peers, from) => new Map(peers.map((to) =>
+    [to, snapshotLink(snapshots, hashSeed(`have-map:${nodes[from]!.id}:${nodes[to]!.id}`, scene.seed), frames * f)]))) : null;
+  const controlSends = snapshotLinks?.map((peers) => [...peers.values()].reduce((sum, link) => sum + link.attempts, 0));
+  const controlLoad = nodes.map((_, node) => snapshotLoad(controlSends?.[node] ?? 0, frames * f, network.bluetooth.capacityKbps));
 
   // Who takes the internet stream.
   const subscribes = links.map((link) => link.cell !== null);
@@ -593,7 +610,7 @@ function simulateProgram(
     const bt = network.bluetooth;
     const airS = (packetBytes(meshKbps ?? network.bitrateKbps, f) * 8) / (bt.capacityKbps * 1000);
     const idle = meshPass(null);
-    idle.sends.forEach((count, node) => { offered[node] = (count * airS) / (frames * f); });
+    idle.sends.forEach((count, node) => { offered[node] = controlLoad[node]! + (count * airS) / (frames * f); });
     const loaded = meshPass(offered);
     ({ best, viaBluetooth, sends } = loaded);
     received = loaded.received;
@@ -604,7 +621,13 @@ function simulateProgram(
         const rho = Math.min(MAX_QUEUED_LOAD, load?.[node] ?? 0);
         return (airS * rho) / (2 * (1 - rho));
       });
-      const drop = nodes.map((_, node) => Math.max(0, 1 - 1 / Math.max(1, load?.[node] ?? 0)));
+      const drop = nodes.map((_, node) => {
+        const total = load?.[node] ?? 0;
+        if (total <= 1) return 0;
+        const control = controlLoad[node]!;
+        return control >= 1 ? 1 : 1 - (1 - control) / (total - control);
+      });
+      const controlAdmission = controlLoad.map((control) => load && control > 1 ? 1 / control : 1);
       const via = new Array<number>(links.length).fill(0);
       const first = links.map(() => new Float64Array(frames).fill(Infinity));
       const copies = links.map(() => new Float64Array(frames));
@@ -630,9 +653,14 @@ function simulateProgram(
           }
         });
         if (haveMapDelayS !== undefined) {
+          const captureS = n * f;
+          const inventory = snapshotLinks && haveMapDelayS !== null
+            ? (holder: number, observer: number, receivedS: number, sendS: number) => snapshotLinks[holder]!.get(observer)!
+              .knows(captureS + receivedS, captureS + sendS, haveMapDelayS, controlAdmission[holder]!)
+            : haveMapDelayS;
           // The same edge/frame draw in both event-model policies makes the comparison paired.
           const frame = forwardMeshFrame(neighbours, time, copyKbps, eager.map((push, node) =>
-            (push ? 0 : bt.repairAfterS) + wait[node]!), haveMapDelayS, (node, next) => {
+            (push ? 0 : bt.repairAfterS) + wait[node]!), inventory, (node, next) => {
             const draw = mulberry32(hashSeed(`mesh:${n}:${node}:${next}`, scene.seed));
             let hop = bt.hopS + bt.hopJitterS * draw();
             if (draw() < bt.lossPerHop) hop += bt.hopS;
@@ -718,6 +746,7 @@ function simulateProgram(
   return {
     mode, transport, frameS: f, measureFrames, playFrames, devices, availability, cells: [...cellLoad.values()], links: edges,
     bluetoothSends: new Map(nodes.map((node, index) => [node.id, sends[index]!])),
+    ...(controlSends ? { bluetoothControlSends: new Map(nodes.map((node, index) => [node.id, controlSends[index]!])) } : {}),
     bluetoothLoad: new Map(nodes.map((node, index) => [node.id, round(offered[index]!, 3)])),
     meshKbps: adaptive ? meshKbps : null,
     computeMs: Math.round(performance.now() - started),
@@ -920,6 +949,10 @@ function round(value: number, digits: number): number {
   return Math.round(value * factor) / factor;
 }
 
+function snapshotLoad(count: number, durationS: number, capacityKbps: number): number {
+  return count === 0 ? 0 : (count * (HAVE_MAP_BYTES + BLUETOOTH_HEADER_BYTES) * 8) / (durationS * capacityKbps * 1000);
+}
+
 /**
  * One experimental mesh frame, in event order. Receipt schedules one forwarding event after its
  * queue/repair wait; a have-map may cancel only after the neighbour received the frame plus the
@@ -930,7 +963,8 @@ function round(value: number, digits: number): number {
  */
 export function forwardMeshFrame(
   neighbours: readonly (readonly number[])[], direct: Float64Array, directKbps: Float64Array,
-  waitS: readonly number[], haveMapDelayS: number | null, hop: (from: number, to: number) => number | null,
+  waitS: readonly number[], inventory: number | null | ((holder: number, observer: number, receivedS: number, sendS: number) => boolean),
+  hop: (from: number, to: number) => number | null,
 ): { time: Float64Array; kbps: Float64Array; from: Int32Array; sends: Float64Array } {
   const count = neighbours.length;
   const time = direct.slice();
@@ -949,7 +983,8 @@ export function forwardMeshFrame(
     const node = event - count;
     for (const next of neighbours[node]!) {
       if (next === 0 || next === from[node]) continue;
-      if (haveMapDelayS !== null && time[next]! + haveMapDelayS <= t) continue;
+      if (typeof inventory === 'function' ? inventory(next, node, time[next]!, t)
+        : inventory !== null && time[next]! + inventory <= t) continue;
       const duration = hop(node, next);
       if (duration === null) continue;
       sends[node]!++;

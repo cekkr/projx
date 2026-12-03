@@ -20,7 +20,7 @@
 //   band, the microphone's own loudspeaker referred to a listener 1 m away (as calibration/run.ts does).
 //   A band an emitter does not reproduce (more than 20 dB under nominal) is not reported for it.
 
-import { BAND_COUNT, BAND_EDGES_HZ } from 'projx-node-helper/spatial';
+import { BAND_COUNT, BAND_EDGES_HZ, DEFAULT_PLANNER_OPTIONS } from 'projx-node-helper/spatial';
 import { speedOfSound } from '../world/atmosphere.ts';
 import { PROGRAM_FREQUENCY_HZ } from '../world/field.ts';
 import { devicePosition, micPosition, propagate, sourceOf, speakerResponseDb } from '../world/propagation.ts';
@@ -59,7 +59,7 @@ export function oracleCalibration(
     host?: ReadonlyMap<string, ReadonlyArray<MeasuredHost | undefined>>;
     hostLabel?: string;
     /** Compare synchronized phone arrivals with the default two-way estimates in the simulator. */
-    phoneRanging?: 'one-way' | 'two-way';
+    phoneRanging?: 'one-way' | 'two-way' | 'precision-gated';
   } = {},
 ): CalibrationReport {
   const started = performance.now();
@@ -108,8 +108,13 @@ export function oracleCalibration(
       if (!pa && (horizontal > range || receiver.kind === 'pa')) continue;
       // One-way from the PA: the microphone's clock residual enters with the opposite sign to its
       // playback error, so a phone that plays at the time it measured is still in step with the PA.
-      const oneWay = pa || Boolean(emitter.external) || Boolean(receiver.external) || options.phoneRanging === 'one-way';
-      const bias = oneWay ? emitter.syncErrorS - receiver.syncErrorS : 0;
+      const gated = options.phoneRanging === 'precision-gated';
+      // Reserve half the pair's uncertainty variance for the other arrival being compared.
+      const precise = gated && Math.SQRT2 * DEFAULT_PLANNER_OPTIONS.kappa * Math.round(
+        Math.hypot(TWO_WAY_SIGMA_S, receiver.clockUncertaintyS, emitter.clockUncertaintyS) * 1e9
+      ) <= DEFAULT_PLANNER_OPTIONS.toleranceNanos;
+      const oneWay = pa || Boolean(emitter.external) || Boolean(receiver.external)
+        || options.phoneRanging === 'one-way' || precise;
       let heardAny = false;
       // The PA measured by this microphone's own capture of the program, when given: used as measured.
       const measured = pa ? options.host?.get(receiver.id) : undefined;
@@ -131,18 +136,21 @@ export function oracleCalibration(
         // Uniform wind cancels on the same path. With shear, return paths can bend differently
         // or fall in a shadow, so average both arrivals only when both directions are heard.
         let rangedM = path.delayS * cTrue;
+        let directed = oneWay;
         const shear = scene.air.windShearPerS;
         if (!oneWay && shear && (shear.x !== 0 || shear.y !== 0)) {
           const reverse = firstArrival(propagate(scene, sourceOf(receiver), micPosition(scene, emitter), ORACLE_BAND_HZ[band]!));
-          if (!reverse) return;
-          rangedM = (path.delayS + reverse.delayS) / 2 * cTrue;
+          if (reverse) rangedM = (path.delayS + reverse.delayS) / 2 * cTrue;
+          else if (gated) directed = true; // A shadow leaves only the forward observation and its clock uncertainty.
+          else return;
         } else if (!oneWay && scene.air.windMps) {
           rangedM = path.lengthM;
         }
+        const bias = directed ? emitter.syncErrorS - receiver.syncErrorS : 0;
         heard.push({
-          emitterId: emitter.id, band, method: oneWay ? 'one-way' : 'two-way',
+          emitterId: emitter.id, band, method: directed ? 'one-way' : 'two-way',
           propagationS: Math.max(0, rangedM / cAssumed + bias + normal() * timing),
-          sigmaS: oneWay ? Math.hypot(timing, receiver.clockUncertaintyS, emitter.clockUncertaintyS) : timing,
+          sigmaS: directed ? Math.hypot(timing, receiver.clockUncertaintyS, emitter.clockUncertaintyS) : timing,
           levelDb: path.levelDb,
         });
         heardAny = true;

@@ -11,6 +11,7 @@ import { runCalibration, type CalibrationReport } from '../src/calibration/run.t
 import { planInProcess } from '../src/transport/compare.ts';
 import { arrivalsAt, metricsFor, type Playback } from '../src/world/field.ts';
 import { OMNIDIRECTIONAL } from '../src/world/propagation.ts';
+import { mulberry32 } from '../src/world/random.ts';
 import { hillScene, PROBES, type Scene } from '../src/world/scene.ts';
 import { onGround } from '../src/world/terrain.ts';
 
@@ -117,6 +118,10 @@ test('a wind shadow prevents reciprocal ranging even when the downwind path reac
   const observation = (report: CalibrationReport) => report.observations[b.id]!.find((candidate) => candidate.emitterId === a.id);
   assert.equal(observation(oracleCalibration(scene)), undefined);
   assert.equal(observation(oracleCalibration(scene, { phoneRanging: 'one-way' }))?.method, 'one-way');
+  a.clockUncertaintyS = 0.001;
+  const guarded = observation(oracleCalibration(scene, { phoneRanging: 'precision-gated' }));
+  assert.equal(guarded?.method, 'one-way');
+  assert.ok(guarded.sigmaS > 0.0005);
 });
 
 test('directed wind observations align the same three audible sources at downstream listeners', (t) => {
@@ -131,29 +136,57 @@ test('directed wind observations align the same three audible sources at downstr
     directivity: OMNIDIRECTIONAL, syncErrorS: 0, clockUncertaintyS: 0, selfDistanceM: 0,
   }));
 
-  const compare = (phoneRanging: 'one-way' | 'two-way') => {
+  const compare = (phoneRanging: 'one-way' | 'two-way' | 'precision-gated') => {
     const report = oracleCalibration(scene, { phoneRanging });
     const plan = planInProcess(scene, report, ['p1', 'p2'], 'ideal', 'datagram');
     const playback = new Map<string, Playback>();
     for (const [id, delayS] of plan.delays) {
-      assert.equal(plan.status.speakers.find((speaker) => speaker.peerId === id)?.state, 'aligned');
-      playback.set(id, { delayS, gainDb: 0, timingErrorS: 0, bandGainsDb: plan.gains.get(id)! });
+      const timingErrorS = scene.devices.find((device) => device.id === id)!.syncErrorS;
+      playback.set(id, { delayS, gainDb: 0, timingErrorS, bandGainsDb: plan.gains.get(id)! });
     }
-    assert.deepEqual([...playback.keys()].sort(), ['p1', 'p2', 'pa']);
-    return [75, 80, 85, 90, 95, 100].map((x) => {
+    const spreads = [75, 80, 85, 90, 95, 100].flatMap((x) => {
       const arrivals = arrivalsAt(scene, playback, onGround(scene.terrain, x, 0, 1.5), ORACLE_BAND_HZ[3], {});
-      assert.equal(arrivals.length, 3);
       const levels = arrivals.map((arrival) => arrival.levelDb);
-      assert.ok(Math.max(...levels) - Math.min(...levels) < 10, 'all three sources must count toward the spread');
-      return metricsFor(arrivals).spreadMs;
+      return arrivals.length === 3 && Math.max(...levels) - Math.min(...levels) < 10 ? [metricsFor(arrivals).spreadMs] : [];
     });
+    const aligned = plan.status.speakers.filter((speaker) => speaker.state === 'aligned' && /^p[12]$/.test(speaker.peerId)).length;
+    return { aligned, spreads };
   };
 
   const reciprocal = compare('two-way');
   const directed = compare('one-way');
-  assert.ok(Math.min(...reciprocal) > 1, `${reciprocal} ms with reciprocal times`);
-  assert.ok(Math.max(...directed) < 0.1, `${directed} ms with directed times`);
-  t.diagnostic(`Worst listener spread: ${Math.max(...reciprocal).toFixed(3)} ms with reciprocal times, ${Math.max(...directed).toFixed(3)} ms with directed times`);
+  assert.equal(reciprocal.aligned, 2);
+  assert.equal(directed.aligned, 2);
+  assert.equal(reciprocal.spreads.length, 6);
+  assert.equal(directed.spreads.length, 6);
+  assert.ok(Math.min(...reciprocal.spreads) > 1);
+  assert.ok(Math.max(...directed.spreads) < 0.1);
+  t.diagnostic(`Ideal worst listener spread: ${Math.max(...reciprocal.spreads).toFixed(3)} ms with reciprocal times, ${Math.max(...directed.spreads).toFixed(3)} ms with directed times`);
+
+  const originalSeed = scene.seed;
+  for (const uncertaintyMs of [0.1, 0.25, 0.75, 1.5]) {
+    const comparisons = Array.from({ length: 16 }, (_, index) => {
+      scene.seed = originalSeed + index;
+      const random = mulberry32(scene.seed);
+      for (const device of scene.devices) {
+        if (device.kind === 'pa') continue;
+        device.clockUncertaintyS = uncertaintyMs / 1000;
+        device.syncErrorS = (2 * random() - 1) * device.clockUncertaintyS;
+      }
+      const twoWay = compare('two-way');
+      const oneWay = compare('one-way');
+      const gated = compare('precision-gated');
+      assert.deepEqual(gated, uncertaintyMs === 0.1 ? oneWay : twoWay);
+      return { 'two-way': twoWay, 'one-way': oneWay, 'precision-gated': gated };
+    });
+    for (const method of ['two-way', 'one-way', 'precision-gated'] as const) {
+      const spreads = comparisons.flatMap((result) => result[method].spreads);
+      const good = spreads.filter((spread) => spread <= 1).length;
+      const aligned = comparisons.reduce((sum, result) => sum + result[method].aligned, 0);
+      t.diagnostic(`${uncertaintyMs} ms ${method}: ${aligned}/32 phones aligned, ${good}/${spreads.length}/96 listener trials within 1 ms / three audible sources / total`);
+      if (uncertaintyMs === 0.1 && method === 'precision-gated') assert.ok(good >= 80);
+    }
+  }
 });
 
 test('coded announces range every pair as well as one probe per slot, in 3 slots instead of 5', () => {
