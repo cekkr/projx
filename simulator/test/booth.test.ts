@@ -85,7 +85,13 @@ test('a late update stays silent and an excluded speaker whispers while it can m
   assert.equal(audible(), false);
   assert.equal(simulation.details(device.id)?.playback, null);
   simulation.updateSettings({ delivery: 'ideal' });
-  simulation.calibrate();
+  const report = simulation.calibrate()!;
+  const pa = scene.devices.find((entry) => entry.kind === 'pa')!;
+  for (const observation of report.observations[device.id]!) {
+    if (observation.emitterId === pa.id) observation.propagationS = 1.6;
+  }
+  assert.equal(audible(), false, 'a distant wavefront beyond the relay ceiling also stays silent at whisper level');
+  assert.equal(simulation.details(device.id)?.playback, null);
   state('wavefront');
   await eventually(nearby, (snapshot) => snapshot?.sync === 'in_sync');
   assert.ok(audible());

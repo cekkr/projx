@@ -11,12 +11,12 @@ const program = await localProgram(dsp, music, offset, 10);
 const seeds = [20261202, 20261203, 20261204];
 const trials = seeds.map((seed) => runPassiveCalibration(dsp, program.pcm, seed));
 console.log(`${program.title}. Seeds ${seeds.join(', ')}. Four booth phones per seed.\n`);
-console.log('| Scenario | Rate correction | Accurate / found / total | Median / worst absolute error (ms) | False controls | Clipped samples |');
-console.log('| --- | --- | ---: | ---: | ---: | ---: |');
+console.log('| Scenario | Rate correction | Accurate / found / total | Median / worst absolute error (ms) | Rate fits / worst error (ppm) | False controls | Clipped samples |');
+console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: |');
 for (const [index, { name }] of trials[0]!.entries()) {
   const receivers = trials.flatMap((trial) => trial[index]!.receivers);
   for (const mode of ['uncorrected', 'corrected'] as const) {
-    const results = receivers.map((receiver) => receiver[mode]);
+    const results = receivers.flatMap((receiver) => receiver[mode] ?? []);
     const arrivals = results.flatMap(({ arrival }) => arrival ? [arrival] : []);
     const accurate = arrivals.filter(({ within1Ms }) => within1Ms).length;
     const errors = arrivals.flatMap(({ errorMs }) => errorMs === null ? [] : [errorMs]).sort((a, b) => a - b);
@@ -26,6 +26,8 @@ for (const [index, { name }] of trials[0]!.entries()) {
     const worst = errors.at(-1);
     const controls = results.filter(({ falseDetection }) => falseDetection).length;
     const clipped = receivers.reduce((sum, receiver) => sum + receiver.clipped, 0);
-    console.log(`| ${name} | ${mode} | ${accurate} / ${arrivals.length} / ${receivers.length} | ${median?.toFixed(3) ?? '—'} / ${worst?.toFixed(3) ?? '—'} | ${controls} | ${clipped} |`);
+    const rateErrors = receivers.flatMap(({ rateErrorPpm }) => rateErrorPpm === null ? [] : [Math.abs(rateErrorPpm)]);
+    const rates = mode === 'corrected' ? `${rateErrors.length} / ${rateErrors.length ? Math.max(...rateErrors).toFixed(1) : '—'}` : '—';
+    console.log(`| ${name} | ${mode} | ${accurate} / ${arrivals.length} / ${receivers.length} | ${median?.toFixed(3) ?? '—'} / ${worst?.toFixed(3) ?? '—'} | ${rates} | ${controls} / ${results.length} | ${clipped} |`);
   }
 }

@@ -658,7 +658,9 @@ export class Simulation {
     if (!observation && !this.#report.hostInaudible?.includes(id)) return null;
     const delayS = observation ? this.#paDelayS() + observation.propagationS
       : Math.max(minDelayS, this.#paDelayS() + DEFAULT_PLANNER_OPTIONS.relayDelayNanos / 1e9);
-    if (delayS < minDelayS || delayS > maxDelayS) return null;
+    const relayCeilingS = DEFAULT_PLANNER_OPTIONS.relayMaxDelayNanos / 1e9;
+    const latestS = Math.min(maxDelayS, Math.max(minDelayS, relayCeilingS));
+    if (delayS < minDelayS || delayS > latestS) return null;
     const nearLevelDb = sourceOf(device).programLevelDb - 20 * Math.log10(Math.max(0.05, device.selfDistanceM));
     const gainDb = Math.min(WHISPER_GAIN_DB, WHISPER_NEAR_LEVEL_DB - nearLevelDb);
     const latencyErrorS = (this.#report.devices.find((entry) => entry.id === id)?.latency.errorMs ?? 0) / 1000;

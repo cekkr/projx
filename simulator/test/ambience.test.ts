@@ -6,7 +6,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
-import { measureAmbience } from '../src/calibration/ambience.ts';
+import { capturedBandLevels, measureAmbience } from '../src/calibration/ambience.ts';
+import { digitalToSpl } from '../src/calibration/render.ts';
 import type { Playback } from '../src/world/field.ts';
 import { hillScene } from '../src/world/scene.ts';
 
@@ -16,6 +17,19 @@ before(async () => {
 });
 
 const full: Playback = { delayS: 0, gainDb: 0, timingErrorS: 0 };
+
+test('one capture includes adjacent-band leakage and counts edge power once', () => {
+  const scene = hillScene();
+  const amplitude = 0.1;
+  const pcm = Float32Array.from({ length: 48_000 }, (_, i) =>
+    amplitude * Math.sin(2 * Math.PI * 298 * i / scene.sampleRate));
+  const levels = capturedBandLevels(scene, dsp, pcm);
+  const total = digitalToSpl(scene, amplitude / Math.SQRT2);
+  const adjacentPower = 10 ** ((levels[1]! - total) / 10) + 10 ** ((levels[2]! - total) / 10);
+  assert.ok(Math.abs(adjacentPower - 1) < 0.01, JSON.stringify(levels));
+  assert.ok(levels[2]! > total - 8 && levels[2]! < levels[1]!, JSON.stringify(levels));
+  assert.ok(levels[4]! < total - 50, JSON.stringify(levels));
+});
 
 test('in a silent party every phone measures the room within 1 dB, and every band within 2 dB', () => {
   const scene = hillScene();
@@ -58,4 +72,13 @@ test('next to the PA the program masks the room even with the phone silent', () 
   const ambience = measureAmbience(scene, dsp, nearest, new Map([[pa.id, full]]));
   assert.equal(ambience.noiseDb, null, JSON.stringify(ambience));
   assert.ok(ambience.bands.filter((band) => band.noiseDb === null).length > 3);
+});
+
+test('a saturated room capture does not produce a noise estimate from clipping artifacts', () => {
+  const scene = hillScene();
+  scene.micSensitivityDbfs = 30;
+  const phone = scene.devices.find((device) => device.kind === 'phone')!;
+  const ambience = measureAmbience(scene, dsp, phone, new Map());
+  assert.equal(ambience.noiseDb, null);
+  assert.ok(ambience.bands.every((band) => band.noiseDb === null));
 });

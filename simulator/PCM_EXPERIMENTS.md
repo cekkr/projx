@@ -83,13 +83,13 @@ All 54 slot profiles failed the modeled leakage and clipping screen. Peak below-
 
 ## Passive program timing under capture faults
 
-The booth trial times the PA from the existing program on four simulated phones. It correlates 2.7 s of music and uses the detected band with the lowest reported uncertainty. Each receiver gets a coarse location search window and a sample rate estimate. The simulator scores that band's arrival against the first acoustic path within 10 dB of the strongest, including any error left by clock conversion.
+The booth trial times the PA from the existing program on four simulated phones. It correlates 2.7 s of music and uses the detected band with the lowest reported uncertainty. A coarse location sets the search window. The simulator scores that band's arrival against the first acoustic path within 10 dB of the strongest, including any error left by clock conversion.
 
 ```sh
 npm run experiment:passive-calibration -w projx-simulator -- --music "/path/to/track.mp3" --offset 1200
 ```
 
-The 2026-12-02 run used 20:00–20:10 of *The Best of Beethoven - (320 Kbps).mp3* with three seeds and four receivers per scenario. The clean captures used the nominal sample rate. Drifted captures used ±250 and ±350 ppm. The supplied rate estimates undershot the drift magnitude by 40 ppm. Mixed faults combined loudspeaker saturation, brief ADC overload, impulses and 300 Hz–5 kHz interference. The restricted profile used the simulator's speaker response with 120 Hz and 800 Hz cutoffs. The same noise and microphone faults were rendered with the PA silent for each control.
+The 2026-12-02 run used 20:00–20:10 of *The Best of Beethoven - (320 Kbps).mp3* with three seeds and four receivers per scenario. The clean captures used the nominal sample rate. Drifted captures used ±250 and ±350 ppm. This baseline supplied rate estimates that undershot the drift magnitude by 40 ppm. Mixed faults combined loudspeaker saturation, brief ADC overload, impulses and 300 Hz–5 kHz interference. The restricted profile used the simulator's speaker response with 120 Hz and 800 Hz cutoffs. The same noise and microphone faults were rendered with the PA silent for each control.
 
 | Scenario | Within 1 ms, raw → corrected | Median absolute error, ms | Worst absolute error, ms |
 | --- | ---: | ---: | ---: |
@@ -100,7 +100,22 @@ The 2026-12-02 run used 20:00–20:10 of *The Best of Beethoven - (320 Kbps).mp3
 
 Every capture with the PA playing returned an arrival in the first excerpt. A second run at 30:00–30:10 brought the drifted scenarios from 25 to 34 arrivals within 1 ms out of 36. It missed one arrival with mixed faults and one with restricted bandwidth. The worst error among arrivals after correction was 0.455 ms. Neither excerpt produced any silent-control detections.
 
-The results describe first-order simulated paths and a PA playing alone. Estimating the rate from device clocks and distinguishing simultaneous copies from several loudspeakers remain open.
+### Capture timestamps
+
+The simulator now supplies a microphone frame position and a mapped program-clock timestamp every 0.5 s. Each timestamp has bounded ±25 µs of seeded error. The fit intersects the rate ranges allowed by the timestamp uncertainty and uses their midpoint. It takes differences in integer nanoseconds, so a fixed clock offset cancels in the slope. A discontinuity, an inconsistent timestamp or a rate range wider than 100 ppm leaves the corrected trial unmeasured. The capture still carries its original first-sample clock conversion error.
+
+On 2026-12-03, the macOS decoder read the same Beethoven MP3 at 20:00–20:10 and 30:00–30:10. Both runs used seeds 20261202, 20261203 and 20261204. Across the two excerpts, every capture yielded a rate fit within 11.0 ppm of the simulated microphone rate. The largest timing error among corrected detections was 0.385 ms. Neither policy detected an arrival in any of the 96 silent controls.
+
+| Scenario | Within 1 ms at nominal rate | Within 1 ms with timestamp fit |
+| --- | ---: | ---: |
+| Clean | 24/24 | 24/24 |
+| Clock drift | 18/24 | 24/24 |
+| Drift and mixed faults | 17/24 | 24/24 |
+| Drift, mixed faults and restricted bandwidth | 16/24 | 23/24 |
+
+The corrected trial missed one arrival at 30:00 with mixed faults and restricted bandwidth.
+
+The trial renders first-order paths and a PA playing alone. Physical audio-clock timestamps, clock mapping that changes during a capture, and simultaneous copies from several loudspeakers still need validation.
 
 ## Verified 2026-09-27
 

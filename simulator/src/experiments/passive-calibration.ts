@@ -1,5 +1,6 @@
 import type { Dsp } from 'projx-dsp';
 import { ProgramCapture, type HostTiming } from '../calibration/capture.ts';
+import { captureRateRatio, MAX_CAPTURE_RATE_OFFSET, type CaptureClockAnchor } from '../calibration/capture-clock.ts';
 import { ORACLE_BAND_HZ } from '../calibration/oracle.ts';
 import { ProgramRenderer } from '../calibration/program.ts';
 import { signalPaths, splToDigital } from '../calibration/render.ts';
@@ -17,8 +18,24 @@ const CASES = [
   { name: 'Clock drift, mixed faults and restricted bandwidth', drift: true, mixed: true, narrow: true },
 ] as const;
 const DRIFT_PPM = [350, -350, 250, -250];
-const RATE_ERROR_PPM = 40;
+const TIMESTAMP_UNCERTAINTY_NS = 25_000;
 const MATCH_S = 0.001;
+
+/** Forward model of periodic ADC frame positions bracketed by a local clock observation. */
+function captureAnchors(receiver: { id: string; clockDriftPpm: number }, sampleRate: number, length: number, startS: number, seed: number): CaptureClockAnchor[] {
+  const random = mulberry32(hashSeed(`capture-clock:${receiver.id}`, seed));
+  const anchors: CaptureClockAnchor[] = [];
+  for (let frame = 0; frame < length; frame += sampleRate / 2) {
+    const elapsedS = frame / (sampleRate * (1 + receiver.clockDriftPpm * 1e-6));
+    const errorNanos = (2 * random() - 1) * TIMESTAMP_UNCERTAINTY_NS;
+    anchors.push({
+      frame,
+      referenceNanos: BigInt(Math.round((startS + elapsedS) * 1e9 + errorNanos)),
+      uncertaintyNanos: BigInt(TIMESTAMP_UNCERTAINTY_NS + 1),
+    });
+  }
+  return anchors;
+}
 
 /** A phone uses its most precise detected band. Truth is consulted only after that choice. */
 function score(bands: ReadonlyArray<HostTiming | undefined>, travel: readonly (number | undefined)[]) {
@@ -61,38 +78,40 @@ export function runPassiveCalibration(dsp: Dsp, pcm: Float32Array, seed: number)
     const control = new ProgramRenderer(scene, dsp, pcm, { playback: new Map(), disturbMicrophone });
     const receivers = phones.map((phone, index) => {
       const actualPpm = drift ? DRIFT_PPM[index]! : 0;
-      const estimatedPpm = drift ? actualPpm - Math.sign(actualPpm) * RATE_ERROR_PPM : 0;
       const receiver = { ...phone, clockDriftPpm: actualPpm };
       const position = gps[index + 1]!;
       const predictedS = Math.hypot(position.x - hostGps.x, position.y - hostGps.y) / c;
       const { lagFromS, startS, length } = ProgramCapture.hostWindow(predictedS);
+      const captureLength = Math.ceil(length * (1 + MAX_CAPTURE_RATE_OFFSET)) + 32;
       const record = (source: ProgramRenderer) => source.render(scene, {
         receiver,
         // Model the residual of the first sample's clock conversion separately from the sample rate.
         windowStartS: startS + receiver.syncErrorS,
-        length: length + Math.ceil(length * Math.abs(actualPpm) * 1e-6) + 32,
+        length: captureLength,
         emissions: [],
         random: mulberry32(hashSeed(receiver.id, seed)),
       });
       const recording = record(renderer);
       const silence = record(control);
       const travel = ORACLE_BAND_HZ.map((frequency) => firstArrival(signalPaths(scene, pa, receiver, frequency))?.delayS);
-      const estimate = (samples: Float32Array, ppm: number) => detector.estimateHost(samples, lagFromS, {
+      const anchors = captureAnchors(receiver, scene.sampleRate, recording.length, startS, seed);
+      const rate = captureRateRatio(anchors, scene.sampleRate);
+      const estimate = (samples: Float32Array, ratio: number) => detector.estimateHost(samples, lagFromS, {
         programLevelDb: pa.programLevelDb,
         receiverClockUncertaintyS: receiver.clockUncertaintyS,
         hostClockUncertaintyS: pa.clockUncertaintyS,
-        sampleRateRatio: 1 + ppm * 1e-6,
+        sampleRateRatio: ratio,
       });
-      const measure = (ppm: number) => ({
-        arrival: score(estimate(recording, ppm), travel),
-        falseDetection: estimate(silence, ppm).some(Boolean),
+      const measure = (ratio: number) => ({
+        arrival: score(estimate(recording, ratio), travel),
+        falseDetection: estimate(silence, ratio).some(Boolean),
       });
-      const uncorrected = measure(0);
       return {
         id: receiver.id,
         clipped: recording.reduce((count, sample) => count + Number(Math.abs(sample) === 1), 0),
-        uncorrected,
-        corrected: estimatedPpm === 0 ? uncorrected : measure(estimatedPpm),
+        rateErrorPpm: rate === undefined ? null : (rate - 1) * 1e6 - actualPpm,
+        uncorrected: measure(1),
+        corrected: rate === undefined ? null : measure(rate),
       };
     });
     return { name, receivers };
