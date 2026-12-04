@@ -26,6 +26,13 @@ export function formatDistance(meters, locale = undefined) {
   return meters < 1000 ? `${formatNumber(Math.round(meters), 0, locale)} m` : `${formatNumber(meters / 1000, 1, locale)} km`;
 }
 
+const PLATFORM_NAMES = { ios: 'iOS', android: 'Android', browser: 'Browser preview' };
+
+/** The platform `app.info` reports, as people write it ("ios" → "iOS"). */
+export function formatPlatform(platform) {
+  return PLATFORM_NAMES[platform] ?? String(platform ?? '');
+}
+
 /** Human-readable text for a BridgeError or any other thrown value. */
 export function describeError(error) {
   if (error?.code === 'bridge_unavailable') {
@@ -34,6 +41,9 @@ export function describeError(error) {
   // Helper errors reach the screen through party.join (BRIDGE §4); their messages are for developers.
   if (error?.code === 'session_not_found') {
     return 'No party has that code. Check it with the DJ and try again.';
+  }
+  if (error?.code === 'timeout' || error?.code === 'simulator_unreachable') {
+    return "projX isn't answering. Check your connection and try again.";
   }
   return error?.message ? String(error.message) : 'Something went wrong.';
 }

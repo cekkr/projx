@@ -306,7 +306,13 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     check(view.network.textContent!.includes('Helper round trip 12.4 ms'), 'remote helper round trip is shown in Network');
     push(current);
     check(!view.network.textContent!.includes('Helper round trip'), 'an unavailable clock measurement is cleared');
-    check(view.speakers.querySelector('.speaker-overview')!.textContent!.includes('130Waiting')
+    const musicStat = view.bar.querySelector<HTMLElement>('.music-stat')!;
+    view.showMusicInputs(0);
+    const silentWarned = musicStat.textContent === 'None' && musicStat.dataset.warn === 'true';
+    view.showMusicInputs(2);
+    check(silentWarned && musicStat.textContent === '2 on' && musicStat.dataset.warn === 'false',
+      'the status bar warns when a live party has no music input');
+    check(view.speakers.querySelector('.speaker-overview')!.textContent!.includes('130Getting ready')
       && view.speakers.querySelectorAll('.speaker-list li').length === 0,
     'festival overview counts all 130 speakers and leaves their individual list collapsed');
     const details = view.speakers.querySelector<HTMLDetailsElement>('.speaker-details')!;
@@ -319,15 +325,17 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     push(current);
     check(view.speakers.querySelector('.speaker-overview')!.textContent!.includes('1Ready · equalized') &&
       view.speakers.querySelector('.speaker-list')!.textContent!.includes('relay · equalized'), 'equalization appears in ready counts and speaker chips');
-    const picker = view.speakers.querySelector<HTMLSelectElement>('[aria-label="Inspect network member"]')!;
+    check(view.speakers.querySelector('.speaker-headline')!.textContent === '1 of 130 speakers ready to play',
+      'the speaker headline counts ready speakers out of everyone who joined');
+    const picker = view.connections.querySelector<HTMLSelectElement>('[aria-label="Inspect network member"]')!;
     picker.value = 'peer:p1';
     picker.dispatchEvent(new Event('change'));
-    check(view.speakers.querySelector('.network-detail')!.textContent!.includes('120–300 Hz: -3.0 dB') &&
-      view.speakers.querySelector('.network-detail')!.textContent!.includes('800 Hz–2 kHz: muted'), 'inspector shows the last planned gains and muted bands');
+    check(view.connections.querySelector('.network-detail')!.textContent!.includes('120–300 Hz: -3.0 dB') &&
+      view.connections.querySelector('.network-detail')!.textContent!.includes('800 Hz–2 kHz: muted'), 'inspector shows the last planned gains and muted bands');
     current.alignment!.speakers[0]!.ackedVersion = 0;
     push(current);
     check(!view.speakers.querySelector('.speaker-overview')!.textContent!.includes('Ready · equalized') &&
-      view.speakers.querySelector('.network-detail')!.textContent!.includes('plan awaiting acknowledgement'), 'pending relay equalization is not shown as ready');
+      view.connections.querySelector('.network-detail')!.textContent!.includes('plan awaiting acknowledgement'), 'pending relay equalization is not shown as ready');
 
 
     current = { ...current, peers: current.peers.slice(1) };
@@ -373,6 +381,12 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     const lookahead = view.network.querySelector<HTMLSelectElement>('[aria-label="DJ set look-ahead"]')!;
     const output = view.network.querySelector<HTMLSelectElement>('#dj-set-output')!;
     const button = view.bar.querySelector<HTMLButtonElement>('.main-action')!;
+    const remote = view.network.querySelector<HTMLInputElement>('input[value="remote"]')!;
+    remote.checked = true;
+    button.click();
+    check(view.bar.textContent!.includes("Enter the online helper's address") && attempts === 0,
+      'an online helper without an address is caught before starting');
+    view.network.querySelector<HTMLInputElement>('input[value="lan"]')!.checked = true;
     lookahead.value = '300';
     lookahead.dispatchEvent(new Event('input'));
     await view.refreshOutputs();
@@ -479,7 +493,10 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     await Promise.resolve();
     check(mobileRoot.textContent!.includes('Near person') && !mobileRoot.textContent!.includes('Hidden far person'),
       'joined mobile map shows nearby detail and hides farther identities');
-    mobileRoot.querySelector<HTMLButtonElement>('button.secondary.connect-party')!.click();
+    const leave = mobileRoot.querySelector<HTMLButtonElement>('button.secondary.connect-party')!;
+    leave.click();
+    check(leave.textContent === 'Tap again to leave' && mobileRoot.textContent!.includes('Near person'), 'leaving takes a second tap');
+    leave.click();
     check(!mobileRoot.textContent!.includes('Near person'), 'leaving removes nearby peer details immediately');
     cleanupMobile();
     mobileRoot.replaceChildren();

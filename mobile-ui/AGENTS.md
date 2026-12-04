@@ -42,7 +42,7 @@ Development-only manifest for npm workspace `projx-mobile-ui` `0.1.0` (`"type": 
 
 ### [`www/index.html`](www/index.html)
 
-The single page. It holds the CSP meta tag, `color-scheme`, the stylesheet, the module entry `js/main.js`, and the `<main id="app">` mount point.
+The single page. It holds the CSP meta tag, `color-scheme`, the stylesheet, the module entry `js/main.js`, and the `<main id="app">` mount point. The mount point is not a live region; only the player's status text is.
 
 - **Common mistakes:** Adding inline `<script>` or `style=""` attributes. The CSP blocks them.
 
@@ -53,7 +53,7 @@ All styles.
 - **Tokens:** `--bg`, `--surface`, `--text`, `--muted`, `--accent`, `--accent-text`, `--border`, `--danger`, `--live` (in sync, playing), `--warn` (connecting, calibrating), `--radius`, `--gap`, with a dark-mode override.
 - **Components:** `.card`, `.row`/`.value`, `.back` (a 44 px touch target), `.muted`/`.error`, buttons (`.secondary`, 44 px minimum height), `.badge`.
 - **Shells:** `--bg` is also painted by both native shells behind the web view (iOS safe areas and bounce, Android system bars); change it there too.
-- **Player:** `.top` header with the `.icon-link` settings button, `.hero` (styled by `data-phase`) with the `.party-map` graph and connect/leave actions, `.sync` (`data-sync`; `covered` and `standby` muted, not warnings), `.hint`, the `.sound-check` card with its `.details` list (label beside value, values wrap at 375 px), the `.sets` list of `.set` rows (`data-reachable`), and the `.code` fallback form.
+- **Player:** `.top` header with the `.icon-link` settings button, `.hero` (styled by `data-phase`) with the `.party-map` graph and connect/leave actions (`.connect-party[data-confirm]` while Leave waits for its second tap), `.sync` (`data-sync`; `covered` and `standby` muted, not warnings), `.hint`, `.guidance`, the folded `.sound-check` card (a `<details>` whose summary carries `.summary-title` and `.summary-detail`) with its `.details` list (label beside value, values wrap at 375 px), the `.sets` list of `.set` rows (`data-reachable`), and the `.code` fallback form with its error line.
 - **Settings:** `.switch-row`.
 
 ### [`www/js/main.js`](www/js/main.js)
@@ -92,7 +92,8 @@ Display helpers only:
 - `formatNumber(value, digits, locale)`: cached `Intl.NumberFormat` with fixed fraction digits.
 - `formatDistance(meters, locale)`: whole metres below 1 km, then kilometres with one decimal.
 - `nanosToMillis`.
-- `describeError`: user-facing text, including the browser-preview message and an unknown party code (`session_not_found`, whose helper message "no session ABC123" is for developers).
+- `describeError`: user-facing text, including the browser-preview message, an unknown party code (`session_not_found`, whose helper message "no session ABC123" is for developers) and an unanswered call (`timeout`, `simulator_unreachable`).
+- `formatPlatform`: `app.info`'s platform as people write it (`ios` → iOS, `android` → Android).
 - `formatDelay` (ms below a second, then seconds with two decimals), `detailRows(details)` (the Sound check's `{ label, value }` rows: Plays (with "lighter stream" on a band-limited plan, PROTOCOL §10.7), Music from, Stream, Dropouts, Room; only present facts, a zero loss left out, numbers and units joined by no-break spaces), and `softerHint(details)` (from 3 dB down).
 - **Tests:** [`test/format.test.js`](test/format.test.js).
 
@@ -105,6 +106,7 @@ Discovery logic for the player screen, with no DOM access.
   - `normalizeSnapshot(value)`: keeps only well-formed fields of a native snapshot. Sync states are `joining`, `calibrating`, `in_sync`, `covered` (late for the PA's wavefront, PROTOCOL §10.2), `standby` (silenced by the planner), and `no_signal` (delivery promises nothing); anything else reads as `joining`. An optional joined `details` passes through `normalizeDetails`: known fields only, each range-checked (out of range → null), codec text at most 16 characters, `playback.bandLimited` kept only when true. Optional joined `peerMap` passes through `normalizePeerMap`: nearby identities and sync only, with farther/unlocated counts; geometry and discovery-time peer identities are discarded. Location unavailable hides individual peers.
   - `describePlayer(snapshot, { autoJoin, declined })`: returns `{ phase, autoJoinCode }`. The phase is `joined`, `location_off`, `locating`, `nearby`, `out_of_reach`, or `none`. `autoJoinCode` is the first set in reach that was not declined. It does no distance math: order and `reachable` come from native.
   - `POLL_INTERVAL_MS = 2000`: UI refresh only.
+  - `normalizePartyCode(text)`: a typed or pasted code in upper case without spaces, dashes or other separators, or null unless `PARTY_CODE_LENGTH` (6) characters remain. Native still validates the helper's alphabet (BRIDGE §4 `party.join`).
 - **Tests:** [`test/party.test.js`](test/party.test.js).
 
 ### [`www/js/preview-party.js`](www/js/preview-party.js)
@@ -118,15 +120,18 @@ Discovery logic for the player screen, with no DOM access.
 - **Parts:** a status header and schematic party map, a stable Connect to party / Leave party action, a nearby selection list, and the "Have a party code?" form. Settings uses the sketch’s top-right ellipsis.
 - The discovery map shows at most four returned parties, including the selected one; the list retains all. The selected party has up to two anonymous speaker markers and a remainder count. After joining, optional privacy-filtered `peerMap` shows up to six nearby peers with sync status, plus aggregated remaining nearby, farther and unlocated peers. Missing details fall back to an anonymous count. Leaving clears identities immediately. Dashed edges mean in reach; other edges show party membership, never measured P2P links. All positions are schematic. The planned bridge contract is in BRIDGE §4; native discovery remains unavailable.
 - Selecting a node or list item only selects; Connect performs the join. Existing auto-join still follows §8. Out-of-reach selections cannot connect. Empty discovery offers the code fallback.
+- Map captions are plain words ("Parties near you · not to scale", "Phones near you · others counted · not to scale"); positions are never measured location.
 - Graph selection supports touch and keyboard, uses text nodes for untrusted names, and preserves focus across updates. Join/leave operations invalidate outstanding polls, disable duplicate actions, and ignore replies after route cleanup.
 - Returning from Settings renders `party.snapshot` before polling. Opening the party-code fallback focuses its input and scrolls the form into view; late disclosure events after cleanup are ignored.
 - **Behavior:**
   - Polls `party.nearby`, and auto-joins `autoJoinCode`.
   - A failed join adds that set to `declined`, so it is not retried automatically.
-  - Leave declines every set on screen, so only a new party can auto-join.
+  - Leave takes a second tap within 4 s ("Tap again to leave"), so a pocket tap never drops the phone out. It declines every set on screen, so only a new party can auto-join.
+  - While joined the party-code form is hidden. The form accepts codes with spaces or dashes (`normalizePartyCode`) and says so when the length is wrong, without calling native.
   - `unknown_method` switches the screen to "Coming soon" and stops polling.
+  - Each sync state has a line of guidance for the person holding the phone (`SYNC_GUIDANCE`): keep projX open; keep the phone still, its speaker and microphone uncovered, while tuning in; in sync, that projX never plays louder than their volume (hearing safety); covered or standing by, stay connected; on a weak connection, move nearer other phones or better signal. Only the hero's text is an `aria-live` region.
   - Sync labels: "Connecting…", "Tuning in to the room…", "In sync", for `covered` "Near the stage — the PA covers you here" and for `standby` "Standing by — a speaker next to you plays for your group" (both muted, not warnings), and for `no_signal` "Weak connection — the music can't reach this phone in time". An in-sync phone its plan plays 3 dB or more under the user's level gets a hint ("Playing 6 dB softer: speakers near you carry the sound").
-  - **Sound check:** a card under the hero while joined, with the facts native reports in `details` (BRIDGE §4): when it plays after the stage and how, where the music comes from, the codec, bitrate and delivery bound, dropouts and frames lost, the room's noise and how many speakers its microphone heard. The rows redraw only when their values change. Failed discovery polls keep the cached party name, show **Checking party connection**, and hide the Sound check until a fresh snapshot arrives.
+  - **Sound check:** a folded card under the hero while joined, its summary showing the "Plays" row, with the facts native reports in `details` (BRIDGE §4): when it plays after the stage and how, where the music comes from, the codec, bitrate and delivery bound, dropouts and frames lost, the room's noise and how many speakers its microphone heard. The rows redraw only when their values change. Failed discovery polls keep the cached party name, show **Checking party connection**, and hide the Sound check until a fresh snapshot arrives.
   - **Hear the simulated venue** appears only for `details.simulatorAudio: true` on a native debug link (BRIDGE §5). It calls the native audition and can cancel loading or stop playback. Stop also runs on leave, changes to the joined party, connection loss, and view cleanup.
   - A `generation` counter drops stale replies.
   - The hero and the list redraw only when their content changes.
@@ -157,15 +162,15 @@ Tests discovery versus joined edges, anonymous previews, privacy filtering, loca
 
 ### [`www/js/views/settings.js`](www/js/views/settings.js)
 
-`renderSettings`: the "Join automatically" switch (turning it on clears `declined`), the DJ mode entry marked "Coming later", the privacy note, and the `app.info` footer.
+`renderSettings`: the "Join automatically" switch (turning it on clears `declined`), a note on volume (the user's volume is the loudest the phone plays; projX only turns it down), the privacy note (location finds parties, the microphone listens to the party's music, both on the phone only), the DJ mode entry marked "Coming later", and the `app.info` footer (version and platform).
 
 ### [`test/bridge.test.js`](test/bridge.test.js), [`test/format.test.js`](test/format.test.js), [`test/party.test.js`](test/party.test.js)
 
 `node:test` suites:
 
 - They drive `bridge.js` with fake `webkit` and `ProjXNative` environments (success, failure, out-of-order replies, malformed replies, timeout).
-- They check formatting and error text, and the Sound check's rows and hint.
-- They cover player phases, auto-join choice (nearest in reach, declined, off), snapshot normalization (the silent sync states, and `details` with out-of-range and unknown fields), source selection, the preview flow, launch-only caching, out-of-order polls, replies across leave, failed operations and cache invalidation.
+- They check formatting and error text (including unanswered calls and platform names), and the Sound check's rows and hint.
+- They cover party-code clean-up, player phases, auto-join choice (nearest in reach, declined, off), snapshot normalization (the silent sync states, and `details` with out-of-range and unknown fields), source selection, the preview flow, launch-only caching, out-of-order polls, replies across leave, failed operations and cache invalidation.
 
 ## Commands
 
@@ -207,9 +212,9 @@ Added on 2026-10-03: the Sound check and the silent states `standby` and `no_sig
 
 Fixed on 2026-10-03 while taking the README's screenshots ([`docs/screenshots`](../docs/screenshots)): on Android a dance floor's map (six nearby peers, "+4 nearby", farther and unlocated counts) drew labels over each other and over dots; a crowded inner ring now widens (`network-graph.js`), with a test of that map. Android's page also stayed light in dark mode (a shell theme issue, see [`android/AGENTS.md`](../android/AGENTS.md)).
 
-Still open:
+Changed on 2026-12-04 for real use rather than demonstration: guidance per sync state, a two-tap Leave, a folded Sound check, no code form while joined, code-input clean-up and validation, plain map captions, a status-only live region, and Settings' volume and privacy notes. The privacy note no longer calls calibration inaudible: it says the microphone listens to the party's music (PROTOCOL §7 times from program audio; dedicated signals stay offline). Checked at 375 px in the browser pane against the preview party (discovery, joining, two-tap leave, a rejected and a valid code, no horizontal overflow) and in the DJ app's Electron smoke test; the native shells were not rerun.
 
-- **The privacy note says the sound checks are inaudible.** The output check (P2P §52) is audible: one soft chirp per band, 15 dB under the music. Say "short sound checks" and "mostly inaudible" once the output check ships.
+Still open:
 - **Silent phones say why only where native knows the planner's state.** In the simulator's own booth party they do (`standby`, `covered`, `no_signal`); a phone in a DJ-app party, and every real phone, cannot yet learn its state from the helper (PROTOCOL §10.2, Planned).
 
 ## Next steps

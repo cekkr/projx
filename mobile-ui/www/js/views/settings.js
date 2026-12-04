@@ -1,5 +1,5 @@
 import { backLink, h } from '../dom.js';
-import { describeError } from '../format.js';
+import { describeError, formatPlatform } from '../format.js';
 
 /** Settings: auto-join preference, the future phone DJ mode, privacy notes, and app info. */
 export function renderSettings(root, { bridge, player }) {
@@ -24,16 +24,20 @@ export function renderSettings(root, { bridge, player }) {
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('span', { class: 'card-title' }, 'Host a party from this phone'), h('span', { class: 'badge' }, 'Coming later')),
       h('p', { class: 'muted' }, 'To DJ today, use the projX DJ desktop app. Phones join its parties as speakers.')),
+    h('h2', {}, 'Volume'),
+    h('div', { class: 'card' },
+      h('p', { class: 'muted' },
+        'Your volume is the loudest this phone plays. projX may turn it down so nearby speakers blend, never up.')),
     h('h2', {}, 'Privacy'),
     h('div', { class: 'card' },
       h('p', { class: 'muted' },
-        'Finding parties uses your location. Lining up the sound uses short inaudible sound checks through the microphone. '
+        "Finding parties uses your location. Lining up the sound listens to the party's music through the microphone. "
         + 'Both are processed only on this phone and never saved or uploaded: the party receives only results such as a delay.')),
     about,
   );
 
   bridge.call('app.info').then(
-    (info) => about.replaceChildren(`projX ${info.appVersion} · ${info.platform} · bridge v${info.bridgeVersion}`),
+    (info) => about.replaceChildren(`projX ${info.appVersion} · ${formatPlatform(info.platform)}`),
     (error) => about.replaceChildren(describeError(error)),
   );
 }

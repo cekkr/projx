@@ -231,9 +231,46 @@ button:disabled {
   font-size: 0.9rem;
 }
 
-/* Sound check: facts from native, a label above its value so long values wrap at 375 px. */
-.sound-check h2 {
-  margin: 0 0 8px;
+/* What the person holding the phone can do now. */
+.guidance {
+  max-width: 34ch;
+  font-size: 0.9rem;
+}
+
+/* Sound check: facts from native, folded behind a summary with the one fact people ask about. */
+.sound-check summary {
+  display: grid;
+  gap: 2px;
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+  list-style: none;
+}
+
+.sound-check summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary-title {
+  font-weight: 600;
+}
+
+.summary-title::after {
+  content: " ▸";
+  color: var(--muted);
+}
+
+.sound-check[open] .summary-title::after {
+  content: " ▾";
+}
+
+.summary-detail {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.sound-check[open] summary {
+  margin-bottom: 8px;
 }
 
 .details {
@@ -343,6 +380,9 @@ button:disabled {
 .map-selection { font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; }
 .connect-party { width: 100%; min-height: 58px; border-radius: 12px; }
 .connect-party[hidden] { display: none; }
+.connect-party[data-confirm] { background: var(--danger); border-color: var(--danger); color: var(--surface); }
+.map-note[hidden], .map-selection[hidden] { display: none; }
+.code .error:empty { display: none; }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .set button[aria-pressed='true'] { border-color: var(--accent); }
 

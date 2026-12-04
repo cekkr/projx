@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { createPartySource, describePlayer, normalizeSnapshot } from '../www/js/party.js';
+import { createPartySource, describePlayer, normalizePartyCode, normalizeSnapshot } from '../www/js/party.js';
 import { createPreviewParty } from '../www/js/preview-party.js';
 
 const near = { sessionCode: 'K7M2QX', name: 'Near', speakerCount: 3, distanceMeters: 20, reachable: true };
@@ -230,4 +230,14 @@ describe('preview party', () => {
     assert.equal((await preview.nearby()).joined, null);
     await assert.rejects(preview.join('ZZZZZZ'), (error) => error.code === 'session_not_found');
   });
+});
+
+test('normalizePartyCode accepts typed and pasted codes and rejects the wrong length', () => {
+  assert.equal(normalizePartyCode('k7m2qx'), 'K7M2QX');
+  assert.equal(normalizePartyCode(' K7M-2QX '), 'K7M2QX');
+  assert.equal(normalizePartyCode('k7m 2qx'), 'K7M2QX');
+  assert.equal(normalizePartyCode('K7M2Q'), null);
+  assert.equal(normalizePartyCode('K7M2QXA'), null);
+  assert.equal(normalizePartyCode(''), null);
+  assert.equal(normalizePartyCode(undefined), null);
 });

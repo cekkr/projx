@@ -22,6 +22,8 @@ interface InputRow {
 export interface MusicView {
   music: HTMLElement;
   spectrum: HTMLElement;
+  /** Calls `listener` with the number of inputs on, now and after every change. */
+  onActiveChange(listener: (count: number) => void): void;
 }
 
 export function renderMusic(engine: AudioEngine): MusicView {
@@ -35,6 +37,7 @@ export function renderMusic(engine: AudioEngine): MusicView {
   const spectrumSelect = h('select', { 'aria-label': 'Spectrum source' });
   const spectrum = h('div', {}, spectrumSelect, canvas);
   let rows: InputRow[] = [];
+  const activeListeners = new Set<(count: number) => void>();
 
   async function refreshDevices(): Promise<void> {
     let devices: MediaDeviceInfo[];
@@ -46,12 +49,12 @@ export function renderMusic(engine: AudioEngine): MusicView {
       status.textContent = `Cannot list inputs: ${String(error)}`;
     }
     rows = [
-      ...devices.map((device) => ({
+      ...devices.map((device, index) => ({
         key: `device:${device.deviceId}`,
-        label: device.label || `Input ${device.deviceId.slice(0, 6)} (allow access to see its name)`,
+        label: device.label || `Audio input ${index + 1} (turn it on to see its name)`,
         start: () => engine.addInputDevice(device),
       })),
-      { key: 'tone', label: `Test tone ${TONE_HZ} Hz`, start: () => engine.addTestTone(TONE_HZ, TONE_AMPLITUDE) },
+      { key: 'tone', label: `Test tone (${TONE_HZ} Hz, to check the speakers)`, start: () => engine.addTestTone(TONE_HZ, TONE_AMPLITUDE) },
     ];
     // Stop capturing devices that were unplugged, so no source keeps running without a row.
     for (const [key, source] of active) {
@@ -79,6 +82,7 @@ export function renderMusic(engine: AudioEngine): MusicView {
         source ? h('span', { class: 'channels' }, `${source.channelCount} ch`) : null, meters);
     }));
     drawSpectrumOptions();
+    for (const listener of activeListeners) listener(active.size);
   }
 
   async function toggleRow(row: InputRow, toggle: HTMLButtonElement): Promise<void> {
@@ -137,5 +141,12 @@ export function renderMusic(engine: AudioEngine): MusicView {
 
   void refreshDevices();
   requestAnimationFrame(paint);
-  return { music: h('div', {}, list, status), spectrum };
+  return {
+    music: h('div', {}, list, status),
+    spectrum,
+    onActiveChange(listener) {
+      activeListeners.add(listener);
+      listener(active.size);
+    },
+  };
 }

@@ -2,7 +2,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { app, BrowserWindow, ipcMain, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, protocol, session, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { IPC, type AppInfo, type DjClockReply, type SmokeReport } from '../shared/ipc.ts';
 import { APP_ORIGIN, APP_SCHEME, mimeType, resolveAppFile, SECURITY_HEADERS, START_URL } from './app-files.ts';
 import { djNowNanos, parsePartyMode, PartyService } from './party.ts';
@@ -104,6 +104,70 @@ function registerIpc(): void {
   });
 }
 
+/**
+ * While a party is live the laptop must neither sleep nor dim: macOS App Nap and display sleep would
+ * throttle the clock replies and the audio callbacks the speakers depend on.
+ */
+function keepAwakeWhileLive(): void {
+  let blocker: number | null = null;
+  party.onStatus((status) => {
+    const live = status.state === 'live' || status.state === 'starting';
+    if (live && blocker === null) {
+      blocker = powerSaveBlocker.start('prevent-display-sleep');
+    } else if (!live && blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+  });
+}
+
+/** The application menu: the platform's standard items, without Electron's default Help links. */
+function installMenu(): void {
+  const mac = process.platform === 'darwin';
+  const view: MenuItemConstructorOptions[] = [
+    { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
+    // Developer tools only outside a packaged app.
+    ...(app.isPackaged ? [] : [{ type: 'separator' } as const, { role: 'toggleDevTools' } as const]),
+  ];
+  const template: MenuItemConstructorOptions[] = [
+    ...(mac ? [{ role: 'appMenu' } as const] : [{ label: '&File', submenu: [{ role: 'quit' }] } as MenuItemConstructorOptions]),
+    { role: 'editMenu' },
+    { label: 'View', submenu: view },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/**
+ * Closing the window stops the party for every phone. While one is live, ask first; the default
+ * button keeps the music playing.
+ */
+function confirmCloseWhileLive(window: BrowserWindow): void {
+  let confirmed = false;
+  let asking = false;
+  window.on('close', (event) => {
+    const { state, peers } = party.status;
+    if (confirmed || (state !== 'live' && state !== 'starting')) return;
+    event.preventDefault();
+    if (asking) return;
+    asking = true;
+    const speakers = peers.filter((peer) => peer.role === 'speaker').length;
+    void dialog.showMessageBox(window, {
+      type: 'warning',
+      buttons: ['Keep the party going', 'Stop the party and quit'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'The party is live',
+      detail: `${speakers} ${speakers === 1 ? 'speaker is' : 'speakers are'} connected. Quitting stops the party for everyone.`,
+    }).then(({ response }) => {
+      asking = false;
+      if (response !== 1) return;
+      confirmed = true;
+      void party.stop().finally(() => window.close());
+    });
+  });
+}
+
 function registerSmokeHarness(window: BrowserWindow): void {
   const timeout = setTimeout(() => {
     console.error('smoke test: no report within 30 s');
@@ -146,6 +210,7 @@ function createWindow(): void {
   if (smokeTest) {
     registerSmokeHarness(window);
   } else {
+    confirmCloseWhileLive(window);
     window.once('ready-to-show', () => window.show());
   }
   void window.loadURL(START_URL);
@@ -168,5 +233,7 @@ void app.whenReady().then(() => {
   serveAppProtocol();
   restrictPermissions();
   registerIpc();
+  installMenu();
+  keepAwakeWhileLive();
   createWindow();
 });

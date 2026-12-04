@@ -7,6 +7,18 @@ import { createPreviewParty } from './preview-party.js';
 /** How often the player screen asks for a fresh snapshot. UI refresh only, never audio timing. */
 export const POLL_INTERVAL_MS = 2_000;
 
+/** Party codes have six characters (docs/PROTOCOL.md §6); native validates the alphabet. */
+export const PARTY_CODE_LENGTH = 6;
+
+/**
+ * A typed or pasted party code as the helper writes it: upper case, without spaces, dashes or other
+ * separators ("k7m-2qx" → "K7M2QX"). Returns null unless six characters remain.
+ */
+export function normalizePartyCode(text) {
+  const code = String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return code.length === PARTY_CODE_LENGTH ? code : null;
+}
+
 /**
  * Returns `{ preview, snapshot, nearby(), join(sessionCode), leave() }`. Inside the apps it calls the native
  * bridge; in a desktop browser it returns simulated data so the screens can be previewed.

@@ -43,7 +43,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   border-bottom: 1px solid var(--border);
   padding: 16px 24px;
 }
-.bar-row { display: flex; align-items: center; gap: 32px; max-width: 1100px; margin: 0 auto; }
+.bar-row { display: flex; align-items: center; gap: 28px; max-width: 1100px; margin: 0 auto; }
 .state { display: flex; align-items: center; gap: 12px; min-width: 150px; }
 .state-label { font-size: 22px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .dot { width: 16px; height: 16px; border-radius: 50%; background: var(--border); }
@@ -59,7 +59,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .stat { display: grid; }
 .stat-label { font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .stat-value { font-size: 34px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stat-value.code { letter-spacing: 0.12em; }
+.stat-value.code { letter-spacing: 0.12em; user-select: all; -webkit-user-select: all; cursor: text; }
+.status-bar[data-state="live"] .music-stat[data-warn="true"] { color: var(--busy); }
 .status-bar:not([data-state="live"]) .stat-value { color: var(--muted); }
 
 .main-action {
@@ -142,6 +143,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .hmeter[data-clip="true"] .hmeter-fill { background: var(--danger); }
 
 /* Speakers */
+.speaker-headline { margin: 0 0 12px; font-size: 20px; }
+.speaker-headline[hidden] { display: none; }
+.speaker-headline .attention { color: var(--busy); font-weight: 700; }
 .speaker-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .speaker-list li { background: var(--raised); border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; }
 .speaker-overview { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -176,6 +180,10 @@ input[type="number"], input[type="url"], select {
   border-radius: 8px;
   padding: 8px 10px;
 }
+.setup-label { font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.advanced { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border); }
+.advanced > summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; color: var(--muted); }
+.advanced .mode-group { margin-top: 12px; border-top: 0; padding-top: 0; }
 .urls { margin: 4px 0 0; padding-left: 18px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
 
 /* Spectrum */

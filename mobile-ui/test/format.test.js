@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeError, detailRows, formatDelay, formatDistance, formatNumber, nanosToMillis, softerHint } from '../www/js/format.js';
+import { describeError, detailRows, formatDelay, formatDistance, formatNumber, formatPlatform, nanosToMillis, softerHint } from '../www/js/format.js';
 
 test('formatNumber uses a fixed number of fraction digits', () => {
   assert.equal(formatNumber(343.2, 1, 'en-US'), '343.2');
@@ -63,4 +63,16 @@ test('softerHint appears from 3 dB down', () => {
   assert.equal(softerHint({ playback: { softerDb: 2.9 } }), null);
   assert.equal(softerHint({ playback: { softerDb: 6.2 } }, 'en-US'), 'Playing 6\u00a0dB softer: speakers near you carry the sound');
   assert.equal(softerHint(undefined), null);
+});
+
+test('describeError explains an unanswered bridge call in plain words', () => {
+  assert.equal(describeError({ code: 'timeout', message: 'No reply to party.nearby within 10000 ms' }), "projX isn't answering. Check your connection and try again.");
+  assert.equal(describeError({ code: 'simulator_unreachable', message: 'connect ECONNREFUSED' }), "projX isn't answering. Check your connection and try again.");
+});
+
+test('formatPlatform writes platform names as people do', () => {
+  assert.equal(formatPlatform('ios'), 'iOS');
+  assert.equal(formatPlatform('android'), 'Android');
+  assert.equal(formatPlatform('browser'), 'Browser preview');
+  assert.equal(formatPlatform('visionos'), 'visionos');
 });

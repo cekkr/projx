@@ -7,7 +7,7 @@ import type { AudioEngine } from '../audio/engine.ts';
 import type { OutputClock } from '../audio/output-clock.ts';
 import { h } from './dom.ts';
 import { renderNetwork } from './network-panel.ts';
-import { SPEAKER_GROUPS, summarizeSpeakers } from './speaker-overview.ts';
+import { SPEAKER_GROUPS, speakerHeadline, speakerRank, summarizeSpeakers } from './speaker-overview.ts';
 
 const STATE_LABELS: Record<PartyStatus['state'], string> = {
   idle: 'Offline',
@@ -28,9 +28,10 @@ function describeAlignment(alignment: SpeakerAlignment | undefined): { text: str
   switch (alignment?.state) {
     case undefined:
     case 'waiting':
-      return { text: 'waiting to measure', tone: 'quiet' };
+      return { text: 'getting ready', tone: 'quiet' };
     case 'unmeasured':
-      return { text: 'not heard yet', tone: 'quiet' };
+      // Hears neither the PA nor its wavefront yet, so it waits rather than play ahead of it.
+      return { text: "can't hear the PA yet", tone: 'quiet' };
     case 'aligned':
     case 'wavefront':
     case 'relay': {
@@ -40,36 +41,43 @@ function describeAlignment(alignment: SpeakerAlignment | undefined): { text: str
       const delay = ms >= 1_000 ? `+${(ms / 1_000).toFixed(2)} s` : `+${ms.toFixed(1)} ms`;
       const timing = alignment.state === 'aligned' ? delay : `${delay} ${alignment.state}`;
       const text = `${timing}${alignment.equalized === true ? ' · equalized' : ''}`;
-      return alignment.ackedVersion >= alignment.planVersion ? { text, tone: 'live' } : { text: `→ ${text}`, tone: 'busy' };
+      return alignment.ackedVersion >= alignment.planVersion ? { text, tone: 'live' } : { text: `settling on ${text}`, tone: 'busy' };
     }
     case 'late':
       // In the live zone the PA covers it; its program cannot arrive before the PA's sound does.
-      return { text: 'PA covers it', tone: 'quiet' };
+      return { text: 'covered by the PA', tone: 'quiet' };
     case 'excluded':
+      return { text: 'silenced to avoid echoes', tone: 'busy' };
     case 'incoherent':
       return { text: 'out of sync', tone: 'busy' };
     case 'infeasible':
       return { text: 'cannot align', tone: 'busy' };
     case 'rejected':
-      return { text: `refused plan: ${(alignment.reason ?? 'no reason').replaceAll('_', ' ')}`, tone: 'danger' };
+      return { text: `refused its settings: ${(alignment.reason ?? 'no reason').replaceAll('_', ' ')}`, tone: 'danger' };
   }
 }
 
 export interface PartyView {
   bar: HTMLElement;
   speakers: HTMLElement;
+  /** The live helper topology and member inspector, for the folded Connections section. */
+  connections: HTMLElement;
   network: HTMLElement;
   /** One-line description of the network mode, for the collapsed section's summary. */
   networkSummary: HTMLElement;
   refreshOutputs(): Promise<void>;
   showAudioError(message: string): void;
   showOutputClock(clock: OutputClock | null): void;
+  /** How many music inputs are on, for the status bar's warning when a live party has none. */
+  showMusicInputs(count: number): void;
 }
 
 export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutputs' | 'prepareDjSetOutput' | 'disableDjSetOutput'>): PartyView {
   const stateLabel = h('span', { class: 'state-label' });
-  const code = h('strong', { class: 'stat-value code' });
+  // The code is selectable, so Edit › Copy (or ⌘C) copies it for a guest whose location is off.
+  const code = h('strong', { class: 'stat-value code', title: 'Phones nearby join by themselves. Others type this code.' });
   const count = h('strong', { class: 'stat-value' });
+  const musicStat = h('strong', { class: 'stat-value music-stat' });
   const button = h('button', { type: 'button', class: 'main-action' });
   const alert = h('p', { class: 'bar-error', role: 'alert' });
   const bar = h('header', { class: 'status-bar' },
@@ -77,17 +85,19 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
       h('div', { class: 'state' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), stateLabel),
       h('div', { class: 'stat' }, h('span', { class: 'stat-label' }, 'Party code'), code),
       h('div', { class: 'stat' }, h('span', { class: 'stat-label' }, 'Speakers'), count),
+      h('div', { class: 'stat' }, h('span', { class: 'stat-label' }, 'Music in'), musicStat),
       button),
     alert);
 
   const speakerList = h('ul', { class: 'speaker-list' });
+  const headline = h('p', { class: 'speaker-headline' });
   const overview = h('div', { class: 'speaker-overview', 'aria-label': 'Speaker overview' });
   const delaySummary = h('p', { class: 'muted delay-summary' });
   const listSummary = h('summary');
   const speakerDetails = h('details', { class: 'speaker-details' }, listSummary, speakerList);
   const speakerHint = h('p', { class: 'muted' });
   const topology = renderNetwork();
-  const speakers = h('div', {}, speakerHint, overview, delaySummary, topology.element, speakerDetails);
+  const speakers = h('div', {}, speakerHint, headline, overview, delaySummary, speakerDetails);
 
   const lanRadio = h('input', { type: 'radio', name: 'mode', value: 'lan', checked: true });
   const remoteRadio = h('input', { type: 'radio', name: 'mode', value: 'remote' });
@@ -97,27 +107,34 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
   const hostPlanRadio = h('input', { type: 'radio', name: 'planner', value: 'host' });
   // The DJ set through this computer (docs/PROTOCOL.md §10.7): it may wait for its nearest speakers.
   const lookaheadSelect = h('select', { 'aria-label': 'DJ set look-ahead' },
-    ...[[0, 'Off: the mixer drives the DJ set, which plays at once'], [100, 'Up to 0.1 s'], [200, 'Up to 0.2 s'], [300, 'Up to 0.3 s'], [500, 'Up to 0.5 s']]
+    ...[[0, 'The mixer feeds the PA directly: it plays at once'], [100, 'Through projX, waiting up to 0.1 s'], [200, 'Through projX, waiting up to 0.2 s'],
+      [300, 'Through projX, waiting up to 0.3 s'], [500, 'Through projX, waiting up to 0.5 s']]
       .map(([value, label]) => h('option', { value: String(value) }, String(label))));
   const outputSelect = h('select', { id: 'dj-set-output' }, h('option', { value: '' }, 'System default'));
-  const outputRow = h('label', { hidden: true }, 'DJ set output ', outputSelect);
+  const outputRow = h('label', { hidden: true }, 'PA output ', outputSelect);
   const joinUrls = h('div');
   const timing = h('p', { class: 'muted', hidden: true });
   const outputTiming = h('p', { class: 'muted', hidden: true });
   const networkSummary = h('span', { class: 'summary-detail' });
-  const network = h('div', {},
+  const advanced = h('details', { class: 'advanced' }, h('summary', {}, 'Advanced'),
     h('div', { class: 'mode' },
-      h('label', {}, lanRadio, ' This computer, on the local network. Port ', portInput),
-      h('label', {}, remoteRadio, ' Remote helper ', urlInput)),
+      h('label', {}, 'Local network port ', portInput)),
     h('div', { class: 'mode mode-group' },
       h('span', { class: 'muted' }, 'Speaker timing is planned'),
-      h('label', {}, helperPlanRadio, ' by the helper'),
-      h('label', {}, hostPlanRadio, ' on this computer')),
+      h('label', {}, helperPlanRadio, ' by the helper (recommended)'),
+      h('label', {}, hostPlanRadio, ' on this computer')));
+  const network = h('div', {},
+    h('div', { class: 'mode' },
+      h('span', { class: 'setup-label' }, 'Where the party runs'),
+      h('label', {}, lanRadio, ' This computer, on the venue\'s Wi-Fi or network'),
+      h('label', {}, remoteRadio, ' An online helper ', urlInput)),
     h('div', { class: 'mode mode-group' },
-      h('label', {}, 'DJ set through this computer ', lookaheadSelect),
+      h('span', { class: 'setup-label' }, 'How the PA gets the music'),
+      h('label', {}, lookaheadSelect),
       outputRow,
-      h('span', { class: 'muted' }, 'Connect the mixer\'s master to an input and this computer\'s output to the DJ set; your headphones and booth out stay live. The DJ set then waits only as long as the speakers around it need.')),
-    h('p', { class: 'muted' }, 'Change the network before starting the party.'),
+      h('span', { class: 'muted' }, 'Through projX: connect the mixer\'s master to an input above and this computer\'s output to the PA. Your headphones and booth out stay live; the PA waits only as long as the phones around it need.')),
+    advanced,
+    h('p', { class: 'muted' }, 'Setup is locked while the party is live.'),
     joinUrls, timing, outputTiming);
   const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio, lookaheadSelect];
 
@@ -126,6 +143,19 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
   let audioError = '';
   let outputRefresh = 0;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  let musicInputs = 0;
+
+  function showMusicInputs(active: number): void {
+    musicInputs = active;
+    drawMusic();
+  }
+
+  /** A live party with no music input plays silence; say so where the DJ looks. */
+  function drawMusic(): void {
+    musicStat.textContent = musicInputs === 0 ? 'None' : `${musicInputs} on`;
+    musicStat.dataset.warn = String(musicInputs === 0 && status.state === 'live');
+    musicStat.title = musicInputs === 0 ? 'Turn on an input under Music in.' : '';
+  }
 
   function showAudioError(message: string): void {
     audioError = message;
@@ -158,13 +188,18 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
 
   function drawSpeakerList(): void {
     const members = status.state === 'live' ? status.peers.filter((peer) => peer.role === 'speaker') : [];
-    speakerList.replaceChildren(...(speakerDetails.open ? members.map((peer) => {
-      const alignment = describeAlignment(status.alignment?.speakers.find((speaker) => speaker.peerId === peer.peerId));
-      return h('li', {},
+    const byId = new Map(status.alignment?.speakers.map((speaker) => [speaker.peerId, speaker]));
+    // Speakers needing attention first; the sort is stable, so join order holds within a group.
+    const ranked = speakerDetails.open
+      ? members.map((peer) => ({ peer, alignment: byId.get(peer.peerId) }))
+        .sort((a, b) => speakerRank(a.alignment) - speakerRank(b.alignment))
+      : [];
+    speakerList.replaceChildren(...ranked.map(({ peer, alignment: entry }) => {
+      const alignment = describeAlignment(entry);
+      return h('li', { title: `Peer ${peer.peerId}` },
         peer.name || 'Speaker',
-        h('span', { class: 'muted' }, ` ${peer.peerId.slice(0, 6)}`),
         h('span', { class: 'alignment', 'data-tone': alignment.tone }, alignment.text));
-    }) : []));
+    }));
   }
   speakerDetails.addEventListener('toggle', drawSpeakerList);
 
@@ -178,8 +213,8 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
 
   /** `planner` is the effective one once live: an older helper leaves the planning to this computer. */
   function describeMode(mode: PartyMode, planner: PlannerChoice = mode.planner ?? 'helper'): string {
-    const where = mode.kind === 'lan' ? `This computer · port ${mode.port}` : `Remote · ${mode.url || 'no URL set'}`;
-    const djSet = mode.djSetLookaheadMs ? ` · DJ set ≤ ${(mode.djSetLookaheadMs / 1000).toFixed(1)} s` : '';
+    const where = mode.kind === 'lan' ? 'This computer' : `Online helper · ${mode.url || 'no address yet'}`;
+    const djSet = mode.djSetLookaheadMs ? ` · PA through projX, up to ${(mode.djSetLookaheadMs / 1000).toFixed(1)} s` : ' · PA from the mixer';
     return planner === 'host' ? `${where} · aligned here${djSet}` : `${where}${djSet}`;
   }
 
@@ -205,6 +240,7 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
     }
     outputSelect.disabled = busy || live;
     showAudioError(audioError);
+    drawMusic();
   }
 
   function render(next: PartyStatus): void {
@@ -216,32 +252,52 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
     code.textContent = next.sessionCode ?? '——————';
     count.textContent = String(members.length);
     speakerHint.textContent = live
-      ? members.length ? '' : 'Waiting for phones to join…'
-      : 'Start the party, then phones nearby can join as speakers.';
+      ? members.length ? '' : 'Waiting for phones to join. Phones nearby with projX open join by themselves; others can type the party code.'
+      : 'Start the party, then phones nearby join as speakers.';
     speakerHint.hidden = speakerHint.textContent === '';
     const summary = summarizeSpeakers(next);
-    overview.hidden = delaySummary.hidden = speakerDetails.hidden = !live || members.length === 0;
+    const lines = speakerHeadline(summary.counts);
+    headline.replaceChildren(...(lines ? [h('strong', {}, lines.ready),
+      ...(lines.attention ? [h('span', { class: 'attention' }, ` · ${lines.attention}`)] : [])] : []));
+    overview.hidden = headline.hidden = delaySummary.hidden = speakerDetails.hidden = !live || members.length === 0;
     overview.replaceChildren(...SPEAKER_GROUPS.filter((group) => summary.counts[group.key] > 0).map((group) =>
       h('div', { class: 'speaker-total', 'data-tone': group.tone },
         h('strong', {}, summary.counts[group.key]), h('span', {}, group.label))));
-    const djSet = next.djSet?.delayMs != null ? ` · DJ set waits ${(next.djSet.delayMs / 1000).toFixed(2)} s for its zone` : '';
-    delaySummary.textContent = summary.longestDelayNanos === null ? 'Waiting for planned delays.'
-      : `Longest planned delay: ${(summary.longestDelayNanos / 1e9).toFixed(2)} s / 3 s budget${djSet}`;
-    listSummary.textContent = `Inspect ${members.length} ${members.length === 1 ? 'speaker' : 'speakers'}`;
+    const djSet = next.djSet?.delayMs != null ? ` · the PA waits ${(next.djSet.delayMs / 1000).toFixed(2)} s for the phones around it` : '';
+    delaySummary.textContent = summary.longestDelayNanos === null ? 'Speakers are measuring the room.'
+      : `The farthest speakers play ${(summary.longestDelayNanos / 1e9).toFixed(2)} s after the PA (at most 3 s)${djSet}`;
+    listSummary.textContent = `Show all ${members.length} ${members.length === 1 ? 'speaker' : 'speakers'}`;
     if (!live) speakerDetails.open = false;
     drawSpeakerList();
 
     networkSummary.textContent = next.mode ? describeMode(next.mode, next.alignment?.planner) : describeMode(selectedMode());
     joinUrls.replaceChildren(...(next.joinUrls.length
-      ? [h('div', { class: 'muted' }, 'Speakers connect to'), h('ul', { class: 'urls' }, next.joinUrls.map((url) => h('li', {}, url)))]
+      ? [h('div', { class: 'muted' }, 'Phones on this network reach the party at'), h('ul', { class: 'urls' }, next.joinUrls.map((url) => h('li', {}, url)))]
       : []));
     timing.textContent = live && next.mode?.kind === 'lan' ? 'This computer provides the party clock'
       : live && next.helperRoundTripNanos !== null ? `Helper round trip ${(next.helperRoundTripNanos / 1e6).toFixed(1)} ms` : '';
     timing.hidden = !timing.textContent;
   }
 
+  /** Setup a DJ can fix before the party starts, in words; main validates everything again. */
+  function setupProblem(mode: PartyMode): string | null {
+    if (mode.kind === 'remote' && !/^wss?:\/\/[^\s/]+/.test(mode.url.trim())) {
+      return 'Enter the online helper\'s address in Setup. It starts with wss://.';
+    }
+    if (mode.kind === 'lan' && (!Number.isInteger(mode.port) || mode.port < 0 || mode.port > 65535)) {
+      return 'The local network port in Setup › Advanced must be a whole number from 0 to 65535.';
+    }
+    return null;
+  }
+
   async function start(): Promise<void> {
     const mode = selectedMode();
+    if (mode.kind === 'remote') mode.url = mode.url.trim();
+    const problem = setupProblem(mode);
+    if (problem) {
+      showAudioError(problem);
+      return;
+    }
     starting = true;
     showAudioError('');
     drawControls();
@@ -286,5 +342,5 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
   render(status);
   void api.party.status().then(render);
 
-  return { bar, speakers, network, networkSummary, refreshOutputs, showAudioError, showOutputClock };
+  return { bar, speakers, connections: topology.element, network, networkSummary, refreshOutputs, showAudioError, showOutputClock, showMusicInputs };
 }

@@ -16,8 +16,8 @@ export function renderNetwork() {
   const element = h('section', { class: 'party-network', 'aria-label': 'Current network' },
     h('div', { class: 'network-map-column' }, h('h3', {}, 'Current network'), caption, viewport, zoom),
     h('div', { class: 'network-inspector' }, h('label', {}, 'Inspect connection', picker), details,
-      h('p', { class: 'muted' }, 'Lines show helper connections. Positions are schematic.'),
-      h('p', { class: 'muted' }, 'Speakers: green = plan accepted · Amber: waiting or out of sync · Red: plan refused')));
+      h('p', { class: 'muted' }, 'Lines show each phone\'s connection through the helper. Positions are not to scale.'),
+      h('p', { class: 'muted' }, 'Green: ready to play · Amber: getting ready or out of sync · Red: refused its settings')));
   function revealSelected() {
     if (viewport.dataset.zoom === 'detail') {
       [...graph.element.querySelectorAll('[data-node-id]')].find((node) => node.getAttribute('data-node-id') === selected)

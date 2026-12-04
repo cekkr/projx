@@ -2,7 +2,7 @@ import { createNetworkGraph } from '../network-graph.js';
 import { mobileNetwork, selectedParty } from '../party-map.js';
 import { h } from '../dom.js';
 import { describeError, detailRows, formatDistance, softerHint } from '../format.js';
-import { describePlayer, POLL_INTERVAL_MS } from '../party.js';
+import { describePlayer, normalizePartyCode, POLL_INTERVAL_MS } from '../party.js';
 
 const SYNC_LABELS = {
   joining: 'Connecting…',
@@ -15,12 +15,27 @@ const SYNC_LABELS = {
   no_signal: "Weak connection — the music can't reach this phone in time",
 };
 
+/** What the person holding the phone can do in each state. Display text only. */
+const SYNC_GUIDANCE = {
+  joining: 'Keep projX open.',
+  calibrating: 'Keep the phone still with its speaker and microphone uncovered for a moment.',
+  // Hearing safety (docs/PROTOCOL.md §9.4): plans only ever attenuate below the user's own volume.
+  in_sync: 'Keep projX open and the speaker uncovered. projX never plays louder than your volume.',
+  covered: "Enjoy the stage's sound. Stay connected: your phone joins in if it's needed here.",
+  standby: "Stay connected: your phone joins in if it's needed here.",
+  no_signal: 'Move nearer to other phones, or to better Wi-Fi or mobile signal.',
+};
+
+/** A second tap within this window is needed to leave, so a pocket tap never drops the phone out. */
+const LEAVE_CONFIRM_MS = 4_000;
+
 /**
  * Home screen. Every phone is a player (speaker): it finds DJ sets nearby and joins the nearest one
  * in reach automatically, or lets the user pick one. Returns a cleanup function that stops polling.
  */
 export function renderPlayer(root, { party, player }) {
-  const heroBody = h('div', { class: 'hero-body' });
+  // Only the status text is a live region; announcing the whole screen on every redraw is noise.
+  const heroBody = h('div', { class: 'hero-body', 'aria-live': 'polite' });
   const graph = createNetworkGraph((id) => select(id.slice('party:'.length)));
   const mapNote = h('p', { class: 'map-note muted' });
   const selection = h('p', { class: 'map-selection' });
@@ -38,22 +53,41 @@ export function renderPlayer(root, { party, player }) {
   const listenButton = h('button', { type: 'button', class: 'secondary' }, 'Hear the simulated venue');
   const audioStatus = h('p', { class: 'muted', role: 'status' });
   const audioControls = h('div', {}, listenButton, audioStatus);
-  const detailSection = h('section', { class: 'card sound-check', 'aria-label': 'Sound check' },
-    h('h2', {}, 'Sound check'), detailList, audioControls,
+  // Folded: the summary carries the one fact people ask about (why this phone lags the stage).
+  const detailSummary = h('span', { class: 'summary-detail' });
+  const detailSection = h('details', { class: 'card sound-check', 'aria-label': 'Sound check' },
+    h('summary', {}, h('span', { class: 'summary-title' }, 'Sound check'), detailSummary), detailList, audioControls,
     h('p', { class: 'muted' }, 'Measured by your phone and the party. Nothing here needs setting.'));
   const setList = h('ul', { class: 'sets' });
   const nearbySection = h('section', {}, h('h2', {}, 'Nearby parties'), setList,
     h('p', { class: 'muted' }, "Every phone that joins stretches its party's reach."));
   const codeInput = h('input', {
-    type: 'text', maxlength: 6, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false',
-    'aria-label': 'Party code', placeholder: 'K7M2QX',
+    type: 'text', maxlength: 9, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false',
+    inputmode: 'text', enterkeyhint: 'go', 'aria-label': 'Party code', placeholder: 'K7M2QX',
   });
-  const codeForm = h('form', { class: 'code-form' }, codeInput, h('button', { type: 'submit' }, 'Join'));
-  const codeSection = h('details', { class: 'code' }, h('summary', {}, 'Have a party code?'), codeForm);
+  const codeError = h('p', { class: 'error', role: 'alert' });
+  const codeForm = h('form', { class: 'code-form', novalidate: true }, codeInput, h('button', { type: 'submit' }, 'Join'));
+  const codeSection = h('details', { class: 'code' }, h('summary', {}, 'Have a party code?'), codeForm, codeError,
+    h('p', { class: 'muted' }, 'The DJ sees the six-character code on their screen.'));
   const status = h('p', { class: 'error', role: 'status' });
   const leaveButton = h('button', { type: 'button', class: 'secondary connect-party' }, 'Leave party');
   hero.append(leaveButton);
-  leaveButton.addEventListener('click', () => void leave());
+  let leaveConfirmTimer;
+  function resetLeaveConfirm() {
+    clearTimeout(leaveConfirmTimer);
+    leaveConfirmTimer = undefined;
+    delete leaveButton.dataset.confirm;
+  }
+  leaveButton.addEventListener('click', () => {
+    if (!leaveButton.dataset.confirm) {
+      leaveButton.dataset.confirm = 'true';
+      leaveConfirmTimer = setTimeout(() => { resetLeaveConfirm(); draw(); }, LEAVE_CONFIRM_MS);
+      draw();
+      return;
+    }
+    resetLeaveConfirm();
+    void leave();
+  });
 
   let snapshot = party.snapshot ?? null;
   let stale = party.stale === true;
@@ -223,22 +257,27 @@ export function renderPlayer(root, { party, player }) {
     const target = selectedParty(snapshot, selectedCode);
     const mapSnapshot = snapshot && (leaving || pendingCode) ? { ...snapshot, joined: null } : snapshot;
     graph.update(mobileNetwork(unsupported ? null : mapSnapshot, target?.sessionCode), target && !snapshot?.joined ? `party:${target.sessionCode}` : null);
+    // Positions are schematic (never measured location), and only phones near you have names.
     mapNote.textContent = snapshot?.joined
-      ? (snapshot.joined.peerMap ? 'Nearby peers shown · farther peers grouped for privacy' : 'Peer details unavailable · anonymous count only')
-      : (snapshot?.sets.length > 4 ? '4 parties shown · ' : '') + 'Anonymous peer preview · schematic positions';
+      ? (snapshot.joined.peerMap ? 'Phones near you · others counted · not to scale' : 'Speakers counted · not to scale')
+      : snapshot?.sets.length ? `${snapshot.sets.length > 4 ? 'Closest 4 parties' : 'Parties near you'} · not to scale` : '';
+    mapNote.hidden = !mapNote.textContent;
     selection.textContent = snapshot?.joined || unsupported ? '' : target
-      ? `${target.name} · ${target.reachable ? 'In reach' : 'Out of reach'}` : 'Find your people. Join their sound.';
+      ? `${target.name} · ${target.reachable ? 'In reach' : 'Out of reach'}` : '';
+    selection.hidden = !selection.textContent;
     connectButton.hidden = !!snapshot?.joined;
     connectButton.disabled = unsupported || !!pendingCode || leaving || (!!target && !target.reachable);
     connectButton.textContent = pendingCode ? 'Connecting…' : unsupported ? 'Discovery coming soon' : 'Connect to party';
     connectButton.setAttribute('aria-label', target ? `Connect to party: ${target.name}` : 'Connect to party');
+    if (!snapshot?.joined || leaving) resetLeaveConfirm();
     leaveButton.hidden = !snapshot?.joined;
     leaveButton.disabled = leaving || !!pendingCode;
-    leaveButton.textContent = leaving ? 'Leaving…' : 'Leave party';
+    leaveButton.textContent = leaving ? 'Leaving…' : leaveButton.dataset.confirm ? 'Tap again to leave' : 'Leave party';
     codeInput.disabled = !!pendingCode || leaving;
     codeForm.querySelector('button').disabled = !!pendingCode || leaving;
     nearbySection.hidden = !!snapshot?.joined || unsupported || !snapshot || snapshot.sets.length === 0;
-    codeSection.hidden = unsupported;
+    // A joined phone switches parties by leaving first; the code fallback is for finding one.
+    codeSection.hidden = unsupported || !!snapshot?.joined;
     const details = !stale && !leaving ? snapshot?.joined?.details : null;
     const rows = detailRows(details);
     audioControls.hidden = details?.simulatorAudio !== true || !party.listen || !party.stopListening;
@@ -247,6 +286,7 @@ export function renderPlayer(root, { party, player }) {
     if (nextDetailsKey !== detailsKey) {
       detailsKey = nextDetailsKey;
       detailList.replaceChildren(...rows.flatMap((row) => [h('dt', {}, row.label), h('dd', {}, row.value)]));
+      detailSummary.textContent = rows.find((row) => row.label === 'Plays')?.value ?? '';
     }
     const nextSetsKey = snapshot ? JSON.stringify([snapshot.sets, snapshot.joined?.sessionCode, pendingCode, target?.sessionCode]) : '';
     if (nextSetsKey !== setsKey) {
@@ -271,6 +311,7 @@ export function renderPlayer(root, { party, player }) {
           h('p', { class: 'hero-title' }, joined.name),
           h('p', { class: 'sync', 'data-sync': stale ? 'joining' : joined.sync }, stale ? 'Checking party connection…' : SYNC_LABELS[joined.sync]),
           ...(hint ? [h('p', { class: 'hint' }, hint)] : []),
+          h('p', { class: 'guidance' }, stale ? 'Keep projX open; it reconnects by itself.' : SYNC_GUIDANCE[joined.sync]),
           h('p', { class: 'muted' }, speakerCount(joined.speakerCount)),
         ];
       }
@@ -318,11 +359,18 @@ export function renderPlayer(root, { party, player }) {
     if (focusedCode) [...setList.querySelectorAll('[data-session-code]')].find((button) => button.getAttribute('data-session-code') === focusedCode)?.focus();
   }
 
+  codeInput.addEventListener('input', () => { codeError.textContent = ''; });
   codeForm.addEventListener('submit', (event) => {
     event.preventDefault();
-    const code = codeInput.value.trim().toUpperCase();
-    if (!code || pendingCode) return;
+    if (pendingCode || leaving) return;
+    const code = normalizePartyCode(codeInput.value);
+    if (!code) {
+      codeError.textContent = 'A party code has six letters and numbers, like K7M2QX.';
+      codeInput.focus();
+      return;
+    }
     codeInput.value = '';
+    codeError.textContent = '';
     codeSection.open = false;
     void join(code);
   });
@@ -345,6 +393,7 @@ export function renderPlayer(root, { party, player }) {
     stopped = true;
     ++generation;
     clearTimeout(timer);
+    resetLeaveConfirm();
     stopAudio();
     document.removeEventListener('visibilitychange', stopWhenHidden);
   };

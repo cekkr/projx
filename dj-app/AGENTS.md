@@ -19,7 +19,8 @@ The **DJ app** is the cross-platform desktop application (Electron: macOS, Windo
   - Spatial alignment ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): the helper plans by default. When the DJ chooses this computer, or the helper does not plan, `PartyService` runs the same planner. The PA takes part with a fixed 0 ms delay, unless the DJ set plays through this computer.
   - The DJ set through this computer ([`PROTOCOL.md` §10.7](../docs/PROTOCOL.md#107-the-dj-zone-look-ahead-the-booth-link-the-band-limited-program--planner-side-implemented)): with a look-ahead chosen in Network (up to 0.1–0.5 s), every input is mixed into a delay line to this computer's output, the PA's window becomes `{0, look-ahead}`, the planner makes it wait only as long as its nearest speakers need, and the delay line moves to each accepted delay along the §9.6 ramp. The DJ's headphones and the mixer's booth out stay live. Off by default (the mixer drives the DJ set).
   - Before starting a party with that look-ahead, the DJ can select the PA output available to Chromium. A rejected route prevents startup. Disconnecting a selected route during the set silences the PA mix until a route is prepared for a new party.
-  - A one-column "booth" UI for dark venues: a status bar, then music inputs, then speakers.
+  - A one-column "booth" UI for dark venues: a status bar (with a warning when a live party has no music input), then music inputs, then speakers led by a ready count; Setup, Connections and Spectrum fold away.
+  - An application menu, a confirmation before closing or quitting during a live party, and a power-save blocker that keeps the display and app awake while a party is live.
   - Capture from any number of audio input devices, with per-channel peak/RMS meters and a spectrum, computed by the `projx-dsp` WebAssembly kernels in an AudioWorklet.
   - A headless smoke test.
   - A standalone macOS development ZIP with an ad-hoc signature and an opt-in smoke test of the extracted app.
@@ -64,8 +65,10 @@ Data flow:
 - **Audio thread:** processing uses `projx-dsp` kernels, preallocated buffers, and reused result objects. Heavy or asynchronous work (ML, encoding, GPU) runs in dedicated workers, never in `process()`. Tiering follows [`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule).
 - **No DSP math in UI code:** panels only draw values delivered by the engine.
 - **Booth UI (the DJ is busy, in the dark):**
-  - One column, top to bottom. The sticky status bar (state, party code, speaker count, one large start/stop button) is always visible. It is followed by **Music in** and **Speakers**.
-  - Setup and analysis (Network, Spectrum) stay in folded `<details>` sections. New controls go there unless the DJ needs them mid-set.
+  - One column, top to bottom. The sticky status bar (state, selectable party code, speaker count, music inputs on, one large start/stop button) is always visible. It is followed by **Music in** and **Speakers**.
+  - Setup, diagnostics and analysis (Setup, Connections, Spectrum) stay in folded `<details>` sections; rarely changed settings (port, planner) sit in Setup's own Advanced fold. New controls go there unless the DJ needs them mid-set.
+  - Plain words for the DJ: say what a speaker does ("covered by the PA", "silenced to avoid echoes"), not the planner's state names, and keep peer ids to tooltips and the Connections inspector.
+  - Catch setup mistakes the DJ can fix (no helper address, a bad port) before starting, in the bar's error line; main still validates every argument.
   - Always dark (`color-scheme: dark`, no light override). High contrast without pure white. Colour is reserved for state: green live, amber busy, red error and clipping.
   - Large targets (the main button is at least 64 px tall, input rows at least 52 px). Keyboard focus is visible.
   - Destructive actions need confirmation. Stopping a live party takes a second click within 4 s, and speaker-list pushes do not cancel that confirmation.
@@ -125,6 +128,9 @@ The contract has no Node or DOM references.
   - `registerIpc`: app info, local clock probe, party start/stop/status, program announcements, and status broadcast.
   - `registerSmokeHarness`: forwards the renderer console, exits with code 0 (pass), 1 (fail), 2 (timeout after 30 s), or 3 (renderer crash).
   - `createWindow`: hidden until `ready-to-show`; never shown in the smoke test.
+  - `installMenu`: the platform's app (macOS) or File menu, Edit (so the party code can be copied), View (zoom, full screen; developer tools only when not packaged) and Window. No Help menu with Electron's links.
+  - `confirmCloseWhileLive`: closing the window (or quitting, which closes it) during a starting or live party shows a dialog whose default keeps the party going; confirming stops the party, then closes. Not installed in the smoke test.
+  - `keepAwakeWhileLive`: `powerSaveBlocker.start('prevent-display-sleep')` while a party is starting or live, released when it stops, so App Nap and display sleep cannot throttle clock replies or audio.
   - `web-contents-created` navigation guards.
   - Quits when all windows close, stopping the party first.
 - **Configuration:** `--smoke-test` enables the autoplay switch and binds the LAN helper to `127.0.0.1`. Normal runs bind `0.0.0.0`, which is reachable on the LAN while a party is running.
@@ -181,7 +187,7 @@ The shell page, with module entry `main.js`, and the booth styles: always dark, 
 
 ### [`src/renderer/main.ts`](src/renderer/main.ts)
 
-Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, then the Music in and Speakers sections, then the folded Network and Spectrum sections and a version footer. It runs `runSmokeTest` when `info.smokeTest` is set, and declares `window.projxDj: DjApi`.
+Reads `app.info` and lays out the one-column flow: `renderParty`'s status bar, then the Music in and Speakers sections, then the folded Setup, Connections (with a hint until the party is live) and Spectrum sections and a version footer (Electron, Chromium and platform in its tooltip). It forwards the number of inputs on to the status bar. It runs `runSmokeTest` when `info.smokeTest` is set, and declares `window.projxDj: DjApi`.
 
 ### [`src/renderer/audio/engine.ts`](src/renderer/audio/engine.ts)
 
@@ -242,9 +248,10 @@ Registers the `projx-analyzer` processor.
 
 `renderParty(api)` returns the pieces of the layout, all fed by one `party.onStatus` subscription:
 
-- `bar`: the state dot and label, the party code, the speaker count, the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
-- `speakers`: the DJ set's planned wait beside the longest delay ("DJ set waits 0.22 s for its zone"); counts of ready (separating equalized plans), PA-covered, excluded, infeasible, waiting, incoherent and rejected speakers, plus the longest current aligned/wavefront/relay delay against the 3 s budget. "Ready to play" means an acknowledged plan; transmission is still unimplemented. The live helper topology follows, with selectable nodes and a member inspector. Individual speaker chips live in a collapsed `Inspect N speakers` disclosure, rendered only while expanded; membership pushes preserve its open state, and stopping clears it. Each chip has its alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3) or "relay" for one relaying beyond the PA's reach (§10.5, P2P §57); amber while pending or out of sync; "PA covers it" in grey for a `late` phone in the live zone; red when the phone refused its plan), or a hint. The network graph shows `late` peers as neutral, not busy, and `relay` peers as live once acknowledged. The DJ app's own host-planner fallback runs the helper's planner with its defaults, the relay field included.
-- `network` and `networkSummary`: the mode radios (LAN port or remote URL), the planner radios (helper or this computer), and the DJ set's look-ahead (Off, or up to 0.1, 0.2, 0.3 or 0.5 s through this computer), locked while live, and the join URLs. The summary names the effective planner when it is this computer. Network identifies the local reference in LAN mode or displays the remote helper's measured round trip when available.
+- `bar`: the state dot and label, the party code (selectable, so Edit › Copy works), the speaker count, the music inputs on (`showMusicInputs`; "None" in amber while live), the main button, and the error line. The main button's stop needs a second click within `STOP_CONFIRM_MS` (4 s).
+- `speakers`: a headline (`speakerHeadline`: "12 of 24 speakers ready to play · 6 need attention"), counts of ready (separating equalized plans), covered by the PA, getting ready, silenced (excluded), cannot align (infeasible), out of sync (incoherent) and refused speakers, and how long after the PA the farthest speakers play (at most 3 s), with the PA's planned wait when it plays through this computer ("the PA waits 0.22 s for the phones around it"). "Ready to play" means an acknowledged plan; transmission is still unimplemented. Individual speaker chips live in a collapsed `Show all N speakers` disclosure, rendered only while expanded and sorted by `speakerRank` (refused, then silenced or out of sync, then getting ready, then ready, then covered); membership pushes preserve its open state, and stopping clears it. Each chip has the speaker's name (its peer id in the tooltip) and alignment (`describeAlignment`: the planned delay in green once acknowledged, in seconds past 1 s and marked "wavefront" for a phone on the PA's wavefront (PROTOCOL §10.3) or "relay" for one relaying beyond the PA's reach (§10.5, P2P §57); amber "settling on …" while pending, or silenced or out of sync; "covered by the PA" in grey for a `late` phone in the live zone; red when the phone refused its settings), or a hint. The DJ app's own host-planner fallback runs the helper's planner with its defaults, the relay field included.
+- `connections`: the live helper topology, with selectable nodes and a member inspector, for the folded Connections section. The network graph shows `late` peers as neutral, not busy, and `relay` peers as live once acknowledged.
+- `network` and `networkSummary`: Setup. Where the party runs (this computer on the venue's network, or an online helper's address), how the PA gets the music (from the mixer at once, or through projX waiting up to 0.1, 0.2, 0.3 or 0.5 s: the DJ set's look-ahead), and an Advanced fold with the local network port and the planner radios (helper, recommended, or this computer), all locked while live, and the join URLs. Start checks the helper address and port first and shows a problem in the bar without calling main. The summary names the effective planner when it is this computer. Setup identifies the local reference in LAN mode or displays the remote helper's measured round trip when available.
 - The PA output selector appears when projX drives the set. The route is prepared before the party starts. Opening Network and device-list changes refresh the options. Chromium can show additional outputs after capture is enabled for an input. A live local audio-clock sample adds the IPC half-RTT and estimated output latency to Network.
 
 ### [`src/renderer/ui/network-model.ts`](src/renderer/ui/network-model.ts)
@@ -253,11 +260,11 @@ Registers the `projx-analyzer` processor.
 
 ### [`src/renderer/ui/speaker-overview.ts`](src/renderer/ui/speaker-overview.ts)
 
-Pure `summarizeSpeakers` presentation model and `SPEAKER_GROUPS` labels/tones. Counts current speaker peers only, separates pending acknowledgements from ready plans and equalized ready plans, keeps incoherence and rejections visible, and reports the longest aligned/wavefront/relay plan delay. Old delays for silent or departed members and the host are ignored; non-live states clear the model. It computes no timing or acoustic plan.
+Pure `summarizeSpeakers` presentation model and `SPEAKER_GROUPS` labels/tones, with `speakerGroup` (a speaker's group), `speakerRank` (list order, problems first) and `speakerHeadline` (the ready count out of everyone joined, and how many need attention). Counts current speaker peers only, separates pending acknowledgements from ready plans and equalized ready plans, keeps incoherence and rejections visible, and reports the longest aligned/wavefront/relay plan delay. Old delays for silent or departed members and the host are ignored; non-live states clear the model. It computes no timing or acoustic plan.
 
 ### [`test/speaker-overview.test.ts`](test/speaker-overview.test.ts)
 
-Covers all alignment states, equalized readiness without double counting or counting stale/silent plans, missing reports, pending acknowledgements, current membership versus stale entries, null/zero delays, inactive sessions and 130-speaker counts. The Electron smoke test covers collapsed/expanded list rendering, live removal, clearing on stop and preserving stop confirmation.
+Covers all alignment states, the headline, list order, equalized readiness without double counting or counting stale/silent plans, missing reports, pending acknowledgements, current membership versus stale entries, null/zero delays, inactive sessions and 130-speaker counts. The Electron smoke test covers collapsed/expanded list rendering, live removal, clearing on stop and preserving stop confirmation.
 
 ### [`src/renderer/ui/network-panel.ts`](src/renderer/ui/network-panel.ts)
 
@@ -269,7 +276,7 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 
 ### [`src/renderer/ui/inputs-panel.ts`](src/renderer/ui/inputs-panel.ts)
 
-`renderMusic(engine)` returns `{ music, spectrum }`:
+`renderMusic(engine)` returns `{ music, spectrum, onActiveChange }`; `onActiveChange` reports how many inputs are on, now and after each change:
 
 - `music`: one toggle row per input device (refreshed on `devicechange`), plus a 440 Hz test-tone row. Each active row shows horizontal per-channel meters: an RMS fill and a peak line over −60…0 dB. A peak at or above −1 dBFS turns the meter red for 1.5 s.
 - `spectrum`: a source `<select>` and the canvas. It is drawn only while its `<details>` is open.
@@ -292,8 +299,8 @@ Covers helper edges, accepted/pending/rejected plans, peer removal, helper loss,
 2. A LAN party goes live with a valid code, with the embedded helper as its planner, and stops.
 3. `crossOriginIsolated` is true.
 4. Shared graph rendering escapes names, supports keyboard selection, preserves focus, and removes stale nodes; the network panel retains all 200 test speakers, updates membership and hides when stopped. The title is projX DJ Set.
-5. The shared mobile view renders native-shaped snapshots, draws cached joined state before a delayed poll, focuses and reveals the code fallback, blocks duplicate joins, exposes nearby details only after joining, removes identities on leave, hides farther identities, and handles unavailable discovery without simulated data. It starts the venue audition through a stubbed native bridge and stops it when a poll fails. Long graph labels use two safe text lines.
-6. The speaker overview shows equalized ready counts and chips, six last-planned gains in the inspector, and pending relay acknowledgement; it counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
+5. The shared mobile view renders native-shaped snapshots, draws cached joined state before a delayed poll, focuses and reveals the code fallback, blocks duplicate joins, exposes nearby details only after joining, asks for a second tap to leave and then removes identities, hides farther identities, and handles unavailable discovery without simulated data. It starts the venue audition through a stubbed native bridge and stops it when a poll fails. Long graph labels use two safe text lines.
+6. The status bar warns when a live party has no music input, and Start catches an online helper without an address before calling main. The speaker overview shows its headline, equalized ready counts and chips, six last-planned gains in the inspector, and pending relay acknowledgement; it counts 130 speakers with its list collapsed, renders all members on expansion, preserves expansion through membership updates, clears on stop, and keeps the two-click stop confirmation through updates.
 7. The DJ set through this computer: its delay line, a ramp to 145 ms scheduled over §9.6's limit (271.9 s), and silence after cancelling a pending output start. The smoke test covers output selection, a failed route and default recovery, simulated route loss, and the real hardware clock mapping through IPC. The Network panel shows the LAN reference and a remote measurement and clears an unavailable measurement.
 8. FAFT's compute tiers ([`dsp/AGENTS.md`](../dsp/AGENTS.md#compute-tiering-project-rule)): a 4096-sample program-like window scanned at 4095 frequencies with the Hann window in WebAssembly (scalar, two f64 lanes, four f32 lanes) and on WebGPU (`projx-dsp/gpu`), the GPU within 2e-4 of the strongest of the f64 reference; the line reports the four timings. A second line times one equalizer fit's batch (144 values on a 2048-sample window) on four f32 lanes and as a WebGPU round trip. A third runs the component equalizer over 10 s of music-like sound three ways (the stream; `equalizeBatch` with WebAssembly values, which must be bit-identical; with WebGPU values, whose band levels must agree within 0.1 dB and output within 1e-2 of its RMS), with the timings, and a GPU round trip's floor. Without a WebGPU adapter it reports that and passes (the WebAssembly paths still run). The `app://` scheme is registered secure, so `navigator.gpu` exists in the renderer.
 9. The live PA mix produces decodable 10 ms Opus packets with LAN-clock timestamps and source levels. The stamps follow a 4 ms PA ramp through clock refreshes. An offline Chromium render compares predicted output positions with impulse peaks on rising and falling ramps. Stopping the party ends the stream. At 48 and 44.1 kHz, an independent tone fed through the worker lags by the announced pre-skip without the header and is aligned with it (within 0.6 samples). A separate 44.1 kHz input test verifies 48 kHz Opus output and keeps the frame positions across an input gap. Both encoding checks send the encoder's real `OpusHead` over the announcement IPC.
@@ -326,7 +333,6 @@ To look at the renderer layout without Electron, serve a copy of `dist/renderer/
 - **macOS permissions:** the local app bundle has `NSMicrophoneUsageDescription`, `NSLocalNetworkUsageDescription`, and the audio-input entitlement. Source-tree runs use Electron's own Info.plist. A physical input and LAN permission prompts still need validation from the packaged app. [Apple local network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
 - **Not implemented:**
   - Windows and Linux packaging, public distribution signing and notarization, and auto-update.
-  - An application menu.
   - Live datagram delivery and phone playback.
   - Passive acoustic calibration from program material ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
   - Physical phone timing and acoustic PA latency measurements.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { summarizeSpeakers } from '../src/renderer/ui/speaker-overview.ts';
+import { speakerGroup, speakerHeadline, speakerRank, summarizeSpeakers } from '../src/renderer/ui/speaker-overview.ts';
 import { idleStatus, type PartyStatus, type AlignmentState } from '../src/shared/ipc.ts';
 
 function fixture(): PartyStatus {
@@ -61,4 +61,20 @@ test('equalized readiness requires an acknowledged playing plan and ignores sile
   assert.equal(Object.values(summary.counts).reduce((a, b) => a + b, 0), 12);
   status.alignment!.speakers[0]!.equalized = false;
   assert.equal(summarizeSpeakers(status).counts.ready, 1);
+});
+
+test('the headline counts ready speakers out of all and the ones needing attention', () => {
+  const summary = summarizeSpeakers(fixture());
+  assert.deepEqual(speakerHeadline(summary.counts), { ready: '3 of 12 speakers ready to play', attention: '4 need attention' });
+  assert.equal(speakerHeadline(summarizeSpeakers(idleStatus()).counts), null);
+  const one = { ...summarizeSpeakers(idleStatus()).counts, rejected: 1 };
+  assert.deepEqual(speakerHeadline(one), { ready: '0 of 1 speaker ready to play', attention: '1 needs attention' });
+});
+
+test('the speaker list puts refused, then silenced, then pending speakers first', () => {
+  const entry = (state: AlignmentState, ackedVersion = 1) => ({ peerId: 'x', state, delayNanos: 0, planVersion: 1, ackedVersion, reason: null });
+  const order = [entry('rejected'), entry('incoherent'), entry('relay', 0), entry('aligned'), entry('late')].map(speakerRank);
+  assert.deepEqual(order, [0, 1, 2, 3, 4]);
+  assert.equal(speakerRank(undefined), 2);
+  assert.equal(speakerGroup(entry('wavefront', 0)), 'waiting');
 });

@@ -19,18 +19,25 @@ const engine = new AudioEngine();
 // so a busy DJ in a dark booth sees only what matters mid-set.
 const party = renderParty(api, engine);
 const music = renderMusic(engine);
+music.onActiveChange((count) => party.showMusicInputs(count));
 const network = h('details', { class: 'step folded' },
-  h('summary', {}, h('span', {}, 'Network'), party.networkSummary), party.network);
+  h('summary', {}, h('span', {}, 'Setup'), party.networkSummary), party.network);
 network.addEventListener('toggle', () => { if (network.open) void party.refreshOutputs(); });
 navigator.mediaDevices.addEventListener('devicechange', () => void party.refreshOutputs());
+// Diagnostics: every phone's connection and last plan, for when a speaker misbehaves.
+const connectionsHint = h('p', { class: 'muted' }, 'Start the party to see each phone\'s connection.');
+const connections = h('details', { class: 'step folded' },
+  h('summary', {}, h('span', {}, 'Connections')), h('div', {}, connectionsHint, party.connections));
+api.party.onStatus((status) => { connectionsHint.hidden = status.state === 'live'; });
 document.getElementById('app')!.append(
   party.bar,
   h('div', { class: 'flow' },
     h('section', { class: 'step' }, h('h2', {}, 'Music in'), music.music),
     h('section', { class: 'step' }, h('h2', {}, 'Speakers'), party.speakers),
     network,
+    connections,
     h('details', { class: 'step folded' }, h('summary', {}, h('span', {}, 'Spectrum')), music.spectrum),
-    h('footer', { class: 'muted' }, `projX DJ Set ${info.version} · Electron ${info.electron} · ${info.platform}`)),
+    h('footer', { class: 'muted', title: `Electron ${info.electron} · Chromium ${info.chrome} · ${info.platform}` }, `projX DJ Set ${info.version}`)),
 );
 
 // The DJ set through this computer (docs/PROTOCOL.md §10.7): it plays while the party is live and moves
