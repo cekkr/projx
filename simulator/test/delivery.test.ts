@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { oracleCalibration } from '../src/calibration/oracle.ts';
 import { compareDelivery, distanceFromPa, planInProcess, summarizeDelivery } from '../src/transport/compare.ts';
 import { CONCEALED_FRAMES, DEFAULT_ADAPTIVE, forwardMeshFrame, freezeIntervals, playbackStats, programRun, simulateDelivery, type DeliveryRun } from '../src/transport/delivery.ts';
-import { snapshotLink } from '../src/transport/have-map.ts';
+import { interruptedLinks, snapshotLink } from '../src/transport/have-map.ts';
+import { boothScene } from '../src/world/booth.ts';
 import { mulberry32 } from '../src/world/random.ts';
 import { FESTIVAL_PHONES, festivalScene } from '../src/world/festival.ts';
 
@@ -342,4 +343,56 @@ test('lost snapshots still take airtime and leave payloads without receipt knowl
     assert.ok(Math.abs(lost.bluetoothLoad.get(id)! - baseline.bluetoothLoad.get(id)! - additional) <= 0.0011, id);
   }
   assert.throws(() => simulateDelivery(scene, { ...scheduled, bluetooth: { ...scheduled.bluetooth, haveMapDelayS: null } }, options), RangeError);
+});
+
+test('a reconnect invalidates pre-outage inventory and snapshots interrupted in flight', () => {
+  const intervalS = 0.04;
+  const phaseS = mulberry32(7)() * intervalS;
+  const offlineS = phaseS + 0.01;
+  const onlineS = phaseS + 0.045;
+  const contacts = interruptedLinks([{ id: 'a' }, { id: 'b' }], [{ peers: ['b', 'a'], startS: offlineS, endS: onlineS }]);
+  const connected = contacts(0, 1)!;
+  assert.equal(contacts(1, 0), connected);
+  assert.equal(connected(offlineS, offlineS), false);
+  assert.equal(connected(onlineS, onlineS), true);
+  const link = snapshotLink({ intervalS, lossFraction: 0 }, 7, 0.12, connected);
+  assert.equal(link.attempts, 2, 'one scheduled snapshot never leaves the disconnected link');
+  assert.equal(link.knows(0, phaseS + 0.005, 0.005, 1), true);
+  assert.equal(link.knows(0, onlineS + 0.001, 0.005, 1), false, 'a received snapshot no longer applies');
+  assert.equal(link.knows(0, onlineS + 0.001, 0.03, 1), false, 'an in-flight snapshot is discarded');
+  assert.equal(link.knows(0, phaseS + 0.1, 0.005, 1), true, 'fresh snapshots can include retained frames');
+});
+
+test('interruption after transmission charges airtime, while a disconnected link skips the send', () => {
+  const contacts = interruptedLinks([{ id: 'a' }, { id: 'b' }], [{ peers: ['a', 'b'], startS: 0.01, endS: 0.03 }]);
+  const run = (startS: number, duration: number) => forwardMeshFrame([[1], [0]], new Float64Array([startS, Infinity]),
+    new Float64Array([64, 0]), [0, 0], null, () => duration, (_a, _b, start, end) => contacts(0, 1)!(start, end));
+  assert.equal(run(0, 0.01).time[1], Infinity, 'an arrival at the disconnection instant is lost');
+  assert.equal(run(0, 0.01).sends[0], 1);
+  assert.equal(run(0.01, 0.02).time[1], Infinity);
+  assert.equal(run(0.01, 0.02).sends[0], 0);
+  assert.equal(run(0.03, 0.02).time[1], 0.05);
+});
+
+test('the booth loses only the last hop during its outage and resumes at the original deadline', () => {
+  const booth = boothScene();
+  const base = { ...booth.network, cells: [], frameS: 0.01, measureS: 1, playS: 2,
+    bluetooth: { ...booth.network.bluetooth, haveMapDelayS: 0.02, haveMapSnapshots: { intervalS: 0.02, lossFraction: 0 } } };
+  const options = { deviceIds: ['b1', 'b2', 'b3', 'b4'], mode: 'hybrid' as const };
+  const cut = { peers: ['b3', 'b4'] as const, startS: 1.5, endS: 2 };
+  const continuous = simulateDelivery(booth, base, options);
+  const interrupted = simulateDelivery(booth, { ...base, bluetooth: { ...base.bluetooth, linkOutages: [cut] } }, options);
+  const arrivals = interrupted.availability.get('b4')!;
+  assert.ok(Math.abs(interrupted.devices.at(-1)!.boundS! - continuous.devices.at(-1)!.boundS!) < 0.001);
+  assert.ok(arrivals.subarray(110, 125).every(Number.isFinite));
+  assert.ok(arrivals.subarray(150, 180).every((time) => time === Infinity));
+  assert.ok(arrivals.subarray(210, 250).every(Number.isFinite));
+  assert.ok(interrupted.availability.get('b3')!.every(Number.isFinite));
+  assert.equal(interrupted.bluetoothControlSends!.get('b4'), continuous.bluetoothControlSends!.get('b4')! - 25);
+  const receiver = booth.devices.find(({ id }) => id === 'b4')!;
+  const paLatency = booth.devices.find(({ kind }) => kind === 'pa')!.outputLatencyS;
+  const gaps = freezeIntervals(interrupted, base, receiver, 0.4, paLatency);
+  assert.equal(gaps.length, 1);
+  assert.ok(gaps[0]![0] < 0.5 && gaps[0]![1] > 0.85);
+  assert.throws(() => simulateDelivery(booth, { ...base, bluetooth: { ...base.bluetooth, linkOutages: [{ ...cut, endS: 1 }] } }, options), RangeError);
 });

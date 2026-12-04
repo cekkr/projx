@@ -11,11 +11,11 @@ const program = await localProgram(dsp, music, offset, 10);
 const seeds = [20261202, 20261203, 20261204];
 const trials = seeds.map((seed) => runPassiveCalibration(dsp, program.pcm, seed));
 console.log(`${program.title}. Seeds ${seeds.join(', ')}. Four booth phones per seed.\n`);
-console.log('| Scenario | Rate correction | Accurate / found / total | Median / worst absolute error (ms) | Rate fits / worst error (ppm) | False controls | Clipped samples |');
-console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: |');
+console.log('| Scenario | Correlation | Accurate / found / total | Median / worst absolute error (ms) | Rate fits / worst error (ppm) | False controls | Clipped samples | Mean ms per capture pair |');
+console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
 for (const [index, { name }] of trials[0]!.entries()) {
   const receivers = trials.flatMap((trial) => trial[index]!.receivers);
-  for (const mode of ['uncorrected', 'corrected'] as const) {
+  for (const [mode, label] of [['uncorrected', '48 kHz, uncorrected'], ['corrected', '48 kHz, corrected'], ['lowRate', '6 kHz, corrected']] as const) {
     const results = receivers.flatMap((receiver) => receiver[mode] ?? []);
     const arrivals = results.flatMap(({ arrival }) => arrival ? [arrival] : []);
     const accurate = arrivals.filter(({ within1Ms }) => within1Ms).length;
@@ -27,7 +27,8 @@ for (const [index, { name }] of trials[0]!.entries()) {
     const controls = results.filter(({ falseDetection }) => falseDetection).length;
     const clipped = receivers.reduce((sum, receiver) => sum + receiver.clipped, 0);
     const rateErrors = receivers.flatMap(({ rateErrorPpm }) => rateErrorPpm === null ? [] : [Math.abs(rateErrorPpm)]);
-    const rates = mode === 'corrected' ? `${rateErrors.length} / ${rateErrors.length ? Math.max(...rateErrors).toFixed(1) : '—'}` : '—';
-    console.log(`| ${name} | ${mode} | ${accurate} / ${arrivals.length} / ${receivers.length} | ${median?.toFixed(3) ?? '—'} / ${worst?.toFixed(3) ?? '—'} | ${rates} | ${controls} / ${results.length} | ${clipped} |`);
+    const rates = mode === 'uncorrected' ? '—' : `${rateErrors.length} / ${rateErrors.length ? Math.max(...rateErrors).toFixed(1) : '—'}`;
+    const workMs = results.length ? results.reduce((sum, result) => sum + result.correlationMs, 0) / results.length : null;
+    console.log(`| ${name} | ${label} | ${accurate} / ${arrivals.length} / ${receivers.length} | ${median?.toFixed(3) ?? '—'} / ${worst?.toFixed(3) ?? '—'} | ${rates} | ${controls} / ${results.length} | ${clipped} | ${workMs?.toFixed(1) ?? '—'} |`);
   }
 }

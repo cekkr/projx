@@ -45,6 +45,7 @@ export function buildPhoneExperiments(dsp: Dsp): string {
     ...streamSection(dsp),
     ...adaptiveSection(),
     ...haveMapSection(),
+    ...linkChurnSection(dsp, danceLoop(PROGRAM_S), '10 s of the seeded dance loop'),
   ].join('\n');
 }
 
@@ -302,5 +303,41 @@ function haveMapSection(): string[] {
     'The first pass estimates offered load. The second pass reserves control capacity and applies queueing and capacity drops to payloads. Control transit is fixed, and the model assumes stable links and independent radio budgets. The busiest-radio column adds admitted payload and attempted control. This two-pass approximation can exceed the assumed radio capacity. Interference, inventory retirement and contention across radios require measurements.', '',
     'Payload, radio load and median bound describe the full stream. The real helper planner runs in process. Missed frames and freezes use the selected stream per phone at its planned deadline. The model simulates full and lighter traffic independently.', '',
     markdownTable(['Radio kbit/s', 'Stream kbit/s / frame', 'Inventory', 'Payload kbit/s', 'Control kbit/s', 'Busiest radio kbit/s', 'Overloaded radios', 'Playing', 'Median full bound ms', 'Missed %', 'Frozen s/min'], rows), '',
+  ];
+}
+
+/** Paired transport runs on the booth chain, compiled from the same real SWC packets. */
+export function linkChurnSection(dsp: Dsp, pcm: Float32Array, program: string): string[] {
+  const encoded = encodeProgram(dsp, pcm, STREAM_PROFILES.find((profile) => profile.swc?.rate === 3)!);
+  const booth = { ...boothScene(), paLookaheadS: 0.3 };
+  const report = oracleCalibration(booth);
+  const phones = phonesOf(booth);
+  const rows: string[][] = [];
+  for (const cellular of [true, false]) {
+    for (const interrupted of [false, true]) {
+      const network: NetworkSpec = {
+        ...booth.network, cells: cellular ? booth.network.cells : [], measureS: 3, playS: 7,
+        dropouts: { ...booth.network.dropouts, perMinute: 0 },
+        bluetooth: {
+          ...booth.network.bluetooth, haveMapDelayS: 0.02, haveMapSnapshots: { intervalS: 0.02, lossFraction: 0.1 },
+          linkOutages: interrupted ? [{ peers: ['b3', 'b4'], startS: 5, endS: 6 }] : [],
+        },
+      };
+      const run = streamToPhones(dsp, { ...booth, network }, report, phones, encoded, 'hybrid', 'datagram');
+      const phone = run.phones.find(({ deviceId }) => deviceId === 'b4')!;
+      rows.push([
+        cellular ? 'Cell + mesh' : 'Mesh only', interrupted ? '1 s interruption' : 'Continuous',
+        fixed(phone.boundMs, 1), fixed(phone.delayMs, 1),
+        phone.delayMs === null ? '—' : phone.missedPercent.toFixed(2),
+        phone.delayMs === null ? '—' : String(Math.round(phone.dropoutsPerMinute * network.playS / 60)),
+        phone.snrDb === Infinity ? 'Exact' : fixed(phone.snrDb, 1, ' dB'),
+      ]);
+    }
+  }
+  return [
+    '## 5. Bluetooth link loss and reconnection', '',
+    `The booth chain carries ${program} in real 10 ms SWC packets at ${encoded.kbps} kbit/s on average. The PA has a 300 ms look-ahead budget. The helper planner takes a 3 s delivery measurement, then the simulator plays 7 s at the planned delay. The last link (b3 to b4) is down from capture time 5 to 6 s. The paired runs use the same packet and snapshot draws. Cellular handovers are disabled to isolate the Bluetooth interruption.`, '',
+    'The link drops packets and inventory already in flight, skips sends during the outage, and requires fresh inventory at reconnection. There is one scheduled send per link per frame. The simulator resumes with new frames and keeps the original plan. It does not model discovery, retrying old frames after reconnect, or contention among radios.', '',
+    markdownTable(['Path to b4', 'Last Bluetooth link', 'Delivery bound (ms)', 'Planned delay (ms)', 'Missed %', 'Dropouts in 7 s', 'Decoded vs uninterrupted decode'], rows), '',
   ];
 }

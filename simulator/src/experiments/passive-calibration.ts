@@ -96,22 +96,26 @@ export function runPassiveCalibration(dsp: Dsp, pcm: Float32Array, seed: number)
       const travel = ORACLE_BAND_HZ.map((frequency) => firstArrival(signalPaths(scene, pa, receiver, frequency))?.delayS);
       const anchors = captureAnchors(receiver, scene.sampleRate, recording.length, startS, seed);
       const rate = captureRateRatio(anchors, scene.sampleRate);
-      const estimate = (samples: Float32Array, ratio: number) => detector.estimateHost(samples, lagFromS, {
+      const estimate = (samples: Float32Array, ratio: number, correlationRateHz: 6_000 | 48_000) => detector.estimateHost(samples, lagFromS, {
         programLevelDb: pa.programLevelDb,
         receiverClockUncertaintyS: receiver.clockUncertaintyS,
         hostClockUncertaintyS: pa.clockUncertaintyS,
         sampleRateRatio: ratio,
+        correlationRateHz,
       });
-      const measure = (ratio: number) => ({
-        arrival: score(estimate(recording, ratio), travel),
-        falseDetection: estimate(silence, ratio).some(Boolean),
-      });
+      const measure = (ratio: number, rateHz: 6_000 | 48_000) => {
+        const started = performance.now();
+        const bands = estimate(recording, ratio, rateHz);
+        const falseDetection = estimate(silence, ratio, rateHz).some(Boolean);
+        return { arrival: score(bands, travel), falseDetection, correlationMs: performance.now() - started };
+      };
       return {
         id: receiver.id,
         clipped: recording.reduce((count, sample) => count + Number(Math.abs(sample) === 1), 0),
         rateErrorPpm: rate === undefined ? null : (rate - 1) * 1e6 - actualPpm,
-        uncorrected: measure(1),
-        corrected: rate === undefined ? null : measure(rate),
+        uncorrected: measure(1, 48_000),
+        corrected: rate === undefined ? null : measure(rate, 48_000),
+        lowRate: rate === undefined ? null : measure(rate, 6_000),
       };
     });
     return { name, receivers };

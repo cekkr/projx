@@ -49,6 +49,13 @@ export const XCORR_SIZE = 8_192;
 const GUARD = 512;
 /** Clean lags each correlation block yields (overlap-save, less the guards). */
 const STEP = XCORR_SIZE - CHUNK + 1 - 2 * GUARD;
+const FULL_RATE_GRID = { rate: 48_000, size: XCORR_SIZE, chunk: CHUNK, guard: GUARD, step: STEP };
+const DECIMATION = 8;
+const LOW_RATE_GRID = {
+  rate: FULL_RATE_GRID.rate / DECIMATION, size: XCORR_SIZE / DECIMATION, chunk: CHUNK / DECIMATION,
+  guard: GUARD / DECIMATION, step: Math.ceil(STEP / DECIMATION),
+};
+const LOW_RATE_BANDS = 4;
 /**
  * Program chunks averaged: 32 (2.7 s) to time the PA, 36 (3.1 s) to hear the party. Over 1 s, a
  * classical excerpt's own correlation keeps sidelobes at −9 dB beyond 50 ms, which read as echoes; over
@@ -134,6 +141,8 @@ interface HostReference {
   hostClockUncertaintyS: number;
   /** Estimated microphone samples per program sample, anchored at the first sample. */
   sampleRateRatio?: number;
+  /** Opt-in timing trial for bands 0–3. The other bands are unmeasured. */
+  correlationRateHz?: 6_000 | 48_000;
 }
 
 /** A microphone's measurement of the PA, per band, with the truth for scoring. */
@@ -173,6 +182,8 @@ export class ProgramCapture {
   /** Whiten the correlation (GCC-PHAT) to time arrivals; levels always come from the matched filter. */
   readonly #phat: boolean;
   #self: Float32Array | undefined;
+  #antiAlias: Float32Array | undefined;
+  #lowRateReference: Float32Array | undefined;
 
   constructor(scene: Scene, dsp: Dsp, pcm: Float32Array, options: { phat?: boolean } = {}) {
     if (scene.sampleRate !== 48_000 || pcm.length < 4 * XCORR_SIZE || !pcm.every(Number.isFinite)) {
@@ -288,49 +299,62 @@ export class ProgramCapture {
     return Float32Array.from({ length }, (_, k) => this.#pcm[(((start + k) % n) + n) % n]!);
   }
 
+  /** The existing complementary bands sum to a 2 kHz low-pass. Remove its common FIR delay. */
+  #decimate(samples: Float32Array, start = 0, count = Math.ceil(samples.length / DECIMATION)): Float32Array {
+    this.#antiAlias ??= Float32Array.from({ length: BAND_KERNEL_LENGTH }, (_, i) => {
+      let sum = 0;
+      for (let band = 0; band < LOW_RATE_BANDS; band++) sum += this.#kernels[band]![i]!;
+      return sum;
+    });
+    const filtered = this.#dsp.convolve(samples, this.#antiAlias);
+    return Float32Array.from({ length: count }, (_, i) => filtered[start + HALF + i * DECIMATION]!);
+  }
+
   /**
    * The averaged correlation envelope of `recording` (starting GUARD samples before `lagFromS` after the
    * first chunk's DJ time) with `chunks` consecutive program chunks from `PROGRAM_EPOCH_S`, over `windows` blocks of
    * lags from `lagFromS`, band-limited to `lowHz`–`highHz`. Index j is the lag lagFromS + j/fs.
    */
-  #envelope(recording: Float32Array, chunks: number, windows: number, lowHz: number, highHz: number, phat = this.#phat, offset = 0): Float32Array {
+  #envelope(
+    recording: Float32Array, chunks: number, windows: number, lowHz: number, highHz: number, phat = this.#phat,
+    offset = 0, { rate, size, chunk, guard, step } = FULL_RATE_GRID, reference?: Float32Array,
+  ): Float32Array {
     const dsp = this.#dsp;
-    const fs = this.#scene.sampleRate;
-    const { input, output } = dsp.configureXcorr(XCORR_SIZE);
-    const low = Math.max(1, Math.floor((lowHz * XCORR_SIZE) / fs));
-    const high = Math.min(XCORR_SIZE / 2 - 1, Math.ceil((highHz * XCORR_SIZE) / fs));
-    const envelope = new Float32Array(windows * STEP + 1);
+    const { input, output } = dsp.configureXcorr(size);
+    const low = Math.max(1, Math.floor((lowHz * size) / rate));
+    const high = Math.min(size / 2 - 1, Math.ceil((highHz * size) / rate));
+    const envelope = new Float32Array(windows * step + 1);
     // Chunks weigh by their energy in the band: a quiet passage would otherwise amplify the noise it
     // is correlated with (the matched filter is normalized by the reference's energy).
     let total = 0;
     for (let k = 0; k < chunks; k++) {
-      input.set(this.#programAt(PROGRAM_EPOCH_S + (k * CHUNK) / fs, CHUNK));
-      const energy = dsp.setXcorrReference(CHUNK, low, high);
+      input.set(reference?.subarray(k * chunk, (k + 1) * chunk) ?? this.#programAt(PROGRAM_EPOCH_S + (k * chunk) / rate, chunk));
+      const energy = dsp.setXcorrReference(chunk, low, high);
       if (!(energy > 0)) continue;
       total += energy;
       for (let w = 0; w < windows; w++) {
-        const start = k * CHUNK + offset + w * STEP;
-        input.set(recording.subarray(start, start + XCORR_SIZE));
+        const start = k * chunk + offset + w * step;
+        input.set(recording.subarray(start, start + size));
         dsp.computeXcorr(phat);
-        for (let l = 0; l < STEP; l++) envelope[w * STEP + l]! += output[GUARD + l]! * energy;
+        for (let l = 0; l < step; l++) envelope[w * step + l]! += output[guard + l]! * energy;
       }
     }
     for (let j = 0; j < envelope.length; j++) envelope[j] = total > 0 ? envelope[j]! / total : 0;
-    envelope[windows * STEP] = envelope[windows * STEP - 1]!;
+    envelope[windows * step] = envelope[windows * step - 1]!;
     return envelope;
   }
 
   /** Peaks of an envelope at or above `threshold`, earliest first, with the kernel's sub-sample refinement. */
-  #peaks(envelope: Float32Array, threshold: number, limit = Infinity): Array<{ lag: number; value: number }> {
+  #peaks(envelope: Float32Array, threshold: number, limit = Infinity, size = XCORR_SIZE): Array<{ lag: number; value: number }> {
     const dsp = this.#dsp;
-    const { output } = dsp.configureXcorr(XCORR_SIZE);
+    const { output } = dsp.configureXcorr(size);
     const peaks: Array<{ lag: number; value: number }> = [];
     // The envelope is longer than the kernel's buffer: search it block by block. Each block's last lag
     // needs its right neighbour, so the next block starts one lag before it and searches from its second.
     let from = 0;
     let searchFrom = 0;
     while (peaks.length < limit) {
-      const count = Math.min(XCORR_SIZE, envelope.length - from);
+      const count = Math.min(size, envelope.length - from);
       output.fill(0);
       output.set(envelope.subarray(from, from + count));
       const end = count - 1;
@@ -424,36 +448,47 @@ export class ProgramCapture {
   estimateHost(
     recording: Float32Array,
     lagFromS: number,
-    { programLevelDb, receiverClockUncertaintyS, hostClockUncertaintyS, sampleRateRatio = 1 }: HostReference,
+    { programLevelDb, receiverClockUncertaintyS, hostClockUncertaintyS, sampleRateRatio = 1, correlationRateHz = 48_000 }: HostReference,
   ): Array<HostTiming | undefined> {
-    const fs = this.#scene.sampleRate;
     const { length } = ProgramCapture.hostWindow(0);
     if (!(sampleRateRatio >= 0.999 && sampleRateRatio <= 1.001)) throw new RangeError('invalid host capture rate');
     if (recording.length <= Math.ceil((length - 1) * Math.max(1, sampleRateRatio))) throw new RangeError('incomplete host capture');
-    const samples = sampleRateRatio === 1 ? recording : this.#dsp.warp(recording, sampleRateRatio, 0, length);
+    const lowRate = correlationRateHz === 6_000;
+    const grid = lowRate ? LOW_RATE_GRID : FULL_RATE_GRID;
+    const { rate, size, step, chunk } = grid;
+    let program: Float32Array | undefined;
+    if (lowRate) {
+      const paddedLength = HOST_CHUNKS * CHUNK + 2 * HALF;
+      this.#lowRateReference ??= this.#decimate(this.#programAt(PROGRAM_EPOCH_S - HALF / FULL_RATE_GRID.rate, paddedLength), HALF, HOST_CHUNKS * chunk);
+      program = this.#lowRateReference;
+      recording = this.#decimate(recording);
+    }
+    const count = lowRate ? HOST_CHUNKS * chunk + HOST_WINDOWS * step + size : length;
+    const samples = sampleRateRatio === 1 ? recording : this.#dsp.warp(recording, sampleRateRatio, 0, count);
     // The program at the PA's nominal level, as the recording's scale sees the known program.
     const reference = splToDigital(this.#scene, programLevelDb) / this.#rms;
     const found = CENTRES.map((_, band) => {
+      if (lowRate && band >= LOW_RATE_BANDS) return undefined;
       const [low, high] = [BAND_EDGES_HZ[band]!, BAND_EDGES_HZ[band + 1]!];
-      const envelope = this.#envelope(samples, HOST_CHUNKS, HOST_WINDOWS, low, high);
+      const envelope = this.#envelope(samples, HOST_CHUNKS, HOST_WINDOWS, low, high, this.#phat, 0, grid, program);
       const floor = ProgramCapture.#median(envelope);
       const strongest = envelope.reduce((max, value) => Math.max(max, value), 0);
       const ratio = PROGRAM_DETECT_RATIO[band]!;
       if (!(strongest >= ratio * floor) || !(strongest > 0)) return undefined;
-      const [first] = this.#peaks(envelope, Math.max(ratio * floor, FIRST_ARRIVAL_RATIO * strongest), 1);
+      const [first] = this.#peaks(envelope, Math.max(ratio * floor, FIRST_ARRIVAL_RATIO * strongest), 1, size);
       if (!first) return undefined;
       const marginDb = 20 * Math.log10(first.value / floor);
       // The copy's gain is the matched filter's value there (a whitened peak reads no level): one block
       // of lags around the peak is enough.
       const lag = Math.round(first.lag);
-      const offset = Math.min(Math.max(0, lag - (STEP >> 1)), (HOST_WINDOWS - 1) * STEP);
-      const gain = this.#phat ? this.#envelope(samples, HOST_CHUNKS, 1, low, high, false, offset)[lag - offset]! : first.value;
+      const offset = Math.min(Math.max(0, lag - (step >> 1)), (HOST_WINDOWS - 1) * step);
+      const gain = this.#phat ? this.#envelope(samples, HOST_CHUNKS, 1, low, high, false, offset, grid, program)[lag - offset]! : first.value;
       // A correlation peak is about one over the bandwidth wide, and a whitened peak's margin over the
       // envelope's median is not an SNR: σ shrinks with the square root of the margin from half the
       // width (the bass bands time to about a millisecond, the upper ones to tens of microseconds).
       const timing = Math.max(TIMING_FLOOR_S, 0.5 / (high - low) / 10 ** (marginDb / 40));
       return {
-        propagationS: lagFromS + first.lag / fs,
+        propagationS: lagFromS + first.lag / rate,
         sigmaS: Math.hypot(timing, receiverClockUncertaintyS, hostClockUncertaintyS),
         levelDb: programLevelDb + 20 * Math.log10(Math.max(gain, 1e-12) / reference),
         marginDb,

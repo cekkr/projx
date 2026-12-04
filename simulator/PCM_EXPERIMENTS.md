@@ -117,6 +117,19 @@ The corrected trial missed one arrival at 30:00 with mixed faults and restricted
 
 The trial renders first-order paths and a PA playing alone. Physical audio-clock timestamps, clock mapping that changes during a capture, and simultaneous copies from several loudspeakers still need validation.
 
+### Lower-rate correlation
+
+The paired trial low-passes the program and microphone capture at 2 kHz, removes the common FIR delay, and decimates to 6 kHz before correcting capture-clock drift. The 1,024-point correlation keeps the same 85 ms chunks as the 8,192-point full-rate path and uses the same sub-sample peak estimator. It measures the four lowest §9 bands. The benchmark times filtering, resampling and correlation for each pair of playing and silent captures. The clock fit, MP3 decoding and capture rendering happen outside the timed interval.
+
+On 2026-12-04, both corrected paths processed the same captures from the 20:00–20:10 and 30:00–30:10 excerpts of the Beethoven MP3. The 6 kHz path found the arrival within 1 ms in all 96 captures, including the restricted-bandwidth capture the 48 kHz path missed. Neither path detected a signal in the 96 silent controls.
+
+| Correlation rate | Within 1 ms | Worst absolute error among detections | Mean wall time per capture pair |
+| --- | ---: | ---: | ---: |
+| 48 kHz | 95/96 | 0.385 ms | 585 ms |
+| 6 kHz | 96/96 | 0.371 ms | 65 ms |
+
+The first four bands suffice on these excerpts and simulated routes. The two higher bands remain unmeasured by the lower-rate pass, so an absence of detections cannot establish that the PA is inaudible. The full-rate estimator still produces the countryside's six-band reports.
+
 ## Verified 2026-09-27
 
 Track: *The Best of Beethoven - (320 Kbps).mp3*, mono downmix from 44.1 kHz. Excerpts 05:00–06:00 (garden, seed 20260927) and 30:00–31:00 (hill, its default seed). Both scenes contain twelve devices, including ten joined phone peers.

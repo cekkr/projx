@@ -40,4 +40,11 @@ test('passive program timing corrects both signs of clock drift on paired booth 
   }
   assert.ok(mixed!.receivers.some(({ clipped }) => clipped > 0));
   assert.ok(restricted!.receivers.some(({ clipped }) => clipped > 0));
+  for (const trial of [clean!, drift!, mixed!, restricted!]) {
+    for (const { id, lowRate } of trial.receivers) {
+      assert.equal(lowRate?.falseDetection, false, `${trial.name}, ${id}: silent control`);
+      assert.ok(lowRate?.arrival?.within1Ms, `${trial.name}, ${id}: 6 kHz arrival`);
+      assert.ok(lowRate.arrival.band < 4, `${trial.name}, ${id}: selected band retained by decimation`);
+    }
+  }
 });

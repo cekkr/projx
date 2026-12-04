@@ -41,7 +41,7 @@
 
 import { gaussian, hashSeed, mulberry32 } from '../world/random.ts';
 import type { Device, Scene } from '../world/scene.ts';
-import { HAVE_MAP_BYTES, snapshotLink, type SnapshotPolicy } from './have-map.ts';
+import { HAVE_MAP_BYTES, interruptedLinks, snapshotLink, type LinkOutage, type SnapshotPolicy } from './have-map.ts';
 
 export type DeliveryMode = 'ideal' | 'internet' | 'hybrid' | 'offload';
 export const DELIVERY_MODES: readonly DeliveryMode[] = ['ideal', 'internet', 'hybrid', 'offload'];
@@ -93,6 +93,8 @@ export interface BluetoothSpec {
   haveMapDelayS?: number | null;
   /** With a finite inventory delay, send and charge periodic control snapshots over each link. */
   haveMapSnapshots?: SnapshotPolicy;
+  /** Opt-in disconnection windows [startS, endS), on the program's capture timeline. */
+  linkOutages?: readonly LinkOutage[];
 }
 
 /** Bytes a Bluetooth packet adds to a frame: L2CAP and ATT headers, a sequence number. */
@@ -395,8 +397,10 @@ function simulateProgram(
     ...links.map((link) => ({ id: link.device.id, x: link.device.x, y: link.device.y, bluetooth: link.bluetooth }))];
   const neighbours = mesh(nodes, network.bluetooth);
   const hopsFromHost = bfs(neighbours, 0);
+  const outages = network.bluetooth.linkOutages;
+  const interrupted = outages?.length ? interruptedLinks(nodes, outages) : undefined;
   const snapshotLinks = usesMesh && snapshots ? neighbours.map((peers, from) => new Map(peers.map((to) =>
-    [to, snapshotLink(snapshots, hashSeed(`have-map:${nodes[from]!.id}:${nodes[to]!.id}`, scene.seed), frames * f)]))) : null;
+    [to, snapshotLink(snapshots, hashSeed(`have-map:${nodes[from]!.id}:${nodes[to]!.id}`, scene.seed), frames * f, interrupted?.(from, to))]))) : null;
   const controlSends = snapshotLinks?.map((peers) => [...peers.values()].reduce((sum, link) => sum + link.attempts, 0));
   const controlLoad = nodes.map((_, node) => snapshotLoad(controlSends?.[node] ?? 0, frames * f, network.bluetooth.capacityKbps));
 
@@ -652,12 +656,17 @@ function simulateProgram(
             heap.push(arrival, index + 1);
           }
         });
-        if (haveMapDelayS !== undefined) {
+        if (haveMapDelayS !== undefined || interrupted) {
           const captureS = n * f;
-          const inventory = snapshotLinks && haveMapDelayS !== null
+          const connected = interrupted && ((from: number, to: number, startS: number, endS: number) =>
+            interrupted(from, to)?.(captureS + startS, captureS + endS) ?? true);
+          const inventory = snapshotLinks && haveMapDelayS != null
             ? (holder: number, observer: number, receivedS: number, sendS: number) => snapshotLinks[holder]!.get(observer)!
               .knows(captureS + receivedS, captureS + sendS, haveMapDelayS, controlAdmission[holder]!)
-            : haveMapDelayS;
+            : connected && haveMapDelayS != null
+              ? (holder: number, observer: number, receivedS: number, sendS: number) =>
+                receivedS + haveMapDelayS <= sendS && connected(holder, observer, receivedS, sendS)
+              : haveMapDelayS ?? null;
           // The same edge/frame draw in both event-model policies makes the comparison paired.
           const frame = forwardMeshFrame(neighbours, time, copyKbps, eager.map((push, node) =>
             (push ? 0 : bt.repairAfterS) + wait[node]!), inventory, (node, next) => {
@@ -665,7 +674,7 @@ function simulateProgram(
             let hop = bt.hopS + bt.hopJitterS * draw();
             if (draw() < bt.lossPerHop) hop += bt.hopS;
             return draw() < drop[node]! ? null : hop;
-          });
+          }, connected);
           for (let node = 0; node < nodes.length; node++) sent[node]! += frame.sends[node]!;
           links.forEach((_, index) => {
             first[index]![n] = frame.time[index + 1]!;
@@ -959,12 +968,14 @@ function snapshotLoad(count: number, durationS: number, capacityKbps: number): n
  * inventory delay. Copies still in flight never suppress a send. Null means no inventories.
  * Node 0 is the origin and never needs a copy back. The immediate sender is also known to hold it.
  * `hop` returns null for a capacity drop before transmission; admitted duplicates count as sends.
+ * A disconnected link takes no send. An interruption after a send uses airtime and loses the copy.
  * Times are relative seconds in this deterministic network model, not device clock instants.
  */
 export function forwardMeshFrame(
   neighbours: readonly (readonly number[])[], direct: Float64Array, directKbps: Float64Array,
   waitS: readonly number[], inventory: number | null | ((holder: number, observer: number, receivedS: number, sendS: number) => boolean),
   hop: (from: number, to: number) => number | null,
+  connected?: (from: number, to: number, startS: number, endS: number) => boolean,
 ): { time: Float64Array; kbps: Float64Array; from: Int32Array; sends: Float64Array } {
   const count = neighbours.length;
   const time = direct.slice();
@@ -983,13 +994,14 @@ export function forwardMeshFrame(
     const node = event - count;
     for (const next of neighbours[node]!) {
       if (next === 0 || next === from[node]) continue;
+      if (connected && !connected(node, next, t, t)) continue;
       if (typeof inventory === 'function' ? inventory(next, node, time[next]!, t)
         : inventory !== null && time[next]! + inventory <= t) continue;
       const duration = hop(node, next);
       if (duration === null) continue;
       sends[node]!++;
       const arrival = t + duration;
-      if (arrival >= time[next]!) continue;
+      if (arrival >= time[next]! || (connected && !connected(node, next, t, arrival))) continue;
       time[next] = arrival;
       kbps[next] = kbps[node]!;
       from[next] = node;

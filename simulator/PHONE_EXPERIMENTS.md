@@ -124,3 +124,16 @@ Payload, radio load and median bound describe the full stream. The real helper p
 | 200 | 64 / 10 ms | Every 60 ms | 11636 | 3115 | 226 | 60 | 116 | 200 | 0.33 | 0.09 |
 | 200 | 64 / 10 ms | Every 100 ms | 13539 | 1869 | 233 | 60 | 121 | 200 | 0.38 | 0.09 |
 
+## 5. Bluetooth link loss and reconnection
+
+The booth chain carries 10 s of the seeded dance loop in real 10 ms SWC packets at 50.6 kbit/s on average. The PA has a 300 ms look-ahead budget. The helper planner takes a 3 s delivery measurement, then the simulator plays 7 s at the planned delay. The last link (b3 to b4) is down from capture time 5 to 6 s. The paired runs use the same packet and snapshot draws. Cellular handovers are disabled to isolate the Bluetooth interruption.
+
+The link drops packets and inventory already in flight, skips sends during the outage, and requires fresh inventory at reconnection. There is one scheduled send per link per frame. The simulator resumes with new frames and keeps the original plan. It does not model discovery, retrying old frames after reconnect, or contention among radios.
+
+| Path to b4 | Last Bluetooth link | Delivery bound (ms) | Planned delay (ms) | Missed % | Dropouts in 7 s | Decoded vs uninterrupted decode |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cell + mesh | Continuous | 135.3 | 297.6 | 0.00 | 0 | Exact |
+| Cell + mesh | 1 s interruption | 135.3 | 297.6 | 0.00 | 0 | Exact |
+| Mesh only | Continuous | 172.8 | 297.6 | 0.00 | 0 | Exact |
+| Mesh only | 1 s interruption | 172.8 | 297.6 | 14.57 | 1 | 8.6 dB |
+
