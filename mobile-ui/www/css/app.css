@@ -269,6 +269,12 @@ button:disabled {
   font-size: 0.9rem;
 }
 
+/* Empty for phones with no playing delay; and once open, the Plays row says it. */
+.summary-detail:empty,
+.sound-check[open] .summary-detail {
+  display: none;
+}
+
 .sound-check[open] summary {
   margin-bottom: 8px;
 }

@@ -44,13 +44,13 @@ Its **Sound check** lists facts, never settings:
 
 | iOS: in sync, relaying the stage | iOS: Sound check | iOS: Settings |
 | --- | --- | --- |
-| <img src="docs/screenshots/ios-joined.png" width="240" alt="iOS app joined to a festival party, in sync"> | <img src="docs/screenshots/ios-soundcheck.png" width="240" alt="iOS Sound check: plays 1.15 s after the stage, relaying, Opus 96 kbit/s"> | <img src="docs/screenshots/ios-settings.png" width="240" alt="iOS settings: join automatically, DJ mode coming later, privacy"> |
+| <img src="docs/screenshots/ios-joined.png" width="240" alt="iOS app joined to a festival party, in sync"> | <img src="docs/screenshots/ios-soundcheck.png" width="240" alt="iOS Sound check: plays 1.15 s after the stage, relaying, Opus 96 kbit/s"> | <img src="docs/screenshots/ios-settings.png" width="240" alt="iOS settings: join automatically, DJ mode coming later, volume, privacy"> |
 
-| Android: picking a party | Android: near the stage, covered by the PA | Android: standing by |
+| Android: picking a party | Android: near the stage, covered by the PA | Android: weak connection |
 | --- | --- | --- |
-| <img src="docs/screenshots/android-discovery.png" width="240" alt="Android app picking a nearby party"> | <img src="docs/screenshots/android-covered.png" width="240" alt="Android app near the stage, the PA covers it"> | <img src="docs/screenshots/android-standby.png" width="240" alt="Android app standing by while a nearby speaker plays"> |
+| <img src="docs/screenshots/android-discovery.png" width="240" alt="Android app picking a nearby party"> | <img src="docs/screenshots/android-covered.png" width="240" alt="Android app near the stage, the PA covers it"> | <img src="docs/screenshots/android-weak-signal.png" width="240" alt="Android app on a weak connection, told to move nearer other phones or better signal"> |
 
-These are the real apps (debug builds on the iOS Simulator and the Android emulator), driving phones of the simulator's 130-phone festival through a debug-only link. Parties, plans, delivery, and measurements come from the simulator. The Sound check examples use [adaptive bitrate](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype). Native discovery and playback are not implemented yet. The map shows nearby speakers by name and groups the others for privacy; positions are schematic, never locations.
+These are the real apps (debug builds on the iOS Simulator and the Android emulator), driving phones of the simulator's 130-phone festival through a debug-only link. Parties, plans, delivery, and measurements come from the simulator. The Sound check examples use [adaptive bitrate](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype). Native discovery and playback are not implemented yet. Each state tells the person holding the phone what to do, and the Sound check stays folded until opened. The map shows nearby speakers by name and groups the others for privacy; positions are schematic, never locations.
 
 ## How it works
 
