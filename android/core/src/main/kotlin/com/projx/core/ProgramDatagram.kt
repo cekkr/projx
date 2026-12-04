@@ -8,6 +8,17 @@ class ProgramStream private constructor(
     val firstSequence: Long,
     val opusHead: String,
 ) {
+    /** The header's pre-skip in 48 kHz samples: the encoder's algorithmic delay (PROTOCOL §10.4). */
+    val preSkip: Int
+        get() = opusHead.substring(20, 22).toInt(16) or (opusHead.substring(22, 24).toInt(16) shl 8)
+
+    /**
+     * Decoded audio of slot `s` starts this long before the slot's PA presentation instant.
+     * Pre-skip at 48 kHz in nanoseconds, rounded half away from zero.
+     */
+    val codecDelayNanos: Long
+        get() = (preSkip * 1_000_000_000L + 24_000) / 48_000
+
     /** Late joiners may start at a later slot of the same epoch. */
     fun makeBuffer(startingAt: Long): ProgramDatagramBuffer? =
         if (startingAt >= firstSequence) ProgramDatagramBuffer.start(epoch, startingAt) else null

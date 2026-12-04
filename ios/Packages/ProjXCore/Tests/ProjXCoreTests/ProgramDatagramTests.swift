@@ -101,6 +101,15 @@ struct ProgramDatagramTests {
         }
     }
 
+    @Test func sharedCodecDelayVectors() throws {
+        for fields in try vectors("codec-delay-vectors.tsv") {
+            let stream = try #require(ProgramStream.parse(["epoch": 1, "firstSequence": "0", "opusHead": String(fields[1])]))
+            let context = Comment(rawValue: String(fields[0]))
+            #expect(stream.preSkip == Int(fields[2]), context)
+            #expect(stream.codecDelayNanos == Int64(fields[3]), context)
+        }
+    }
+
     private func vectors(_ name: String = "program-datagram-vectors.tsv") throws -> [[Substring]] {
         let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
         let text = try String(contentsOf: repo.appending(path: "docs/\(name)"), encoding: .utf8)

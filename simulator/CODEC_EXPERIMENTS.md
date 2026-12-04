@@ -6,7 +6,7 @@ This development experiment asks what SinWhisky (R. Cecchini, 2014: interpolatio
 - predicting it for compression;
 - timing it through a phone's microphone at a low rate.
 
-It also measures SWC, an experimental program codec built from what held up, against Opus, the codec the transmission plan names ([`PROTOCOL.md` §10](../docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)). Nothing here is transmitted to real phones, and no contract changes.
+It also measures SWC, an experimental program codec built from what held up, against Opus, the codec the transmission plan names ([`PROTOCOL.md` §10](../docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented)). Nothing here is transmitted to real phones. The [codec delay](#codec-delay) measurement checks the PROTOCOL §10.2 codec-delay contract.
 
 ## Reproduce
 
@@ -134,3 +134,28 @@ LSD is the log-spectral distance over third-octave bands, which judges the spect
 - SWC's high band is noise only (no transposition of tonal highs), in D log-spaced bands with biquad filters.
 - The timing test uses a clean delayed copy plus white noise: no room, no loudspeaker, no echoes. Correlation windows are 0.5 s.
 - The Opus figures come from Chromium's libopus through WebCodecs, not from `MediaCodec` or `AVAudioConverter` on phones.
+
+## Codec delay
+
+Verified on 2026-12-04. Speakers schedule a decoded frame `codecDelay` before its slot's PA presentation instant, where `codecDelay` comes from the announced `OpusHead` pre-skip ([`PROTOCOL.md` §10.2](../docs/PROTOCOL.md#102-delivery-bound-and-the-live-zone)). This experiment checks that pre-skip against the lag between the DJ encoder's input and the decoded program.
+
+```sh
+npm run experiment:codec-delay -w projx-simulator -- --music '/Users/richard/Music/The Best of Beethoven - (320 Kbps).mp3'
+```
+
+The DJ app's Electron encodes three 8 s excerpts (10:00, 20:00 and 40:00) with the DJ encoder's settings: WebCodecs Opus, mono, 10 ms frames, 64 or 24 kbit/s. The excerpts are encoded at 48 kHz and at the MP3's own 44.1 kHz. The run decodes each stream four ways: from packet 0 and from packet 300 (a late joiner), each with and without the announced header. Each lag is the parabola-refined peak of a normalized cross-correlation against the track at 48 kHz, over 2 s after the decoder warms up. The bench test checks this estimator within a quarter sample on a known fractional delay. The experiment takes about two minutes.
+
+| Input rate | kbit/s | Announced pre-skip | Lag without the header, whole stream | Lag without the header, late joiner | Lag with the header, whole and late joiner | First output with the header |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 48 kHz | 64 | 312 (6.5 ms) | 311.91–311.97 | 311.94–311.97 | −0.09 to −0.03 | 168 samples |
+| 48 kHz | 24 | 312 (6.5 ms) | 310.61–311.98 | 311.95–312.01 | −1.38 to 0.01 | 168 samples |
+| 44.1 kHz | 64 | 312 (6.5 ms) | 346.73–346.80 | 346.80 | 34.73–34.80 | 168 samples |
+| 44.1 kHz | 24 | 312 (6.5 ms) | 345.49–346.86 | 346.77–346.83 | 33.50–34.86 | 168 samples |
+
+Lags are in 48 kHz samples. Correlations are 0.996–0.998 at 64 kbit/s and 0.964–0.986 at 24 kbit/s. The widest ranges come from one 40:00 excerpt at 24 kbit/s with a correlation of 0.964.
+
+- **At 48 kHz the header is the codec delay.** Decoded audio without the header lags the input by the announced 312 samples to within 0.1 sample at 64 kbit/s. A late joiner's fresh decoder lags by the same amount, so the delay belongs to every packet, not only the start of the stream.
+- **A decoder configured with the header trims the pre-skip every time it starts.** The first output is 168 samples (480 − 312), and the stream is then aligned with the input. The trim also happens for a decoder that joins at packet 300. A speaker engine must therefore place a fresh decoder's first frame `codecDelay` after that slot's deadline. It must not assume a full 10 ms frame. PROTOCOL §10.2 states this.
+- **At 44.1 kHz, Chromium omits its resampler from the header.** The encoder still announces 312 samples, but the measured lag is 346.8 samples. The extra 34.8 samples, or 0.725 ms, come from Chromium's conversion to Opus's 48 kHz. A speaker that trusts the header would schedule each frame 0.725 ms late. That shift is within §9's 1 ms check, but it misaligns every speaker with the PA. The DJ app should announce the measured total (`codecDelay` 7.225 ms, a pre-skip of 347) or resample to 48 kHz itself before encoding. This is recorded under Known Gaps in the root handbook.
+
+Limits: Chromium's WebCodecs and libopus on one Mac, mono classical music, and lag measured by correlation, not by an impulse. Phone decoders (`AVAudioConverter`, `MediaCodec`) may handle pre-skip differently. Check them when the native engines decode the program.

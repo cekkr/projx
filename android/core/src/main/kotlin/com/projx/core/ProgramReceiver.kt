@@ -85,6 +85,15 @@ class ProgramReceiver private constructor(
 
     fun deliveryBound(): DeliveryBound = estimator.estimate()
 
+    /** The window minimum to report (§10.2), with the announced codec delay counted as decoding time. */
+    fun minimumDelayNanos(outputLatencyNanos: Long, decodeNanos: Long, paOutputLatencyNanos: Long): Long {
+        if (decodeNanos < 0 || decodeNanos > Long.MAX_VALUE - stream.codecDelayNanos) return DeliveryWindowEstimator.MAX_DELAY_NANOS
+        return deliveryBound().minimumDelayNanos(
+            outputLatencyNanos = outputLatencyNanos, decodeNanos = decodeNanos + stream.codecDelayNanos,
+            paOutputLatencyNanos = paOutputLatencyNanos,
+        )
+    }
+
     fun beginDecode(): ProgramDecodeSlot? {
         if (pendingDecode != null) return null
         val sequence = playback.nextSequence ?: return null
@@ -105,8 +114,11 @@ class ProgramReceiver private constructor(
             return ProgramPlaybackDecision(PlaybackGapAction.SILENCE, null)
         }
         val packet = slot.packet
-        val deadline = if (decoded && packet != null) PlaybackSchedule.frameSubmitTimeNanos(
-            hostStartNanos = packet.presentationReferenceNanos, clock = clock, compensationDelayNanos = playableDelayNanos,
+        // The decoded frame starts the codec delay before its slot's PA presentation instant.
+        val start = packet?.presentationReferenceNanos?.takeIf { it >= Long.MIN_VALUE + stream.codecDelayNanos }
+            ?.minus(stream.codecDelayNanos)
+        val deadline = if (decoded && start != null) PlaybackSchedule.frameSubmitTimeNanos(
+            hostStartNanos = start, clock = clock, compensationDelayNanos = playableDelayNanos,
             outputLatencyNanos = outputLatencyNanos, earliestSubmitNanos = earliestSubmitNanos,
         ) else null
         return ProgramPlaybackDecision(gaps.advance(frameReady = deadline != null), deadline)

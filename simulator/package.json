@@ -13,6 +13,7 @@
     "experiment:moving-car": "npm run build -w projx-dsp && node src/experiments/moving-car-main.ts",
     "experiment:pcm": "npm run build -w projx-dsp && node src/experiments/main.ts",
     "experiment:codec": "npm run build -w projx-dsp && node src/experiments/codec.ts",
+    "experiment:codec-delay": "npm run build -w projx-dsp && node src/experiments/codec-delay-main.ts",
     "experiment:eq-codec": "npm run build -w projx-dsp && node src/experiments/eq-codec.ts",
     "experiment:countryside": "npm run build -w projx-dsp && node src/experiments/countryside.ts",
     "experiment:phones": "npm run build -w projx-dsp && node src/experiments/phones.ts",

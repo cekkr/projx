@@ -191,7 +191,7 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 `ProgramDatagram.parse` validates the binary header and exposes the Opus payload, sequence and both reference-clock instants. `ProgramDatagramBuffer` wraps `ProgramFrameBuffer` and admits only packets from its configured stream epoch.
 
-`ProgramStream` validates the [control announcement](../docs/PROTOCOL.md#program-stream-announcement). `makeBuffer(startingAt:)` anchors a fresh buffer at the first intended slot at or beyond the announced sequence. The [shared announcement vectors](../docs/program-stream-vectors.tsv) cover exact sequences and header validation.
+`ProgramStream` validates the [control announcement](../docs/PROTOCOL.md#program-stream-announcement). `makeBuffer(startingAt:)` anchors a fresh buffer at the first intended slot at or beyond the announced sequence. The [shared announcement vectors](../docs/program-stream-vectors.tsv) cover exact sequences and header validation. `preSkip` reads the header's little-endian pre-skip, and `codecDelayNanos` converts it to nanoseconds at 48 kHz, rounding half away from zero ([PROTOCOL §10.2](../docs/PROTOCOL.md#102-delivery-bound-and-the-live-zone)). The [shared codec-delay vectors](../docs/codec-delay-vectors.tsv) cover its rounding and range.
 
 - **Tests:** [`ProgramDatagramTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramDatagramTests.swift) checks the [shared byte vectors](../docs/program-datagram-vectors.tsv), epoch resets and the two timing inputs through delivery measurement and the playback deadline.
 
@@ -208,9 +208,9 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift)
 
-`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock.
+`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. The deadline is for the decoded frame, which starts the stream's codec delay before the slot's PA presentation instant. No deadline is given if that subtraction underflows. `minimumDelayNanos` reports the window minimum with the codec delay added to decoding. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock. A decoder configured with the `OpusHead` trims its first frame by the pre-skip, including after a late join. Place its samples after the deadline by that same amount.
 
-[`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) and tests deadline boundaries, unmeasurable receipts, bounded catch-up, delivery reset and stale completions.
+[`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) with a zero pre-skip. It tests Chromium's 312-sample codec delay against the deadline and window minimum, as well as deadline boundaries, unmeasurable receipts, bounded catch-up, delivery reset and stale completions.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift)
 
@@ -231,7 +231,7 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-09-27: 9 suites, 42 tests pass)
+# Core tests on macOS (verified 2026-12-04: 17 suites, 87 tests pass)
 swift test --package-path ios/Packages/ProjXCore
 
 # Validate a hand-edited project file

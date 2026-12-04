@@ -102,6 +102,15 @@ class ProgramDatagramTest {
         }
     }
 
+    @Test
+    fun sharedCodecDelayVectors() {
+        for ((name, opusHead, preSkip, codecDelayNanos) in vectors("codec-delay-vectors.tsv")) {
+            val stream = requireNotNull(ProgramStream.parse(mapOf("epoch" to 1, "firstSequence" to "0", "opusHead" to opusHead))) { name }
+            assertEquals(name, preSkip.toInt(), stream.preSkip)
+            assertEquals(name, codecDelayNanos.toLong(), stream.codecDelayNanos)
+        }
+    }
+
     private fun vectors(name: String = "program-datagram-vectors.tsv"): List<List<String>> =
         File("../../docs/$name").readLines().drop(1).map { it.split('\t') }
 

@@ -11,7 +11,8 @@ import org.junit.Test
 
 class ProgramReceiverTest {
     private val clock = ClockEstimate(offsetNanos = 1_000_000_000, uncertaintyNanos = 0)
-    private val opusHead = "4f707573486561640101380180bb0000000000"
+    /** The shared trace uses a zero pre-skip; `codecDelayMovesTheDeadlineAndTheWindow` covers Chromium's 312. */
+    private val opusHead = "4f707573486561640101000080bb0000000000"
 
     @Test
     fun sharedProgramReceiverTrace() {
@@ -128,6 +129,54 @@ class ProgramReceiverTest {
         assertNull(receiver.nextDeliverySequence)
     }
 
+    @Test
+    fun codecDelayMovesTheDeadlineAndTheWindow() {
+        val delayed = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 7, "firstSequence" to "98", "opusHead" to "4f707573486561640101380180bb0000000000",
+        )))
+        assertEquals(6_500_000L, delayed.codecDelayNanos)
+        val receiver = requireNotNull(ProgramReceiver.start(delayed, firstSequence = 100))
+        for (sequence in 100L..101L) {
+            assertTrue(receiver.offer(datagram(7, sequence), 2_030_000_000 + (sequence - 100) * 10_000_000, clock))
+        }
+        // Without a codec delay slot 100 would be due at 2.11 s; its decoded audio starts 6.5 ms earlier.
+        val onTime = requireNotNull(receiver.finishDecode(
+            requireNotNull(receiver.beginDecode()), decoded = true, clock = clock, playableDelayNanos = 20_000_000,
+            outputLatencyNanos = 10_000_000, earliestSubmitNanos = 2_103_500_000,
+        ))
+        assertEquals(PlaybackGapAction.FADE_IN, onTime.action)
+        assertEquals(2_103_500_000L, onTime.submitTimeNanos)
+        val late = requireNotNull(receiver.finishDecode(
+            requireNotNull(receiver.beginDecode()), decoded = true, clock = clock, playableDelayNanos = 20_000_000,
+            outputLatencyNanos = 10_000_000, earliestSubmitNanos = 2_113_500_001,
+        ))
+        assertEquals(PlaybackGapAction.CONCEAL, late.action)
+        assertNull(late.submitTimeNanos)
+
+        assertTrue(receiver.finalizeDeliverySlot(100))
+        assertTrue(receiver.finalizeDeliverySlot(101))
+        assertEquals(30_000_000L, receiver.deliveryBound().availabilityNanos)
+        // 30 ms availability + 20 ms margin + 10 ms output + (2 ms decode + 6.5 ms codec) − 5 ms PA.
+        assertEquals(63_500_000L, receiver.minimumDelayNanos(10_000_000, 2_000_000, 5_000_000))
+        assertEquals(DeliveryWindowEstimator.MAX_DELAY_NANOS, receiver.minimumDelayNanos(10_000_000, -1, 5_000_000))
+        assertEquals(DeliveryWindowEstimator.MAX_DELAY_NANOS, receiver.minimumDelayNanos(10_000_000, Long.MAX_VALUE, 5_000_000))
+    }
+
+    @Test
+    fun codecDelayNeverWrapsAnEarlyPresentation() {
+        val delayed = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 7, "firstSequence" to "0", "opusHead" to "4f707573486561640101380180bb0000000000",
+        )))
+        val receiver = requireNotNull(ProgramReceiver.start(delayed, firstSequence = 0))
+        assertTrue(receiver.offer(datagram(7, 0, capture = Long.MIN_VALUE, presentation = Long.MIN_VALUE), 0, clock))
+        val decision = requireNotNull(receiver.finishDecode(
+            requireNotNull(receiver.beginDecode()), decoded = true, clock = clock, playableDelayNanos = 0,
+            outputLatencyNanos = 0, earliestSubmitNanos = Long.MIN_VALUE,
+        ))
+        assertEquals(PlaybackGapAction.SILENCE, decision.action)
+        assertNull(decision.submitTimeNanos)
+    }
+
     private fun finish(receiver: ProgramReceiver, slot: ProgramDecodeSlot): ProgramPlaybackDecision? = receiver.finishDecode(
         slot, decoded = true, clock = clock, playableDelayNanos = 20_000_000,
         outputLatencyNanos = 10_000_000, earliestSubmitNanos = 2_110_000_000,
@@ -137,9 +186,11 @@ class ProgramReceiverTest {
         "epoch" to epoch, "firstSequence" to firstSequence.toString(), "opusHead" to opusHead,
     )))
 
-    private fun datagram(epoch: Int, sequence: Long, capture: Long? = null, payload: Int = 0xfb): ByteArray {
+    private fun datagram(
+        epoch: Int, sequence: Long, capture: Long? = null, presentation: Long? = null, payload: Int = 0xfb,
+    ): ByteArray {
         val captured = capture ?: (3_000_000_000 + (sequence - 100) * DeliveryWindowEstimator.FRAME_DURATION_NANOS)
         return ByteBuffer.allocate(33).putInt(0x50584101).putInt(epoch).putLong(sequence).putLong(captured)
-            .putLong(captured + 100_000_000).put(payload.toByte()).array()
+            .putLong(presentation ?: (captured + 100_000_000)).put(payload.toByte()).array()
     }
 }

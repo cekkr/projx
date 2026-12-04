@@ -40,3 +40,20 @@ test('a program correlated at 8 kHz is timed within tens of microseconds, far in
   for (const row of rows) assert.ok(row.maxUs < 100, `${row.method}: ${row.maxUs} µs`);
   assert.ok(rows.find((row) => row.method === 'sinc zoom')!.rmsUs < 10);
 });
+
+test('the codec-delay experiment reads an OpusHead pre-skip and measures a decoder lag within a quarter sample', async () => {
+  const { codecDelayNanos, measureLag, opusHeadPreSkip } = await import('../src/experiments/codec-delay.ts');
+  assert.equal(opusHeadPreSkip('4f707573486561640101380180bb0000000000'), 312);
+  assert.equal(opusHeadPreSkip('4f707573486561640102380180bb0000000000'), null);
+  assert.equal(codecDelayNanos(312), 6_500_000n);
+  assert.equal(codecDelayNanos(1), 20_833n);
+  assert.equal(codecDelayNanos(2), 41_667n);
+  const loop = danceLoop(4);
+  // A decoder 312.4 samples late, read with the windowed sinc, then a late joiner's tail of it.
+  const late = dsp.warp(loop, 1, -312.4);
+  const whole = measureLag(loop, late, 0);
+  assert.ok(Math.abs(whole.lagSamples - 312.4) < 0.25, `${whole.lagSamples}`);
+  assert.ok(whole.correlation > 0.99);
+  const tail = measureLag(loop, late.subarray(300 * 480), 300 * 480, { from: 12_000, length: 24_000 });
+  assert.ok(Math.abs(tail.lagSamples - 312.4) < 0.25, `${tail.lagSamples}`);
+});

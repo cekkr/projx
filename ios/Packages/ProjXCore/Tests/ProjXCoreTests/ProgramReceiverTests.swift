@@ -4,7 +4,8 @@ import Testing
 
 struct ProgramReceiverTests {
     private let clock = ClockEstimate(offsetNanos: 1_000_000_000, uncertaintyNanos: 0)
-    private let opusHead = "4f707573486561640101380180bb0000000000"
+    /// The shared trace uses a zero pre-skip; `codecDelayMovesTheDeadlineAndTheWindow` covers Chromium's 312.
+    private let opusHead = "4f707573486561640101000080bb0000000000"
 
     @Test func sharedProgramReceiverTrace() throws {
         let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
@@ -144,6 +145,56 @@ struct ProgramReceiverTests {
         #expect(receiver.nextDeliverySequence == nil)
     }
 
+    @Test func codecDelayMovesTheDeadlineAndTheWindow() throws {
+        let delayed = try #require(ProgramStream.parse(
+            ["epoch": 7, "firstSequence": "98", "opusHead": "4f707573486561640101380180bb0000000000"]
+        ))
+        #expect(delayed.codecDelayNanos == 6_500_000)
+        var receiver = try #require(ProgramReceiver.start(stream: delayed, firstSequence: 100))
+        for sequence: Int64 in 100...101 {
+            let offered = receiver.offer(datagram(7, sequence), arrivalLocalNanos: 2_030_000_000 + (sequence - 100) * 10_000_000,
+                                         clockAtReceipt: clock)
+            #expect(offered)
+        }
+        // Without a codec delay slot 100 would be due at 2.11 s; its decoded audio starts 6.5 ms earlier.
+        let pendingFirst = receiver.beginDecode()
+        let first = try #require(pendingFirst)
+        let onTime = receiver.finishDecode(first, decoded: true, clock: clock, playableDelayNanos: 20_000_000,
+                                           outputLatencyNanos: 10_000_000, earliestSubmitNanos: 2_103_500_000)
+        #expect(onTime == ProgramPlaybackDecision(action: .fadeIn, submitTimeNanos: 2_103_500_000))
+        let pendingSecond = receiver.beginDecode()
+        let second = try #require(pendingSecond)
+        let late = receiver.finishDecode(second, decoded: true, clock: clock, playableDelayNanos: 20_000_000,
+                                         outputLatencyNanos: 10_000_000, earliestSubmitNanos: 2_113_500_001)
+        #expect(late == ProgramPlaybackDecision(action: .conceal, submitTimeNanos: nil))
+
+        let finalizedFirst = receiver.finalizeDeliverySlot(sequence: 100)
+        let finalizedSecond = receiver.finalizeDeliverySlot(sequence: 101)
+        #expect(finalizedFirst && finalizedSecond)
+        #expect(receiver.deliveryBound().availabilityNanos == 30_000_000)
+        // 30 ms availability + 20 ms margin + 10 ms output + (2 ms decode + 6.5 ms codec) − 5 ms PA.
+        #expect(receiver.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: 2_000_000,
+                                           paOutputLatencyNanos: 5_000_000) == 63_500_000)
+        #expect(receiver.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: -1,
+                                           paOutputLatencyNanos: 5_000_000) == DeliveryWindowEstimator.maxDelayNanos)
+        #expect(receiver.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: .max,
+                                           paOutputLatencyNanos: 5_000_000) == DeliveryWindowEstimator.maxDelayNanos)
+    }
+
+    @Test func codecDelayNeverWrapsAnEarlyPresentation() throws {
+        let delayed = try #require(ProgramStream.parse(
+            ["epoch": 7, "firstSequence": "0", "opusHead": "4f707573486561640101380180bb0000000000"]
+        ))
+        var receiver = try #require(ProgramReceiver.start(stream: delayed, firstSequence: 0))
+        let offered = receiver.offer(datagram(7, 0, capture: .min, presentation: .min), arrivalLocalNanos: 0, clockAtReceipt: clock)
+        #expect(offered)
+        let pendingSlot = receiver.beginDecode()
+        let slot = try #require(pendingSlot)
+        let decision = receiver.finishDecode(slot, decoded: true, clock: clock, playableDelayNanos: 0,
+                                             outputLatencyNanos: 0, earliestSubmitNanos: .min)
+        #expect(decision == ProgramPlaybackDecision(action: .silence, submitTimeNanos: nil))
+    }
+
     private func finish(_ receiver: inout ProgramReceiver, _ slot: ProgramDecodeSlot) -> ProgramPlaybackDecision? {
         receiver.finishDecode(slot, decoded: true, clock: clock, playableDelayNanos: 20_000_000,
                               outputLatencyNanos: 10_000_000, earliestSubmitNanos: 2_110_000_000)
@@ -153,11 +204,13 @@ struct ProgramReceiverTests {
         try #require(ProgramStream.parse(["epoch": epoch, "firstSequence": String(firstSequence), "opusHead": opusHead]))
     }
 
-    private func datagram(_ epoch: UInt32, _ sequence: Int64, capture: Int64? = nil, payload: UInt8 = 0xfb) -> Data {
+    private func datagram(
+        _ epoch: UInt32, _ sequence: Int64, capture: Int64? = nil, presentation: Int64? = nil, payload: UInt8 = 0xfb
+    ) -> Data {
         let captured = capture ?? (3_000_000_000 + (sequence - 100) * DeliveryWindowEstimator.frameDurationNanos)
         var data = Data([0x50, 0x58, 0x41, 1])
         withUnsafeBytes(of: epoch.bigEndian) { data.append(contentsOf: $0) }
-        for value in [sequence, captured, captured + 100_000_000] {
+        for value in [sequence, captured, presentation ?? captured + 100_000_000] {
             withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
         }
         data.append(payload)

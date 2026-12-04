@@ -116,6 +116,15 @@ public struct ProgramReceiver: Sendable {
 
     public func deliveryBound() -> DeliveryBound { estimator.estimate() }
 
+    /// The window minimum to report (§10.2), with the announced codec delay counted as decoding time.
+    public func minimumDelayNanos(outputLatencyNanos: Int64, decodeNanos: Int64, paOutputLatencyNanos: Int64) -> Int64 {
+        guard decodeNanos >= 0 else { return DeliveryWindowEstimator.maxDelayNanos }
+        let (decode, overflow) = decodeNanos.addingReportingOverflow(stream.codecDelayNanos)
+        return overflow ? DeliveryWindowEstimator.maxDelayNanos : deliveryBound().minimumDelayNanos(
+            outputLatencyNanos: outputLatencyNanos, decodeNanos: decode, paOutputLatencyNanos: paOutputLatencyNanos
+        )
+    }
+
     public mutating func beginDecode() -> ProgramDecodeSlot? {
         guard pendingDecode == nil, let sequence = playback.nextSequence else { return nil }
         let slot = ProgramDecodeSlot(sequence: sequence, packet: playback.takeNext())
@@ -134,9 +143,12 @@ public struct ProgramReceiver: Sendable {
             gaps = PlaybackGapTracker()
             return ProgramPlaybackDecision(action: .silence, submitTimeNanos: nil)
         }
-        let deadline = decoded ? slot.packet.flatMap {
-            PlaybackSchedule.frameSubmitTimeNanos(
-                hostStartNanos: $0.presentationReferenceNanos, clock: clock, compensationDelayNanos: delay,
+        // The decoded frame starts the codec delay before its slot's PA presentation instant.
+        let deadline = decoded ? slot.packet.flatMap { packet -> Int64? in
+            let (start, overflow) = packet.presentationReferenceNanos.subtractingReportingOverflow(stream.codecDelayNanos)
+            guard !overflow else { return nil }
+            return PlaybackSchedule.frameSubmitTimeNanos(
+                hostStartNanos: start, clock: clock, compensationDelayNanos: delay,
                 outputLatencyNanos: outputLatencyNanos, earliestSubmitNanos: earliestSubmitNanos
             )
         } : nil

@@ -17,6 +17,21 @@ public struct ProgramStream: Sendable, Equatable {
         return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead)
     }
 
+    /// The header's pre-skip in 48 kHz samples: the encoder's algorithmic delay (PROTOCOL §10.4).
+    public var preSkip: Int {
+        let bytes = Array(opusHead.utf8)
+        func nibble(_ index: Int) -> Int {
+            let c = Int(bytes[index])
+            return c <= 0x39 ? c - 0x30 : c - 0x61 + 10
+        }
+        // Little-endian bytes 10 and 11 of the header.
+        return (nibble(20) << 4 | nibble(21)) | (nibble(22) << 4 | nibble(23)) << 8
+    }
+
+    /// Decoded audio of slot `s` starts this long before the slot's PA presentation instant.
+    /// Pre-skip at 48 kHz in nanoseconds, rounded half away from zero.
+    public var codecDelayNanos: Int64 { (Int64(preSkip) * 1_000_000_000 + 24_000) / 48_000 }
+
     /// Late joiners may start at a later slot of the same epoch.
     public func makeBuffer(startingAt sequence: Int64) -> ProgramDatagramBuffer? {
         guard sequence >= firstSequence else { return nil }

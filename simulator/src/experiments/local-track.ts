@@ -22,8 +22,8 @@ export function argument(name: string, fallback?: string): string | undefined {
   return value && !value.startsWith('--') ? value : fallback;
 }
 
-/** `seconds` of `file` from `offsetS`, decoded, mono, resampled to 48 kHz. */
-export async function localProgram(dsp: Dsp, file: string, offsetS: number, seconds: number): Promise<Program> {
+/** `seconds` of `file` from `offsetS`, decoded and mono at the file's own sample rate. */
+export async function localExcerpt(file: string, offsetS: number, seconds: number): Promise<{ pcm: Float32Array; rate: number }> {
   if (process.platform !== 'darwin') throw new Error('decoding a local track needs macOS (decode-macos.swift)');
   if (!(offsetS >= 0) || !(seconds > 0 && seconds <= 120)) throw new RangeError('offset must be ≥ 0 and the excerpt 0–120 s');
   const directory = await mkdtemp(join(tmpdir(), 'projx-track-'));
@@ -33,12 +33,18 @@ export async function localProgram(dsp: Dsp, file: string, offsetS: number, seco
     const rate = Number(stdout.split(' ')[0]);
     if (!(rate >= 24_000 && rate <= 50_400)) throw new RangeError(`unsupported sample rate ${rate}`);
     const data = await readFile(out);
-    const decoded = new Float32Array(data.length / 4);
-    for (let i = 0; i < decoded.length; i++) decoded[i] = data.readFloatLE(i * 4);
-    const pcm = rate === 48_000 ? decoded : dsp.warp(decoded, rate / 48_000);
-    const name = basename(file).replace(/\.[^.]+$/, '');
-    return { dsp, pcm, title: `${name} (${seconds} s from ${offsetS} s)` };
+    const pcm = new Float32Array(data.length / 4);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = data.readFloatLE(i * 4);
+    return { pcm, rate };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+/** `seconds` of `file` from `offsetS`, decoded, mono, resampled to 48 kHz. */
+export async function localProgram(dsp: Dsp, file: string, offsetS: number, seconds: number): Promise<Program> {
+  const { pcm: decoded, rate } = await localExcerpt(file, offsetS, seconds);
+  const pcm = rate === 48_000 ? decoded : dsp.warp(decoded, rate / 48_000);
+  const name = basename(file).replace(/\.[^.]+$/, '');
+  return { dsp, pcm, title: `${name} (${seconds} s from ${offsetS} s)` };
 }

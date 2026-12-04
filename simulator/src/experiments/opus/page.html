@@ -34,3 +34,69 @@ async function run(job) {
   return { kbps: job.kbps, frameMs: job.frameMs, actualKbps: bytes * 8 / (pcm.length / 48000) / 1000, encodeNs: (encoded - started) * 1e6 / pcm.length, decodeNs: (decoded - encoded) * 1e6 / pcm.length };
 }
 </script>
+<script>
+// The codec-delay experiment (CODEC_EXPERIMENTS.md, "Codec delay"): encode with the DJ app's settings
+// (program-encoder-worker.ts) at the job's input rate, keep the decoder configuration it announces, and
+// decode the whole stream and a late joiner's tail, with and without that configuration.
+function hex(bytes) { return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join(''); }
+async function decodeFrom(chunks, first, description, output) {
+  const out = [];
+  const firstChunk = {};
+  const decoder = new AudioDecoder({
+    output: (audio) => {
+      const samples = new Float32Array(audio.numberOfFrames);
+      audio.copyTo(samples, { planeIndex: 0, format: 'f32-planar' });
+      if (out.length === 0) Object.assign(firstChunk, { frames: audio.numberOfFrames, timestampUs: audio.timestamp, sampleRate: audio.sampleRate });
+      out.push(samples);
+      audio.close();
+    },
+    error: (error) => { throw error; },
+  });
+  decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, ...(description ? { description } : {}) });
+  for (const chunk of chunks.slice(first)) decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: chunk.timestamp, data: chunk.data }));
+  await decoder.flush();
+  decoder.close();
+  const total = out.reduce((n, s) => n + s.length, 0);
+  const joined = new Float32Array(total);
+  let position = 0;
+  for (const s of out) { joined.set(s, position); position += s.length; }
+  writeFileSync(output, Buffer.from(joined.buffer));
+  return { ...firstChunk, totalFrames: total };
+}
+async function delay(job) {
+  const pcm = new Float32Array(readFileSync(job.input).buffer.slice(0));
+  const frame = Math.round(job.sampleRate / 100);
+  const chunks = [];
+  let description;
+  const config = { codec: 'opus', sampleRate: job.sampleRate, numberOfChannels: 1, bitrate: job.kbps * 1000, opus: { format: 'opus', frameDuration: 10000 } };
+  const support = await AudioEncoder.isConfigSupported(config);
+  if (!support.supported) throw new Error(`Opus at ${job.sampleRate} Hz is unsupported`);
+  const encoder = new AudioEncoder({
+    output: (chunk, metadata) => {
+      if (metadata?.decoderConfig?.description && !description) {
+        const d = metadata.decoderConfig.description;
+        description = (ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d)).slice();
+      }
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      chunks.push({ data, timestamp: chunk.timestamp, duration: chunk.duration });
+    },
+    error: (error) => { throw error; },
+  });
+  encoder.configure(support.config ?? config);
+  for (let i = 0; i + frame <= pcm.length; i += frame) {
+    encoder.encode(new AudioData({ format: 'f32', sampleRate: job.sampleRate, numberOfFrames: frame, numberOfChannels: 1, timestamp: Math.round(i * 1e6 / job.sampleRate), data: pcm.subarray(i, i + frame) }));
+  }
+  await encoder.flush();
+  encoder.close();
+  const variants = {};
+  for (const [name, first, withDescription] of [['whole', 0, true], ['wholeBare', 0, false], ['late', job.lateFrame, true], ['lateBare', job.lateFrame, false]]) {
+    variants[name] = await decodeFrom(chunks, first, withDescription ? description : undefined, `${job.output}-${name}.f32`);
+  }
+  return {
+    kind: 'delay', sampleRate: job.sampleRate, kbps: job.kbps, packets: chunks.length,
+    durationsUs: [...new Set(chunks.map((chunk) => chunk.duration))], opusHead: description ? hex(description) : null,
+    actualKbps: chunks.reduce((n, chunk) => n + chunk.data.length, 0) * 8 / (chunks.length / 100) / 1000, variants,
+  };
+}
+</script>
