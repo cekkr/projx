@@ -8,6 +8,7 @@ import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.t
 import { createProgramBuffer, PROGRAM_FRAME_US, ProgramBufferWriter, type ProgramEncoderMessage } from './audio/program-buffer.ts';
 import type { ProgramPacket } from './audio/program-encoder.ts';
 import { DjSetDelay } from './audio/dj-set-delay.ts';
+import { measureLag, OPUS_RATE, opusPreSkip, toneSum } from './audio/codec-delay.ts';
 import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
@@ -126,6 +127,77 @@ async function announceProgramStream(api: DjApi, hostPeerId: string, packet: Pic
   const epoch = await api.program.announceStream(hostPeerId, String(packet.sequence), opusHead);
   if (epoch === null) throw new Error('The embedded helper did not advertise program announcements');
   return epoch;
+}
+
+/**
+ * The encoder worker at `sampleRate` announces its whole delay (PROTOCOL §10.2): a signal other than its own
+ * test tone, decoded without the header, lags by the announced pre-skip, and with the header comes out aligned.
+ */
+async function verifyCodecDelay(sampleRate: number): Promise<{ announced: number; bareLag: number; alignedLag: number }> {
+  const buffer = createProgramBuffer(sampleRate);
+  const writer = new ProgramBufferWriter(buffer);
+  const size = buffer.framesPerPacket;
+  const packetsInFlight = new Int32Array(buffer.packetsInFlight);
+  const frames = 40;
+  const signal = (rate: number, length: number) => toneSum(rate, length, 0, 230, 1.15, 0.414_213_562);
+  const input = signal(sampleRate, frames * size);
+  const worker = new Worker(new URL('./program-encoder-worker.js', import.meta.url), { type: 'module' });
+  type Packet = Extract<ProgramEncoderMessage, { type: 'packet' }>;
+  const packets: Packet[] = [];
+  let error: string | undefined;
+  worker.onmessage = ({ data }: MessageEvent<ProgramEncoderMessage>) => {
+    if (data.type === 'error') error = data.message;
+    else {
+      packets.push(data);
+      Atomics.sub(packetsInFlight, 0, 1);
+    }
+  };
+  worker.onerror = (event) => { error = event.message; };
+  try {
+    worker.postMessage({ buffer, sampleRate });
+    for (let k = 0; k < frames; k += 4) {
+      // Four frames at a time, after the encoder has caught up, so the bounded buffer never drops one.
+      if (!await waitFor(() => packets.length >= k - 3 || error !== undefined) || error) throw new Error(error ?? `The Opus encoder stalled at frame ${k}`);
+      for (let i = k; i < k + 4; i++) writer.write(input.subarray(i * size, (i + 1) * size), (i + 1) * size, size);
+    }
+    if (!await waitFor(() => packets.length >= frames - 4 || error !== undefined) || error) throw new Error(error ?? 'Too few Opus packets');
+    if (packets.some((packet, i) => packet.sequence !== i + 1)) throw new Error('The Opus stream skipped a frame');
+    const config = packets[0]?.decoderConfig;
+    if (!config || config.sampleRate !== OPUS_RATE) throw new Error('No 48 kHz Opus decoder configuration');
+    const decode = async (description?: Uint8Array<ArrayBuffer>) => {
+      const out: Float32Array[] = [];
+      const decoder = new AudioDecoder({
+        error: (failure) => { error = failure.message; },
+        output: (audio) => {
+          const pcm = new Float32Array(audio.numberOfFrames);
+          audio.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
+          out.push(pcm);
+          audio.close();
+        },
+      });
+      decoder.configure({ codec: 'opus', sampleRate: OPUS_RATE, numberOfChannels: 1, ...(description ? { description } : {}) });
+      for (const packet of packets) {
+        decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: (packet.sequence - 1) * PROGRAM_FRAME_US, duration: PROGRAM_FRAME_US, data: packet.payload }));
+      }
+      await decoder.flush();
+      decoder.close();
+      const joined = new Float32Array(out.reduce((n, pcm) => n + pcm.length, 0));
+      out.reduce((offset, pcm) => { joined.set(pcm, offset); return offset + pcm.length; }, 0);
+      return joined;
+    };
+    const reference = signal(OPUS_RATE, frames * 480);
+    const bare = measureLag(await decode(), reference);
+    // With the header the decoder discards the announced pre-skip, so the program lines up with its input.
+    // 100 samples of padding keep a lag near zero inside the search, so an early output would show.
+    const aligned = await decode(config.description);
+    const padded = new Float32Array(aligned.length + 100);
+    padded.set(aligned, 100);
+    const withHeader = measureLag(padded, reference);
+    if (error) throw new Error(error);
+    return { announced: opusPreSkip(config.description), bareLag: bare.lagSamples, alignedLag: withHeader.lagSamples - 100 };
+  } finally {
+    worker.terminate();
+  }
 }
 
 async function verifyProgramGap(api: DjApi, hostPeerId: string): Promise<boolean> {
@@ -484,6 +556,11 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       `hardware output timestamp is on the LAN clock${clock ? `, IPC half-RTT ${(Number(clock.ipcUncertaintyNanos) / 1e6).toFixed(2)} ms` : ''}`);
     const hostPeerId = (await api.party.status()).peers.find((peer) => peer.role === 'host')?.peerId;
     if (!hostPeerId) throw new Error('The live party has no host peer');
+    for (const rate of [48_000, 44_100]) {
+      const delay = await verifyCodecDelay(rate);
+      check(Math.abs(delay.bareLag - delay.announced) <= 0.6 && delay.announced >= 312 && Math.abs(delay.alignedLag) <= 0.6,
+        `Opus at ${rate / 1000} kHz announces its measured delay: pre-skip ${delay.announced}, decoded lag ${delay.bareLag.toFixed(2)} without the header, ${delay.alignedLag.toFixed(2)} with it`);
+    }
     check(await verifyProgramGap(api, hostPeerId),
       '44.1 kHz input encodes to 48 kHz and announces a new epoch at the original sequence after a gap');
     const { hostReceive: beforeEncoding } = await api.clock.probe();

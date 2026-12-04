@@ -2,6 +2,8 @@
 export const PROGRAM_FRAME_US = 10_000;
 export const PROGRAM_BITRATE = 64_000;
 const SLOTS = 8;
+/** Complete frames the buffer holds before the writer drops whole frames. */
+export const PROGRAM_BUFFER_CAPACITY = SLOTS - 1;
 const READ = 0;
 const WRITE = 1;
 
