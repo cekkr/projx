@@ -33,4 +33,20 @@ object PlaybackSchedule {
         val deadline = differenceOfSums(hostStartNanos, compensationDelayNanos, clock.offsetNanos, outputLatencyNanos) ?: return null
         return deadline.takeIf { it >= earliestSubmitNanos }
     }
+
+    /** The hardware position for a decoded frame. Use the latency from hardware presentation to sound. */
+    fun frameOutputPosition(
+        hostStartNanos: Long,
+        clock: ClockEstimate?,
+        compensationDelayNanos: Long,
+        acousticLatencyNanos: Long,
+        localNowNanos: Long,
+        outputClock: OutputClock?,
+        earliestWritableFrame: Long,
+    ): Long? {
+        if (outputClock == null || outputClock.latest.localNanos > localNowNanos || earliestWritableFrame < 0) return null
+        val target = frameSubmitTimeNanos(hostStartNanos, clock, compensationDelayNanos, acousticLatencyNanos, localNowNanos) ?: return null
+        val frame = outputClock.framePosition(target) ?: return null
+        return frame.takeIf { it >= earliestWritableFrame }
+    }
 }

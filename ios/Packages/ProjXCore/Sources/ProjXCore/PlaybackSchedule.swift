@@ -31,4 +31,23 @@ public enum PlaybackSchedule {
         else { return nil }
         return deadline >= earliestSubmitNanos ? deadline : nil
     }
+
+    /// The hardware position for a decoded frame. Use the latency from hardware presentation to sound.
+    public static func frameOutputPosition(
+        hostStartNanos: Int64,
+        clock: ClockEstimate?,
+        compensationDelayNanos: Int64,
+        acousticLatencyNanos: Int64,
+        localNowNanos: Int64,
+        outputClock: OutputClock?,
+        earliestWritableFrame: Int64
+    ) -> Int64? {
+        guard let outputClock, outputClock.latest.localNanos <= localNowNanos, earliestWritableFrame >= 0,
+              let target = frameSubmitTimeNanos(
+                hostStartNanos: hostStartNanos, clock: clock, compensationDelayNanos: compensationDelayNanos,
+                outputLatencyNanos: acousticLatencyNanos, earliestSubmitNanos: localNowNanos
+              ), let frame = outputClock.framePosition(atOrAfterLocalNanos: target), frame >= earliestWritableFrame
+        else { return nil }
+        return frame
+    }
 }

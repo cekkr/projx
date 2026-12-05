@@ -6,6 +6,20 @@ import { captureRateRatio, type CaptureClockAnchor } from '../src/calibration/ca
 import { danceLoop } from '../src/experiments/codec-bench.ts';
 import { runPassiveCalibration } from '../src/experiments/passive-calibration.ts';
 
+test('capture clock shares native rate and rejection vectors', async () => {
+  const vectors = await readFile(new URL('../../docs/capture-clock-vectors.tsv', import.meta.url), 'utf8');
+  for (const line of vectors.trimEnd().split('\n').slice(1)) {
+    const [label, sampleRate, expected, tolerance, trace] = line.split('\t');
+    const anchors = trace!.split(';').map((tuple) => {
+      const [frame, time, uncertainty] = tuple.split(',');
+      return { frame: Number(frame), referenceNanos: BigInt(time!), uncertaintyNanos: BigInt(uncertainty!) };
+    });
+    const actual = captureRateRatio(anchors, Number(sampleRate));
+    if (expected === 'reject') assert.equal(actual, undefined, label);
+    else assert.ok(actual !== undefined && Math.abs(actual - Number(expected)) <= Number(tolerance), label);
+  }
+});
+
 test('capture clock uses elapsed nanoseconds and rejects unreliable timestamps', () => {
   const origin = 9_000_000_000_000_000_000n;
   const anchors: CaptureClockAnchor[] = Array.from({ length: 5 }, (_, i) => ({

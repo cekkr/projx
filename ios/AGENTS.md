@@ -175,11 +175,19 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 - **Tests:** [`SimulatorLinkTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/SimulatorLinkTests.swift).
 
+### [`Packages/ProjXCore/Sources/ProjXCore/CaptureClock.swift`](Packages/ProjXCore/Sources/ProjXCore/CaptureClock.swift)
+
+`CaptureClock.rateRatio` intersects the rate ranges from timestamped microphone frame positions. Pass mapped reference times and their uncertainty from one capture. It shares [vectors](../docs/capture-clock-vectors.tsv) with the simulator and Kotlin. [`CaptureClockTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/CaptureClockTests.swift) covers long-running timestamps and rejected fits.
+
+### [`Packages/ProjXCore/Sources/ProjXCore/OutputClock.swift`](Packages/ProjXCore/Sources/ProjXCore/OutputClock.swift)
+
+`OutputClock` projects from two advancing hardware timestamps to the first output frame at or after a target. Supply a bounded horizon and discard the mapping on route changes or discontinuities. The audio shell still needs to read and deliver `AVAudioTime` observations.
+
 ### [`Packages/ProjXCore/Sources/ProjXCore/PlaybackSchedule.swift`](Packages/ProjXCore/Sources/ProjXCore/PlaybackSchedule.swift)
 
-`localSubmitTimeNanos` computes the trusted first-frame time (§4). `frameSubmitTimeNanos` checks a decoded frame against its earliest local submission instant and handles signed nanosecond overflow.
+`localSubmitTimeNanos` computes the trusted first-frame time (§4). `frameSubmitTimeNanos` checks a decoded frame against its earliest local submission instant and handles signed nanosecond overflow. `frameOutputPosition` maps an acoustic appointment to an exact hardware frame and checks that it is still writable. Pass hardware-to-acoustic latency for the frame-addressed path.
 
-- **Tests:** [`PlaybackScheduleTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PlaybackScheduleTests.swift) runs the [shared deadline vectors](../docs/playback-schedule-vectors.tsv).
+- **Tests:** [`PlaybackScheduleTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PlaybackScheduleTests.swift) runs the [shared deadline vectors](../docs/playback-schedule-vectors.tsv) and [output clock vectors](../docs/output-clock-vectors.tsv).
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/DeliveryWindowEstimator.swift`](Packages/ProjXCore/Sources/ProjXCore/DeliveryWindowEstimator.swift)
 

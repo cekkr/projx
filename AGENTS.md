@@ -34,6 +34,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - Timing and acoustics math (Swift and Kotlin cores).
   - Both native cores implement §7 time-of-flight estimates from probe detections, the coarse-location gate, and output-latency selection. The simulator exercises the same gates and route fallback during rendered calibration.
   - The offline passive booth trial derives a microphone sample-rate estimate from timestamped frame positions and uses it to correct program correlation. The simulator's Sound check measures room noise in one broadband capture, including spectral leakage and clipping.
+  - Both native cores fit the microphone rate from passive capture timestamps and map decoded-frame appointments to output frame positions from a hardware timestamp pair. Both features have shared vectors. The phone shells still need to acquire the timestamps and drive PCM capture and playback.
   - The passive booth trial compares full-rate program timing with a 6 kHz correlation pass for the four lower §9 bands. [Lower-rate correlation](simulator/PCM_EXPERIMENTS.md#lower-rate-correlation)
   - The web↔native bridge.
   - The helper protocol.
@@ -204,6 +205,7 @@ Sound is not synchronized to one clock everywhere, and not to one wavefront eith
 
 - **Clock offset sign:** `offset = referenceClock − localClock`. `hostToLocal(h) = h − offset`. Owned by `ClockSample`/`ClockEstimate` in [`ClockSync.swift`](ios/Packages/ProjXCore/Sources/ProjXCore/ClockSync.swift) and [`ClockSync.kt`](android/core/src/main/kotlin/com/projx/core/ClockSync.kt).
 - **Clock sample selection:** keep the latest 32 accepted samples and use the minimum round trip (the earliest wins ties). Reject impossible or overflowing differences, and compute the offset with truncating integer division and an overflow-safe sum. [`docs/clock-sync-vectors.tsv`](docs/clock-sync-vectors.tsv) exercises these cases in the three languages.
+- **Audio stream clocks:** `CaptureClock` fits a rate over 2–8 s from at least three timestamped microphone frame positions with declared uncertainty. `OutputClock` projects a target from the latest hardware timestamp by the measured nanoseconds-to-frames ratio, rounding up. `PlaybackSchedule.frameOutputPosition` checks local readiness, extrapolation and the first writable frame. The route and its clock domain are owned by the caller. [Playback and capture contracts](docs/PROTOCOL.md#4-playback-scheduling)
 - **Phone control session:** one `SpeakerSession` per WebSocket. Confirm the join against the welcome peer id and requested party code. Echoed probe timestamps are connection-relative, while estimates use the native local clock. Replies expire after 2 s and measurements after 6 s without an accepted reply. Reset timing on wake, and discard plans and timing on disconnect. Only the DJ app's embedded helper can provide a playback reference (§2 and §5). Reported capabilities govern plan acknowledgements (§9.5).
 - **Physics and alignment:** `c = 331.3·√(1+T/273.15)`. Delay is `(farthest − d)/c`. Gain is `20·log10(max(d,0.5)/max(farthest,0.5))`, clamped to `≥ −24 dB`. Owned by `AcousticModel` / `SpeakerAlignment`.
 - **Calibration estimates.** `AcousticRanging` combines two-way timestamps in signed integer nanoseconds before applying the two self paths. One-way ranging projects the arrival onto the reference clock with the receipt's clock estimate. Self latency subtracts its acoustic self path from command-to-arrival time. The coarse gate accepts distances within `max(15 m, 4σ)`; the output check wins when a valid self-announce disagrees by more than 20 ms. Invalid, negative or overflowing estimates are rejected.
@@ -347,6 +349,10 @@ Shared signed 64-bit clock sample vectors for the DJ app, iOS and Android (§2).
 ### [`docs/acoustic-ranging-vectors.tsv`](docs/acoustic-ranging-vectors.tsv) and [`docs/calibration-check-vectors.tsv`](docs/calibration-check-vectors.tsv)
 
 Shared §7 calibration cases. For two-way ranging, timestamps are ordered A-hears-A, A-hears-B, B-hears-B, B-hears-A. For one-way they are local arrival, reference emission and offset. For self latency they are local arrival and command. The second table gives coarse-gate distances and uncertainty in metres, or the two latency candidates in nanoseconds.
+
+### [`docs/capture-clock-vectors.tsv`](docs/capture-clock-vectors.tsv) and [`docs/output-clock-vectors.tsv`](docs/output-clock-vectors.tsv)
+
+Shared audio timestamp traces. The capture vectors cover rate, uncertainty, order, discontinuities and long-running clock origins in TypeScript, Swift and Kotlin. Output vectors exercise integer projections, route-counter reset, readiness, writable positions and drift in Swift and Kotlin.
 
 ### [`docs/playback-schedule-vectors.tsv`](docs/playback-schedule-vectors.tsv) and [`docs/delivery-window-vectors.tsv`](docs/delivery-window-vectors.tsv)
 
@@ -970,6 +976,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Shorter offline recognition signals and motion pilot | [PCM tests](simulator/test/program.test.ts) and [frequency-pilot tests](simulator/test/pilot.test.ts) |
 | Seeded capture faults, network descriptor deadlines, retry agreement and leakage screening | [Calibration stress tests](simulator/test/calibration-stress.test.ts) |
 | Passive program timing at 48 and 6 kHz, capture timestamp rate estimation and silent controls | [Passive calibration tests](simulator/test/passive-calibration.test.ts) |
+| Passive capture rate parity and hardware frame projection from a playback appointment | [Capture clock vectors](docs/capture-clock-vectors.tsv), [output clock vectors](docs/output-clock-vectors.tsv), both `CaptureClock` and `PlaybackSchedule` suites, and the simulator's passive calibration tests |
 | Sound check room noise from one recording, band leakage, masking and clipping | [Ambience tests](simulator/test/ambience.test.ts) |
 | Moving car PCM timing, monotonic cursor, rate continuity, stale observations, silent recovery, and helper-backed native audition payload | [Moving car tests](simulator/test/moving-car.test.ts) |
 | Whisper playback after planner exclusion, rendered levels, the delivery gate and relay ceiling | [Booth tests](simulator/test/booth.test.ts) and [hill alignment tests](simulator/test/alignment.test.ts) |
@@ -1095,7 +1102,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 2. Wire the phone cores' clock probes to the embedded LAN reference in both app shells. The DJ renderer already maps its hardware output to that clock. Validate phone offset and link latency on booth Wi-Fi, then model the measured residuals to see which phones §9 can verify beyond its audible-front fallback. Resolve cloud authority and Bluetooth probe timestamps separately.
 3. The DJ zone on devices (PROTOCOL §10.7): the booth link (the DJ app's LAN helper on its own Wi-Fi, 10 ms frames as datagrams to its nearest phones first), the band-limited program (a rung with §9 bands 0–3; phones report `bandLimited` and subscribe to it when a plan says so), and measuring the selected DJ set output's acoustic latency.
 4. Automatic calibration:
-   - Connect the native timing estimators to `dsp` program correlation and report observations through `SpeakerSession`. Program cancellation and position estimation remain prototype work.
+   - Use both cores' capture rate fit to resample timestamped microphone PCM for `dsp` program correlation and report observations through `SpeakerSession`. Program cancellation and position estimation remain prototype work.
    - On-device microphone capture and location-assisted grouping support passive timing and leave unsupported paths unmeasured.
 5. Phone helper client and party join: connect the native control sessions to the WebSocket and the discovery bridge methods. Add location-based discovery with the reach rule and auto-join ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)) and the session code, QR code, and LAN discovery fallbacks.
 6. Phone DJ mode (hosting from a phone), reached from Settings.

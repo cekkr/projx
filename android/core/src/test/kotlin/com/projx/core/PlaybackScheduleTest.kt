@@ -6,6 +6,27 @@ import org.junit.Test
 
 class PlaybackScheduleTest {
     @Test
+    fun sharedOutputClockVectors() {
+        for (line in File("../../docs/output-clock-vectors.tsv").readLines().drop(1)) {
+            val fields = line.split('\t')
+            fun number(index: Int) = fields[index].toLong()
+            val outputClock = OutputClock.create(
+                earlier = OutputClockAnchor(number(1), number(2)),
+                latest = OutputClockAnchor(number(3), number(4)),
+                maxExtrapolationNanos = number(5),
+            )
+            val clock = fields[7].toLongOrNull()?.let { ClockEstimate(it, 0) }
+            val actual = PlaybackSchedule.frameOutputPosition(
+                hostStartNanos = number(6), clock = clock, compensationDelayNanos = number(8),
+                acousticLatencyNanos = number(9), localNowNanos = number(10), outputClock = outputClock,
+                earliestWritableFrame = number(11),
+            )
+            val expected = if (fields[12] == "reject") null else number(12)
+            assertEquals(fields[0], expected, actual)
+        }
+    }
+
+    @Test
     fun sharedPlaybackScheduleVectors() {
         for (line in File("../../docs/playback-schedule-vectors.tsv").readLines().drop(1)) {
             val fields = line.split('\t')

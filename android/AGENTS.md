@@ -215,11 +215,19 @@ The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachab
 
 - **Tests:** [`SimulatorLinkTest.kt`](core/src/test/kotlin/com/projx/core/SimulatorLinkTest.kt).
 
+### [`core/src/main/kotlin/com/projx/core/CaptureClock.kt`](core/src/main/kotlin/com/projx/core/CaptureClock.kt)
+
+`CaptureClock.rateRatio` intersects the rate ranges from timestamped microphone frame positions. Pass mapped reference times and their uncertainty from one capture. It shares [vectors](../docs/capture-clock-vectors.tsv) with the simulator and Swift. [`CaptureClockTest.kt`](core/src/test/kotlin/com/projx/core/CaptureClockTest.kt) covers long-running timestamps and rejected fits.
+
+### [`core/src/main/kotlin/com/projx/core/OutputClock.kt`](core/src/main/kotlin/com/projx/core/OutputClock.kt)
+
+`OutputClock` projects from two advancing hardware timestamps to the first output frame at or after a target. Supply a bounded horizon and discard the mapping on route changes or discontinuities. The audio shell still needs to read and deliver `AudioTimestamp` observations.
+
 ### [`core/src/main/kotlin/com/projx/core/PlaybackSchedule.kt`](core/src/main/kotlin/com/projx/core/PlaybackSchedule.kt)
 
-`localSubmitTimeNanos` computes the trusted first-frame time (§4). `frameSubmitTimeNanos` checks a decoded frame against its earliest local submission instant and handles signed nanosecond overflow.
+`localSubmitTimeNanos` computes the trusted first-frame time (§4). `frameSubmitTimeNanos` checks a decoded frame against its earliest local submission instant and handles signed nanosecond overflow. `frameOutputPosition` maps an acoustic appointment to an exact hardware frame and checks that it is still writable. Pass hardware-to-acoustic latency for the frame-addressed path.
 
-- **Tests:** [`PlaybackScheduleTest.kt`](core/src/test/kotlin/com/projx/core/PlaybackScheduleTest.kt) runs the [shared deadline vectors](../docs/playback-schedule-vectors.tsv).
+- **Tests:** [`PlaybackScheduleTest.kt`](core/src/test/kotlin/com/projx/core/PlaybackScheduleTest.kt) runs the [shared deadline vectors](../docs/playback-schedule-vectors.tsv) and [output clock vectors](../docs/output-clock-vectors.tsv).
 
 ### [`core/src/main/kotlin/com/projx/core/DeliveryWindowEstimator.kt`](core/src/main/kotlin/com/projx/core/DeliveryWindowEstimator.kt)
 
