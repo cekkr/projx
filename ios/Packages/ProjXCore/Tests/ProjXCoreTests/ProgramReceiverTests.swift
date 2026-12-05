@@ -195,6 +195,89 @@ struct ProgramReceiverTests {
         #expect(decision == ProgramPlaybackDecision(action: .silence, submitTimeNanos: nil))
     }
 
+    @Test func sharedProgramOutputTrace() throws {
+        let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let trace = try String(contentsOf: repo.appending(path: "docs/program-output-vectors.tsv"), encoding: .utf8)
+        let delayed = try #require(ProgramStream.parse(
+            ["epoch": 7, "firstSequence": "100", "opusHead": "4f707573486561640101380180bb0000000000"]
+        ))
+        var receiver = try #require(ProgramReceiver.start(stream: delayed, firstSequence: 100))
+        let output = try outputClock()
+        let actions: [Substring: PlaybackGapAction] = [
+            "play": .play, "conceal": .conceal, "fade_out": .fadeOut, "silence": .silence, "fade_in": .fadeIn,
+        ]
+        for line in trace.split(whereSeparator: \.isNewline).dropFirst() {
+            let fields = line.split(separator: "\t")
+            let context = Comment(rawValue: String(line))
+            let sequence = try #require(Int64(fields[0]))
+            let now = try #require(Int64(fields[2]))
+            let writable = try #require(Int64(fields[3]))
+            let arrival = 2_030_000_000 + (sequence - 100) * 10_000_000
+            let offered = receiver.offer(datagram(7, sequence), arrivalLocalNanos: arrival, clockAtReceipt: clock)
+            #expect(offered, context)
+            let pending = receiver.beginDecode()
+            let slot = try #require(pending)
+            #expect(slot.sequence == sequence, context)
+            let decision = receiver.finishDecodeForOutput(
+                slot, decoded: fields[1] != "decoder_error", clock: clock,
+                playableDelayNanos: fields[1] == "no_plan" ? nil : 20_000_000,
+                acousticLatencyNanos: 10_000_000, localNowNanos: now,
+                outputClock: fields[1] == "no_output" ? nil : output, earliestWritableFrame: writable
+            )
+            let resolved = try #require(decision, context)
+            #expect(resolved.action == actions[fields[4]], context)
+            #expect(resolved.outputFramePosition == Int64(fields[5]), context)
+            let finalized = receiver.finalizeDeliverySlot(sequence: sequence)
+            #expect(finalized, context)
+        }
+        #expect(receiver.deliveryBound().frameCount == 12)
+        #expect(receiver.deliveryBound().missingFrameCount == 0)
+    }
+
+    @Test func resetPlaybackRetiresPendingDecodeAndPreservesDelivery() throws {
+        var receiver = try #require(ProgramReceiver.start(stream: stream(epoch: 7), firstSequence: 100))
+        let output = try outputClock()
+        for sequence: Int64 in 100...102 {
+            let offered = receiver.offer(datagram(7, sequence), arrivalLocalNanos: 2_030_000_000 + (sequence - 100) * 10_000_000,
+                                         clockAtReceipt: clock)
+            #expect(offered)
+        }
+        let first = receiver.beginDecode()
+        let initial = receiver.finishDecodeForOutput(
+            try #require(first), decoded: true, clock: clock, playableDelayNanos: 20_000_000,
+            acousticLatencyNanos: 10_000_000, localNowNanos: 2_100_000_000, outputClock: output, earliestWritableFrame: 4_800
+        )
+        #expect(initial == ProgramOutputDecision(action: .fadeIn, outputFramePosition: 5_280))
+        let firstFinalized = receiver.finalizeDeliverySlot(sequence: 100)
+        #expect(firstFinalized)
+        let pending = receiver.beginDecode()
+        let retired = try #require(pending)
+        receiver.resetPlayback()
+        let next = receiver.beginDecode()
+        let current = try #require(next)
+        #expect(current.sequence == 102 && current.packet != nil)
+        let stale = finish(&receiver, retired)
+        #expect(stale == nil)
+        let resumed = receiver.finishDecodeForOutput(
+            current, decoded: true, clock: clock, playableDelayNanos: 20_000_000,
+            acousticLatencyNanos: 10_000_000, localNowNanos: 2_120_000_000, outputClock: output, earliestWritableFrame: 6_240
+        )
+        #expect(resumed == ProgramOutputDecision(action: .fadeIn, outputFramePosition: 6_240))
+        let remaining = receiver.finalizeDueDeliverySlots(nowLocalNanos: 2_200_000_000) { sequence in
+            sequence <= 102 ? 2_200_000_000 : nil
+        }
+        #expect(remaining == 2)
+        #expect(receiver.deliveryBound().frameCount == 3)
+        #expect(receiver.deliveryBound().availabilityNanos == 30_000_000)
+    }
+
+    private func outputClock() throws -> OutputClock {
+        try #require(OutputClock(
+            earlier: OutputClockAnchor(framePosition: 0, localNanos: 2_000_000_000),
+            latest: OutputClockAnchor(framePosition: 4_800, localNanos: 2_100_000_000), maxExtrapolationNanos: 100_000_000
+        ))
+    }
+
     private func finish(_ receiver: inout ProgramReceiver, _ slot: ProgramDecodeSlot) -> ProgramPlaybackDecision? {
         receiver.finishDecode(slot, decoded: true, clock: clock, playableDelayNanos: 20_000_000,
                               outputLatencyNanos: 10_000_000, earliestSubmitNanos: 2_110_000_000)

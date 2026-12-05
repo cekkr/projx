@@ -220,6 +220,8 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 [`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) with a zero pre-skip. It tests Chromium's 312-sample codec delay against the deadline and window minimum, as well as deadline boundaries, unmeasurable receipts, bounded catch-up, delivery reset and stale completions.
 
+`finishDecodeForOutput` returns a `ProgramOutputDecision` with the action and, for timely decoded audio, the hardware frame at the start of the untrimmed slot. Pass the current `OutputClock`, the hardware-to-acoustic latency, and the first writable frame. Call `resetPlayback` on a route discontinuity and clear scheduled PCM in the engine. The [shared output trace](../docs/program-output-vectors.tsv) covers codec delay, an already written frame, concealment and fades, and unavailable or expired output clocks. The receiver tests also verify that reset retires a decode without clearing delivery measurements or future packets.
+
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift)
 
 `ProgramRelayBuffer` retains first-copy wire datagrams for an announced epoch. `availableSequences` supplies inventory and `repairDatagram` checks the monotonic repair wait and latest useful send instant. The transport calls `advanceWindow` as slots close and discards the buffer when the stream or session ends.

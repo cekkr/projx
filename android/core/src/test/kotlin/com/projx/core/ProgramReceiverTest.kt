@@ -177,6 +177,74 @@ class ProgramReceiverTest {
         assertNull(decision.submitTimeNanos)
     }
 
+    @Test
+    fun sharedProgramOutputTrace() {
+        val delayed = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 7, "firstSequence" to "100", "opusHead" to "4f707573486561640101380180bb0000000000",
+        )))
+        val receiver = requireNotNull(ProgramReceiver.start(delayed, firstSequence = 100))
+        val output = outputClock()
+        for (line in File("../../docs/program-output-vectors.tsv").readLines().drop(1)) {
+            val fields = line.split('\t')
+            val sequence = fields[0].toLong()
+            val status = fields[1]
+            val arrival = 2_030_000_000 + (sequence - 100) * 10_000_000
+            assertTrue(line, receiver.offer(datagram(7, sequence), arrival, clock))
+            val slot = requireNotNull(receiver.beginDecode())
+            assertEquals(line, sequence, slot.sequence)
+            val decision = requireNotNull(receiver.finishDecodeForOutput(
+                slot, decoded = status != "decoder_error", clock = clock,
+                playableDelayNanos = 20_000_000L.takeUnless { status == "no_plan" },
+                acousticLatencyNanos = 10_000_000, localNowNanos = fields[2].toLong(),
+                outputClock = output.takeUnless { status == "no_output" }, earliestWritableFrame = fields[3].toLong(),
+            ))
+            assertEquals(line, PlaybackGapAction.valueOf(fields[4].uppercase()), decision.action)
+            assertEquals(line, fields[5].toLongOrNull(), decision.outputFramePosition)
+            assertTrue(line, receiver.finalizeDeliverySlot(sequence))
+        }
+        assertEquals(12, receiver.deliveryBound().frameCount)
+        assertEquals(0, receiver.deliveryBound().missingFrameCount)
+    }
+
+    @Test
+    fun resetPlaybackRetiresPendingDecodeAndPreservesDelivery() {
+        val receiver = requireNotNull(ProgramReceiver.start(stream(epoch = 7), firstSequence = 100))
+        val output = outputClock()
+        for (sequence in 100L..102L) {
+            assertTrue(receiver.offer(datagram(7, sequence), 2_030_000_000 + (sequence - 100) * 10_000_000, clock))
+        }
+        val initial = requireNotNull(receiver.finishDecodeForOutput(
+            requireNotNull(receiver.beginDecode()), decoded = true, clock = clock, playableDelayNanos = 20_000_000,
+            acousticLatencyNanos = 10_000_000, localNowNanos = 2_100_000_000, outputClock = output, earliestWritableFrame = 4_800,
+        ))
+        assertEquals(PlaybackGapAction.FADE_IN, initial.action)
+        assertEquals(5_280L, initial.outputFramePosition)
+        assertTrue(receiver.finalizeDeliverySlot(100))
+        val retired = requireNotNull(receiver.beginDecode())
+        receiver.resetPlayback()
+        val current = requireNotNull(receiver.beginDecode())
+        assertEquals(102L, current.sequence)
+        assertTrue(current.packet != null)
+        assertNull(finish(receiver, retired))
+        val resumed = requireNotNull(receiver.finishDecodeForOutput(
+            current, decoded = true, clock = clock, playableDelayNanos = 20_000_000,
+            acousticLatencyNanos = 10_000_000, localNowNanos = 2_120_000_000, outputClock = output, earliestWritableFrame = 6_240,
+        ))
+        assertEquals(PlaybackGapAction.FADE_IN, resumed.action)
+        assertEquals(6_240L, resumed.outputFramePosition)
+        val remaining = receiver.finalizeDueDeliverySlots(nowLocalNanos = 2_200_000_000) { sequence ->
+            2_200_000_000L.takeIf { sequence <= 102 }
+        }
+        assertEquals(2, remaining)
+        assertEquals(3, receiver.deliveryBound().frameCount)
+        assertEquals(30_000_000L, receiver.deliveryBound().availabilityNanos)
+    }
+
+    private fun outputClock(): OutputClock = requireNotNull(OutputClock.create(
+        earlier = OutputClockAnchor(0, 2_000_000_000), latest = OutputClockAnchor(4_800, 2_100_000_000),
+        maxExtrapolationNanos = 100_000_000,
+    ))
+
     private fun finish(receiver: ProgramReceiver, slot: ProgramDecodeSlot): ProgramPlaybackDecision? = receiver.finishDecode(
         slot, decoded = true, clock = clock, playableDelayNanos = 20_000_000,
         outputLatencyNanos = 10_000_000, earliestSubmitNanos = 2_110_000_000,

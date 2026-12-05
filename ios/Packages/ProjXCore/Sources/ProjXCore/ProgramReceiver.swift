@@ -17,6 +17,12 @@ public struct ProgramPlaybackDecision: Sendable, Equatable {
     public let submitTimeNanos: Int64?
 }
 
+public struct ProgramOutputDecision: Sendable, Equatable {
+    public let action: PlaybackGapAction
+    /// Hardware position of the untrimmed decoded slot, when it can be written on time.
+    public let outputFramePosition: Int64?
+}
+
 /// Transport-neutral receiver for one announced epoch. Drive it from a serialized control or decode path.
 public struct ProgramReceiver: Sendable {
     private struct DeliveryMeasurement: Sendable {
@@ -132,26 +138,67 @@ public struct ProgramReceiver: Sendable {
         return slot
     }
 
+    /// Start silent after an output reset. A slot already passed to the decoder remains consumed.
+    public mutating func resetPlayback() {
+        pendingDecode = nil
+        gaps = PlaybackGapTracker()
+    }
+
     /// Pass the realized delay only when the control session permits playback.
     public mutating func finishDecode(
         _ slot: ProgramDecodeSlot, decoded: Bool, clock: ClockEstimate?, playableDelayNanos: Int64?,
         outputLatencyNanos: Int64, earliestSubmitNanos: Int64
     ) -> ProgramPlaybackDecision? {
+        guard let decision = completeDecode(
+            slot, decoded: decoded, clock: clock, playableDelayNanos: playableDelayNanos,
+            outputAvailable: outputLatencyNanos >= 0,
+            schedule: { start, clock, delay in
+                PlaybackSchedule.frameSubmitTimeNanos(
+                    hostStartNanos: start, clock: clock, compensationDelayNanos: delay,
+                    outputLatencyNanos: outputLatencyNanos, earliestSubmitNanos: earliestSubmitNanos
+                )
+            }
+        ) else { return nil }
+        return ProgramPlaybackDecision(action: decision.action, submitTimeNanos: decision.position)
+    }
+
+    /// Finish a decode for a frame-addressed output, using the current route's writable position.
+    public mutating func finishDecodeForOutput(
+        _ slot: ProgramDecodeSlot, decoded: Bool, clock: ClockEstimate?, playableDelayNanos: Int64?,
+        acousticLatencyNanos: Int64, localNowNanos: Int64, outputClock: OutputClock?, earliestWritableFrame: Int64
+    ) -> ProgramOutputDecision? {
+        let outputAvailable = acousticLatencyNanos >= 0 && earliestWritableFrame >= 0
+            && outputClock?.isCurrent(atLocalNanos: localNowNanos) == true
+        guard let decision = completeDecode(
+            slot, decoded: decoded, clock: clock, playableDelayNanos: playableDelayNanos,
+            outputAvailable: outputAvailable,
+            schedule: { start, clock, delay in
+                PlaybackSchedule.frameOutputPosition(
+                    hostStartNanos: start, clock: clock, compensationDelayNanos: delay,
+                    acousticLatencyNanos: acousticLatencyNanos, localNowNanos: localNowNanos,
+                    outputClock: outputClock, earliestWritableFrame: earliestWritableFrame
+                )
+            }
+        ) else { return nil }
+        return ProgramOutputDecision(action: decision.action, outputFramePosition: decision.position)
+    }
+
+    private mutating func completeDecode(
+        _ slot: ProgramDecodeSlot, decoded: Bool, clock: ClockEstimate?, playableDelayNanos: Int64?,
+        outputAvailable: Bool, schedule: (Int64, ClockEstimate, Int64) -> Int64?
+    ) -> (action: PlaybackGapAction, position: Int64?)? {
         guard pendingDecode === slot else { return nil }
         pendingDecode = nil
-        guard let clock, let delay = playableDelayNanos, delay >= 0, outputLatencyNanos >= 0 else {
+        guard let clock, let delay = playableDelayNanos, delay >= 0, outputAvailable else {
             gaps = PlaybackGapTracker()
-            return ProgramPlaybackDecision(action: .silence, submitTimeNanos: nil)
+            return (.silence, nil)
         }
         // The decoded frame starts the codec delay before its slot's PA presentation instant.
-        let deadline = decoded ? slot.packet.flatMap { packet -> Int64? in
+        let position = decoded ? slot.packet.flatMap { packet -> Int64? in
             let (start, overflow) = packet.presentationReferenceNanos.subtractingReportingOverflow(stream.codecDelayNanos)
             guard !overflow else { return nil }
-            return PlaybackSchedule.frameSubmitTimeNanos(
-                hostStartNanos: start, clock: clock, compensationDelayNanos: delay,
-                outputLatencyNanos: outputLatencyNanos, earliestSubmitNanos: earliestSubmitNanos
-            )
+            return schedule(start, clock, delay)
         } : nil
-        return ProgramPlaybackDecision(action: gaps.advance(frameReady: deadline != nil), submitTimeNanos: deadline)
+        return (gaps.advance(frameReady: position != nil), position)
     }
 }

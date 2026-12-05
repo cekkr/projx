@@ -1,0 +1,13 @@
+sequence	status	localNowNanos	earliestWritableFrame	action	outputFramePosition
+100	ready	2103500000	4968	fade_in	4968
+101	ready	2110000000	5449	conceal	-
+102	ready	2123500001	5928	conceal	-
+103	decoder_error	2130000000	6408	fade_out	-
+104	ready	2140000000	6888	fade_in	6888
+105	no_output	2150000000	7368	silence	-
+106	ready	2160000000	7848	fade_in	7848
+107	no_plan	2170000000	8328	silence	-
+108	ready	2180000000	8808	fade_in	8808
+109	ready	2190000000	9288	play	9288
+110	ready	2200000000	9768	conceal	-
+111	ready	2200000001	10248	silence	-
