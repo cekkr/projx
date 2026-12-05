@@ -1,6 +1,6 @@
 // RESULTS.md's speaker sections: the garden party's rendered round (every catalogue speaker through
 // calibration, the output check, and the helper's planner), and the sweep of one speaker at a time
-// against the PA by kind, power, aperture, aim, and distance (world/coverage.ts). Pure and seeded.
+// against the PA by kind, power, aperture, aim, and distance. A group sweep adds a wall reflection.
 
 import type { Dsp } from 'projx-dsp';
 import { coarseLocation, firstArrival, runCalibration } from '../calibration/run.ts';
@@ -8,7 +8,7 @@ import { runSoundings } from '../calibration/sounding.ts';
 import { DEFAULT_PLANNER_OPTIONS } from 'projx-node-helper/spatial';
 import { audibleTogether } from '../party/alignment.ts';
 import { planInProcess } from '../transport/compare.ts';
-import { AIMS, coverageAgainstPa, echoSafeGain, judgedAtHz, sweepScene, sweptSpeaker, type Aim, type Coverage } from '../world/coverage.ts';
+import { AIMS, coverageAgainstPa, echoSafeGain, judgedAtHz, sweepScene, sweptSpeaker, wavefrontEchoes, type Aim, type Coverage } from '../world/coverage.ts';
 import { gardenScene } from '../world/garden.ts';
 import { arrivalsAt, PROGRAM_FREQUENCY_HZ, type Playback } from '../world/field.ts';
 import { devicePosition, isPrimary, micPosition, propagate, sourceOf, type Path } from '../world/propagation.ts';
@@ -21,7 +21,7 @@ export const SWEEP_DISTANCE_M = 80;
 const MODELS: ReadonlyArray<SpeakerModelId | 'phone'> = ['phone', ...(Object.keys(SPEAKER_MODELS) as SpeakerModelId[])];
 
 export function speakerSections(dsp: Dsp, table: Table): string[] {
-  return [...gardenSection(dsp, table), ...sweepSection(table)];
+  return [...gardenSection(dsp, table), ...sweepSection(table), ...reflectionSection(table)];
 }
 
 type Table = (head: readonly string[], rows: ReadonlyArray<readonly string[]>) => string;
@@ -56,7 +56,7 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
       aimAgainstFlow(scene, device),
       round?.latency.errorMs === null || round?.latency.errorMs === undefined ? '—' : `${fixed(round.latency.errorMs, 1)} ms`,
       check ? `${bands(check.supportedBands.estimated)} / ${bands(check.supportedBands.true)}` : '—',
-      check?.axis ? `${Math.round(check.axis.errorDeg)}°` : '—',
+      check?.axis ? `${Math.round(check.axis.errorDeg)}° (${Math.round(check.axis.ambiguityDeg)}°)` : '—',
       String(heardBy(device.id)),
       paHeardAt(device.id) ? 'yes' : 'no',
       `${state(planned, device.id)} ${delay(planned, device.id)}`.trim(),
@@ -70,7 +70,7 @@ function gardenSection(dsp: Dsp, table: Table): string[] {
     '',
     `\`--scene garden\`: a PA and ${phones.length} phones on a flat lawn, each guest playing through a different loudspeaker from the catalogue (\`world/speakers.ts\`): kinds, powers (music at 1 m on axis at full volume), apertures (−6 dB coverage, horizontal × vertical), and aims against the flow of the PA's sound past them (0° is away from the PA, 180° back at it). Coded announces with output checks, delivery \`ideal\`, the PA's look-ahead 0 (the DJ app as it is). The same round is planned again without the subwoofer, as if the stack's two speakers were one.`,
     '',
-    '"Latency error": the round\'s estimate of the route\'s output latency minus the truth; an external route\'s is biased by its distance from the phone over c, which cancels in playback. "Bands": the §9 bands the output check measured / truly reproduced (40 Hz → 16 kHz). "Axis error": the axis fitted from the bands\' balance at the neighbours, from a generic portable speaker\'s pattern for an external route. "Heard at": other microphones with an observation of it. "PA heard": whether its own microphone timed the PA. "PA arrival": when the PA\'s sound reaches its loudspeaker (its wavefront).',
+    '"Latency error" is the estimate minus the true latency. For external routes it includes the bias from the speaker-to-phone path, which cancels in playback. "Bands" gives the §9 bands measured and reproduced (40 Hz → 16 kHz). "Axis error" gives the error against the true axis and, in parentheses, the farthest alternative within 0.5 dB RMS of the fitted axis. The external route fit searches several effective aperture radii and requires an improvement over an omnidirectional fit. "Heard at" counts other microphones with an observation of the speaker. "PA heard" indicates whether its own microphone timed the PA. "PA arrival" is when the PA’s sound reaches its loudspeaker.',
     '',
     table(['Phone', 'Plays through', 'Power', 'Aperture', 'Aim', 'Latency error', 'Bands', 'Axis error', 'Heard at', 'PA heard', 'Planned', 'Band gains', 'Planned without the sub', 'PA arrival'], rows),
     '',
@@ -194,6 +194,32 @@ function sweepSection(table: Table): string[] {
     `The loudest gain at which strong echoes stay on at most 1 % of the listeners, at each distance from the PA; in brackets, the speaker's on-axis level at 1 m over the PA's level at the speaker, dB, and the share it still reinforces. ✗: below §9's −24 dB band-gain floor, so no plan can make it safe.`,
     '',
     table(['Speaker', 'Aim', ...safeDistances.map((distanceM) => `${distanceM} m`)], safe),
+    '',
+  ];
+}
+
+function reflectionSection(table: Table): string[] {
+  const { scene, pa } = sweepScene();
+  const center = { x: 0, y: SWEEP_DISTANCE_M };
+  scene.reflectors = [{ id: 'wall', name: 'Wall', x1: 65, x2: 65, y1: -10, y2: 180, bottom: 0, top: 8, reflectionDb: -3 }];
+  const first = sweptSpeaker('bt-party', center.y, 'away', -6);
+  const second = { ...sweptSpeaker('bt-party', center.y + 12, 'back', -6), id: 'second', x: -18 };
+  const third = { ...sweptSpeaker('pa-top', center.y + 25, 'across', -12), id: 'third', x: 15 };
+  const configs = [
+    { name: 'PA alone', speakers: [] },
+    { name: 'One boombox', speakers: [first] },
+    { name: 'Two boomboxes and a PA top', speakers: [first, second, third] },
+  ];
+  const rows = configs.flatMap(({ name, speakers }) => [false, true].map((reflections) => {
+    const result = wavefrontEchoes(scene, pa, speakers, center, { reflections });
+    return [name, reflections ? 'On' : 'Off', String(result.listeners), percent(result.echo), percent(result.strongEcho), percent(result.strongPreEcho)];
+  }));
+  return [
+    '### Several speakers and a wall reflection',
+    '',
+    'A 190 m wall sits 65 m to the side of the PA axis and reflects at −3 dB. The same 3 m listener grid within 60 m of the first boombox is sampled at 1 kHz for every row. Each guest speaker starts on the PA’s wavefront at its own position. The boomboxes play 6 dB below full volume and the PA top 12 dB below full volume. The field metrics count late copies more than 50 ms after the first significant arrival, within 20 dB of the loudest copy (10 dB for strong echoes). Strong pre-echoes are within 10 dB of the loudest copy and precede it by more than 20 ms.',
+    '',
+    table(['Playing with the PA', 'Wall reflection', 'Listeners', 'Echo', 'Strong echo', 'Strong pre-echo'], rows),
     '',
   ];
 }

@@ -93,9 +93,19 @@ export interface SoundingResult {
   neighbours: NeighbourBands[];
   /**
    * The loudspeaker's axis estimated from how the bands' balance changes between neighbours (at least
-   * three hearing bands 3 to 5), and its angle from the true axis, degrees.
+   * three hearing bands 3 to 5). `errorDeg` is simulator truth for scoring.
    */
-  axis: null | { azimuthDeg: number; elevationDeg: number; errorDeg: number; neighbours: number };
+  axis: null | {
+    azimuthDeg: number;
+    elevationDeg: number;
+    errorDeg: number;
+    neighbours: number;
+    /** Farthest axis among candidates within 0.5 dB RMS of the best fit. */
+    ambiguityDeg: number;
+    fitErrorDb: number;
+    /** Effective radius of the fitted portable-speaker pattern, for an external route. */
+    radiusM: number | null;
+  };
 }
 
 export interface SoundingReport {
@@ -256,14 +266,21 @@ const AXES: Array<{ facingDeg: number; tiltDeg: number }> = [
 ];
 /** Bands whose balance against band 3 (800–2000 Hz) reveals the pattern. */
 const PATTERN_BANDS = [4, 5] as const;
+/** Search a range of effective apertures, independent of the scene's external speaker model. */
+const EXTERNAL_RADII_M = [0.015, 0.025, 0.04, 0.06, 0.09, 0.13, 0.2, 0.3];
+const FIT_TOLERANCE_DB = 0.5;
+
+function angleBetween(a: Vec3, b: Vec3): number {
+  const cos = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
+  return Math.acos(cos) * 180 / Math.PI;
+}
 
 /**
  * The axis that best explains how bands 4 and 5 fall against band 3 at each neighbour, from the
- * device's own pattern model (factory data for its own loudspeaker; a generic portable speaker's for
- * an external route) and the directions to the neighbours' coarse positions. For its own loudspeaker the route's
- * response is known, so a treble deficit shared by every neighbour means an axis pointing away from
- * all of them (up or down); for a Bluetooth speaker the response is unknown, so only differences
- * between neighbours count, and up cannot be told from a dull speaker.
+ * directions to the neighbours' coarse positions. An internal route uses its factory response and
+ * pattern. An external route fits the radius of a rotationally symmetric pattern and removes the
+ * per-band mean residual to account for its unknown frequency response. An omnidirectional fit
+ * provides the baseline for whether those measurements support a direction at all.
  */
 function estimateAxis(
   scene: Scene,
@@ -275,35 +292,39 @@ function estimateAxis(
   const usable = neighbours.filter((neighbour) => [3, ...PATTERN_BANDS].every((band) => neighbour.bands[band]!.levelDb !== null));
   if (usable.length < 3) return null;
   const at = coarse.get(device.id)!;
-  // For its own loudspeaker the device knows the response and the pattern; an external speaker's are
-  // unknown (the OS names a route, not a model), so it fits a generic portable speaker's pattern.
   const known = !source.external;
-  const radiator = { kind: source.kind, facingDeg: 0, tiltDeg: 0, directivity: known ? directivityOf(source) : BLUETOOTH_DIRECTIVITY };
-  const origin: Vec3 = { x: at.x, y: at.y, z: at.z };
-  let best: { axis: (typeof AXES)[number]; cost: number } | null = null;
-  for (const axis of AXES) {
-    const candidate = { ...radiator, ...axis };
-    const residuals = PATTERN_BANDS.map((band) => usable.map((neighbour) => {
-      const p = coarse.get(neighbour.receiverId)!;
-      const toward: Vec3 = { x: p.x, y: p.y, z: p.z };
-      const predicted = directivityDb(candidate, origin, toward, bandCenterHz(band)) - directivityDb(candidate, origin, toward, bandCenterHz(3));
-      const response = known ? speakerResponseDb(source, bandCenterHz(band)) - speakerResponseDb(source, bandCenterHz(3)) : 0;
-      return neighbour.bands[band]!.levelDb! - neighbour.bands[3]!.levelDb! - response - predicted;
-    }));
-    const cost = residuals.reduce((total, list) => {
-      // Without a known response, a constant per band is free: only the spread between neighbours counts.
-      const mean = known ? 0 : list.reduce((a, b) => a + b, 0) / list.length;
-      return total + list.reduce((sum, value) => sum + (value - mean) ** 2, 0);
+  const referenceHz = bandCenterHz(3);
+  const directions = usable.map((neighbour) => coarse.get(neighbour.receiverId)!);
+  const observations = PATTERN_BANDS.map((band) => {
+    const frequencyHz = bandCenterHz(band);
+    const response = known ? speakerResponseDb(source, frequencyHz) - speakerResponseDb(source, referenceHz) : 0;
+    return { frequencyHz, levels: usable.map(({ bands }) => bands[band]!.levelDb! - bands[3]!.levelDb! - response) };
+  });
+  const rmsError = (axis: (typeof AXES)[number], directivity: ReturnType<typeof directivityOf>) => {
+    const candidate = { kind: source.kind, ...axis, directivity };
+    const reference = directions.map((toward) => directivityDb(candidate, at, toward, referenceHz));
+    const squared = observations.reduce((total, { frequencyHz, levels }) => {
+      const residuals = levels.map((level, index) => level - directivityDb(candidate, at, directions[index]!, frequencyHz) + reference[index]!);
+      const mean = known ? 0 : residuals.reduce((a, b) => a + b, 0) / residuals.length;
+      return total + residuals.reduce((sum, value) => sum + (value - mean) ** 2, 0);
     }, 0);
-    if (!best || cost < best.cost - 1e-9) best = { axis, cost };
-  }
-  const estimated = axisOf(best!.axis);
-  const truth = axisOf(source);
-  const cos = Math.max(-1, Math.min(1, estimated.x * truth.x + estimated.y * truth.y + estimated.z * truth.z));
+    return Math.sqrt(squared / (usable.length * observations.length));
+  };
+  const patterns = known ? [directivityOf(source)] : EXTERNAL_RADII_M.map((radiusM) => ({ ...BLUETOOTH_DIRECTIVITY, radiusM }));
+  const fits = AXES.map((axis) => patterns.map((pattern) => ({ axis, radiusM: pattern.radiusM, errorDb: rmsError(axis, pattern) }))
+    .reduce((best, fit) => fit.errorDb < best.errorDb - 1e-9 ? fit : best));
+  const best = fits.reduce((first, fit) => fit.errorDb < first.errorDb - 1e-9 ? fit : first);
+  if (!known && rmsError(best.axis, { ...BLUETOOTH_DIRECTIVITY, radiusM: 0 }) <= best.errorDb + FIT_TOLERANCE_DB) return null;
+  const estimated = axisOf(best.axis);
+  const ambiguityDeg = Math.max(...fits.filter((fit) => fit.errorDb <= best.errorDb + FIT_TOLERANCE_DB)
+    .map((fit) => angleBetween(estimated, axisOf(fit.axis))));
   return {
-    azimuthDeg: best!.axis.facingDeg,
-    elevationDeg: best!.axis.tiltDeg,
-    errorDeg: round((Math.acos(cos) * 180) / Math.PI),
+    azimuthDeg: best.axis.facingDeg,
+    elevationDeg: best.axis.tiltDeg,
+    errorDeg: round(angleBetween(estimated, axisOf(source))),
     neighbours: usable.length,
+    ambiguityDeg: round(ambiguityDeg),
+    fitErrorDb: round(best.errorDb),
+    radiusM: known ? null : best.radiusM,
   };
 }

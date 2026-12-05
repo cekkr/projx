@@ -9,7 +9,7 @@ import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
 import { coarseLocation, runCalibration } from '../src/calibration/run.ts';
 import { runSoundings } from '../src/calibration/sounding.ts';
-import { coverageAgainstPa, echoSafeGain, judgedAtHz, marginOverPaDb, sweepScene, sweptSpeaker } from '../src/world/coverage.ts';
+import { coverageAgainstPa, echoSafeGain, judgedAtHz, marginOverPaDb, sweepScene, sweptSpeaker, wavefrontEchoes } from '../src/world/coverage.ts';
 import { gardenScene } from '../src/world/garden.ts';
 import { directivityDb, sourceOf } from '../src/world/propagation.ts';
 import { DEFAULT_CLOCK_SYNC_SCALE, scaleClockSync } from '../src/world/scene.ts';
@@ -21,6 +21,26 @@ before(async () => {
 });
 
 const ORIGIN = { x: 0, y: 0, z: 0 };
+
+test('the wavefront sweep compares guest speakers and wall reflections on the same listeners', () => {
+  const { scene, pa } = sweepScene();
+  scene.reflectors = [{ id: 'wall', name: 'Wall', x1: 20, x2: 20, y1: -10, y2: 150, bottom: 0, top: 8, reflectionDb: -3 }];
+  const center = { x: 0, y: 80 };
+  const first = sweptSpeaker('bt-party', 80, 'back');
+  const second = { ...sweptSpeaker('pa-top', 108, 'back', -6), id: 'second', x: -7 };
+  const score = (speakers: readonly typeof first[], reflections: boolean) =>
+    wavefrontEchoes(scene, pa, speakers, center, { reflections, radiusM: 18 });
+  const direct = score([], false);
+  const reflected = score([], true);
+  const one = score([first], false);
+  const two = score([first, second], false);
+  assert.ok(direct.listeners > 0);
+  assert.deepEqual([direct.echo, direct.strongEcho, direct.strongPreEcho], [0, 0, 0]);
+  assert.ok(reflected.strongEcho > 0, JSON.stringify(reflected));
+  assert.ok(one.echo > 0 && two.echo > one.echo, JSON.stringify({ one, two }));
+  assert.ok([reflected, one, two].every(({ listeners }) => listeners === direct.listeners));
+});
+
 const toward = (azimuthDeg: number, elevationDeg: number) => {
   const a = (azimuthDeg * Math.PI) / 180;
   const e = (elevationDeg * Math.PI) / 180;

@@ -8,7 +8,9 @@ import { before, test } from 'node:test';
 import { Dsp } from 'projx-dsp';
 import { coarseLocation, runCalibration } from '../src/calibration/run.ts';
 import { runSoundings, type SoundingReport } from '../src/calibration/sounding.ts';
+import { BLUETOOTH_DIRECTIVITY } from '../src/world/propagation.ts';
 import { hillScene, type Device, type Scene } from '../src/world/scene.ts';
+import { externalSpeaker } from '../src/world/speakers.ts';
 
 let dsp: Dsp;
 let hill: { scene: Scene; checks: SoundingReport };
@@ -86,4 +88,22 @@ test('the bands\' balance at the neighbours shows which way a loudspeaker points
   const sideways = runSoundings(ring(90, 0), dsp, { coarse: coarse(ring(90, 0)) }).devices.find((entry) => entry.deviceId === 'x')!;
   assert.ok(sideways.axis && sideways.axis.errorDeg <= 20, JSON.stringify(sideways.axis));
   assert.equal(sideways.axis.neighbours, 6);
+  const levelRing = runSoundings(ring(0, 90), dsp).devices[0]!;
+  assert.equal(levelRing.axis?.ambiguityDeg, 180, 'a level ring cannot distinguish up from down');
+});
+
+test('external output checks fit a directional route and abstain for an omnidirectional route', () => {
+  const scene = ring(0, 0);
+  const emitter = scene.devices[0]!;
+  const external = externalSpeaker('bt-party', { dx: 0, dy: 0, above: emitter.above, aim: 90 });
+  emitter.external = { ...external, directivity: { ...BLUETOOTH_DIRECTIVITY, radiusM: 0.13 } };
+  const directional = runSoundings(scene, dsp).devices[0]!;
+  assert.ok(directional.axis && directional.axis.errorDeg <= 25, JSON.stringify(directional.axis));
+  assert.ok(directional.axis.radiusM! > BLUETOOTH_DIRECTIVITY.radiusM, JSON.stringify(directional.axis));
+  assert.equal(directional.axis.neighbours, 6);
+
+  emitter.external = { ...external, directivity: { ...BLUETOOTH_DIRECTIVITY, radiusM: 0 } };
+  const omni = runSoundings(scene, dsp).devices[0]!;
+  assert.ok(omni.neighbours.filter(({ bands }) => bands.slice(3).every(({ levelDb }) => levelDb !== null)).length >= 3);
+  assert.equal(omni.axis, null);
 });

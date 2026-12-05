@@ -655,7 +655,9 @@ function renderDevicePanel() {
     items.push(
       ['Output check latency', `${fmt(check.latency.estimatedMs, 2)} / ${check.latency.trueMs.toFixed(2)} ms (est / true)`],
       ['Bands (40 Hz → 16 kHz)', `${bandMarks(check.supportedBands.estimated)} measured · ${bandMarks(check.supportedBands.true)} true`],
-      ['Axis from neighbours', check.axis ? `${orientation({ facingDeg: check.axis.azimuthDeg, tiltDeg: check.axis.elevationDeg })} (${check.axis.errorDeg}° off, ${check.axis.neighbours} neighbours)` : 'fewer than 3 neighbours heard its treble'],
+      ['Axis from neighbours', check.axis
+        ? `${orientation({ facingDeg: check.axis.azimuthDeg, tiltDeg: check.axis.elevationDeg })} · alternatives up to ${check.axis.ambiguityDeg}° away · ${check.axis.fitErrorDb} dB RMS fit error (${check.axis.neighbours} neighbours)`
+        : 'No directional fit from the measured bands'],
     );
   }
   const role = state.alignment.roles[device.id];

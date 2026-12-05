@@ -2,10 +2,11 @@
 // wavefront at its own position (what §9 and §10 plan for a speaker the PA's sound reaches first), so
 // listeners downstream hear both together and listeners upstream hear it late: up to twice their
 // distance from it over c. Its kind, power, aperture, and aim decide how much of its sound goes each
-// way. Pure: direct paths only (no ground, no reflections), on the scene's terrain.
+// way. A separate sweep measures the combined field of the PA and several speakers with reflections.
 
+import { arrivalsAt, metricsFor, PROGRAM_FREQUENCY_HZ, type Playback } from './field.ts';
 import { gardenScene } from './garden.ts';
-import { isPrimary, propagate, sourceOf, speakerResponseDb, type SoundSource } from './propagation.ts';
+import { devicePosition, isPrimary, propagate, sourceOf, speakerResponseDb, type SoundSource } from './propagation.ts';
 import { LISTENER_HEIGHT_M, phone, type Device, type Directivity, type Scene } from './scene.ts';
 import { externalSpeaker, type SpeakerModelId } from './speakers.ts';
 import { onGround, type Vec3 } from './terrain.ts';
@@ -52,7 +53,7 @@ interface Heard {
   levelDb: number;
 }
 
-/** The first arrival of `source`'s program at `point` (the loudest primary path's time and level). */
+/** The earliest primary-path arrival and the combined level of those paths. */
 function firstHeard(scene: Scene, source: SoundSource, point: Vec3, frequencyHz: number): Heard | null {
   const paths = propagate(scene, source, point, frequencyHz).filter((path) => isPrimary(path.kind));
   if (!paths.length) return null;
@@ -61,6 +62,15 @@ function firstHeard(scene: Scene, source: SoundSource, point: Vec3, frequencyHz:
     timeS: Math.min(...paths.map((path) => path.delayS)),
     levelDb: source.programLevelDb + speakerResponseDb(source, frequencyHz) + level,
   };
+}
+
+function* listenerGrid(scene: Scene, center: { x: number; y: number }, radius: number, step: number): Generator<Vec3> {
+  for (let dy = -radius; dy <= radius; dy += step) {
+    for (let dx = -radius; dx <= radius; dx += step) {
+      const distance = Math.hypot(dx, dy);
+      if (distance <= radius && distance >= 1) yield onGround(scene.terrain, center.x + dx, center.y + dy, LISTENER_HEIGHT_M);
+    }
+  }
 }
 
 /**
@@ -77,23 +87,19 @@ export function coverageAgainstPa(scene: Scene, pa: Device, speaker: Device, opt
   const delayS = firstHeard(scene, paSource, at, frequency)?.timeS ?? 0;
   const count = { reinforced: 0, smeared: 0, echo: 0, strongEcho: 0, dominant: 0, listeners: 0 };
   let maxGainDb = 0;
-  for (let dy = -radius; dy <= radius; dy += step) {
-    for (let dx = -radius; dx <= radius; dx += step) {
-      if (Math.hypot(dx, dy) > radius || Math.hypot(dx, dy) < 1) continue;
-      const point = onGround(scene.terrain, source.x + dx, source.y + dy, LISTENER_HEIGHT_M);
-      const main = firstHeard(scene, paSource, point, frequency);
-      const extra = firstHeard(scene, source, point, frequency);
-      if (!main || !extra) continue;
-      count.listeners++;
-      const offsetS = Math.abs(delayS + extra.timeS - main.timeS);
-      const gainDb = 10 * Math.log10(1 + 10 ** ((extra.levelDb - main.levelDb) / 10));
-      maxGainDb = Math.max(maxGainDb, gainDb);
-      if (extra.levelDb > main.levelDb) count.dominant++;
-      if (offsetS > ECHO_S && Math.abs(extra.levelDb - main.levelDb) <= STRONG_ECHO_WITHIN_DB) count.strongEcho++;
-      if (offsetS > ECHO_S && Math.abs(extra.levelDb - main.levelDb) <= ECHO_WITHIN_DB) count.echo++;
-      else if (gainDb >= ADDS_DB && offsetS <= FUSED_S) count.reinforced++;
-      else if (gainDb >= ADDS_DB) count.smeared++;
-    }
+  for (const point of listenerGrid(scene, source, radius, step)) {
+    const main = firstHeard(scene, paSource, point, frequency);
+    const extra = firstHeard(scene, source, point, frequency);
+    if (!main || !extra) continue;
+    count.listeners++;
+    const offsetS = Math.abs(delayS + extra.timeS - main.timeS);
+    const gainDb = 10 * Math.log10(1 + 10 ** ((extra.levelDb - main.levelDb) / 10));
+    maxGainDb = Math.max(maxGainDb, gainDb);
+    if (extra.levelDb > main.levelDb) count.dominant++;
+    if (offsetS > ECHO_S && Math.abs(extra.levelDb - main.levelDb) <= STRONG_ECHO_WITHIN_DB) count.strongEcho++;
+    if (offsetS > ECHO_S && Math.abs(extra.levelDb - main.levelDb) <= ECHO_WITHIN_DB) count.echo++;
+    else if (gainDb >= ADDS_DB && offsetS <= FUSED_S) count.reinforced++;
+    else if (gainDb >= ADDS_DB) count.smeared++;
   }
   const share = (n: number) => (count.listeners ? n / count.listeners : 0);
   return {
@@ -105,6 +111,48 @@ export function coverageAgainstPa(scene: Scene, pa: Device, speaker: Device, opt
     maxGainDb,
     listeners: count.listeners,
     delayS,
+  };
+}
+
+export interface WavefrontEchoes {
+  listeners: number;
+  echo: number;
+  strongEcho: number;
+  strongPreEcho: number;
+}
+
+/** Score late and early copies on the same grid with or without first-order wall reflections. */
+export function wavefrontEchoes(
+  scene: Scene,
+  pa: Device,
+  speakers: readonly Device[],
+  center: { x: number; y: number },
+  options: CoverageOptions & { reflections: boolean },
+): WavefrontEchoes {
+  const frequency = options.frequencyHz ?? PROGRAM_FREQUENCY_HZ;
+  const paSource = sourceOf(pa);
+  const playingScene = { ...scene, devices: [pa, ...speakers] };
+  const playback = new Map<string, Playback>([[pa.id, { delayS: 0, gainDb: 0, timingErrorS: 0 }]]);
+  for (const speaker of speakers) {
+    const source = sourceOf(speaker);
+    const point = devicePosition(scene, source);
+    const front = firstHeard(scene, paSource, point, frequency);
+    if (front) playback.set(speaker.id, { delayS: front.timeS, gainDb: 0, timingErrorS: 0 });
+  }
+  const count = { listeners: 0, echo: 0, strongEcho: 0, strongPreEcho: 0 };
+  for (const point of listenerGrid(scene, center, options.radiusM ?? 60, options.stepM ?? 3)) {
+    const arrivals = arrivalsAt(playingScene, playback, point, frequency, { reflections: options.reflections });
+    const { echoDb, preEchoDb } = metricsFor(arrivals);
+    count.listeners++;
+    if (echoDb >= -ECHO_WITHIN_DB) count.echo++;
+    if (echoDb >= -STRONG_ECHO_WITHIN_DB) count.strongEcho++;
+    if (preEchoDb >= -STRONG_ECHO_WITHIN_DB) count.strongPreEcho++;
+  }
+  return {
+    listeners: count.listeners,
+    echo: count.listeners ? count.echo / count.listeners : 0,
+    strongEcho: count.listeners ? count.strongEcho / count.listeners : 0,
+    strongPreEcho: count.listeners ? count.strongPreEcho / count.listeners : 0,
   };
 }
 

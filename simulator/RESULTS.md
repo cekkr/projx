@@ -130,18 +130,18 @@ The same round, planned in process for every mode. Freezes are gaps longer than 
 
 `--scene garden`: a PA and 10 phones on a flat lawn, each guest playing through a different loudspeaker from the catalogue (`world/speakers.ts`): kinds, powers (music at 1 m on axis at full volume), apertures (−6 dB coverage, horizontal × vertical), and aims against the flow of the PA's sound past them (0° is away from the PA, 180° back at it). Coded announces with output checks, delivery `ideal`, the PA's look-ahead 0 (the DJ app as it is). The same round is planned again without the subwoofer, as if the stack's two speakers were one.
 
-"Latency error": the round's estimate of the route's output latency minus the truth; an external route's is biased by its distance from the phone over c, which cancels in playback. "Bands": the §9 bands the output check measured / truly reproduced (40 Hz → 16 kHz). "Axis error": the axis fitted from the bands' balance at the neighbours, from a generic portable speaker's pattern for an external route. "Heard at": other microphones with an observation of it. "PA heard": whether its own microphone timed the PA. "PA arrival": when the PA's sound reaches its loudspeaker (its wavefront).
+"Latency error" is the estimate minus the true latency. For external routes it includes the bias from the speaker-to-phone path, which cancels in playback. "Bands" gives the §9 bands measured and reproduced (40 Hz → 16 kHz). "Axis error" gives the error against the true axis and, in parentheses, the farthest alternative within 0.5 dB RMS of the fitted axis. The external route fit searches several effective aperture radii and requires an improvement over an omnidirectional fit. "Heard at" counts other microphones with an observation of the speaker. "PA heard" indicates whether its own microphone timed the PA. "PA arrival" is when the PA’s sound reaches its loudspeaker.
 
 | Phone | Plays through | Power | Aperture | Aim | Latency error | Bands | Axis error | Heard at | PA heard | Planned | Band gains | Planned without the sub | PA arrival |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Dance floor phone | its own loudspeaker | 88 dB | 180° × 180° | 177° | 0.1 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 5 | yes | aligned 89.0 ms | − / − / -0.6 / -0.8 / -1.0 / -1.1 | aligned 89.0 ms | 89.2 ms |
 | Table mini | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | 135° | 3.3 ms | ▯▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 117.8 ms | -0.9 / -1.7 / -2.0 / -2.5 / -7.7 / -3.3 | aligned 117.8 ms | 121.4 ms |
 | Picnic 360° | 360° Bluetooth speaker (bluetooth) | 98 dB | 360° × 60° | 33° | 5.1 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 9 | yes | aligned 212.6 ms | -3.2 / -4.1 / -3.9 / -3.6 / -8.7 / -9.0 | aligned 212.6 ms | 215.0 ms |
-| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° | 9 | yes | aligned 240.3 ms | -15.3 / -14.5 / -11.2 / -8.9 / -10.4 / -6.0 | aligned 240.3 ms | 240.6 ms |
-| Boombox facing the stage | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 180° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 45° | 8 | yes | late — | — | aligned 263.5 ms | 259.6 ms |
-| Back lawn PA top | Active PA top (12" + horn) (wired) | 124 dB | 90° × 50° | 0° | 9.4 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 145° | 10 | no | unmeasured — | — | unmeasured — | 394.7 ms |
+| Boombox with the flow | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 5° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 0° (29°) | 9 | yes | aligned 240.3 ms | -15.3 / -14.5 / -11.2 / -8.9 / -10.4 / -6.0 | aligned 240.3 ms | 240.6 ms |
+| Boombox facing the stage | Party speaker (boombox) (bluetooth) | 112 dB | 120° × 80° | 180° | 4.8 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | 45° (76°) | 8 | yes | late — | — | aligned 263.5 ms | 259.6 ms |
+| Back lawn PA top | Active PA top (12" + horn) (wired) | 124 dB | 90° × 50° | 0° | 9.4 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | — | 10 | no | unmeasured — | — | unmeasured — | 394.7 ms |
 | Back lawn sub | Subwoofer (18") (wired) | 124 dB | 360° × 360° | 2° | 8.9 ms | ▮▯▯▯▯▯ / ▮▮▯▯▯▯ | — | 4 | no | unmeasured — | — | — — | 394.9 ms |
-| Terrace column | Column array (1.2 m) (wired) | 118 dB | 120° × 20° | 108° | 2.7 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 49° | 7 | no | unmeasured — | — | unmeasured — | 375.6 ms |
+| Terrace column | Column array (1.2 m) (wired) | 118 dB | 120° × 20° | 108° | 2.7 ms | ▮▮▮▮▮▯ / ▮▮▮▮▮▮ | 75° (85°) | 7 | no | unmeasured — | — | unmeasured — | 375.6 ms |
 | Mini face up on the grass | Mini Bluetooth speaker (bluetooth) | 92 dB | 180° × 180° | up | 4.5 ms | ▮▮▮▮▮▮ / ▮▮▮▮▮▮ | — | 0 | yes | wavefront 254.7 ms | -0.6 / -0.7 / -1.3 / -0.8 / -0.3 / -0.2 | wavefront 254.7 ms | 253.8 ms |
 | Lone phone by the hedge | its own loudspeaker | 88 dB | 180° × 180° | 57° | -0.0 ms | ▯▮▮▮▮▮ / ▯▮▮▮▮▮ | — | 4 | no | unmeasured — | — | unmeasured — | 392.3 ms |
 
@@ -275,6 +275,19 @@ The loudest gain at which strong echoes stay on at most 1 % of the listeners, at
 | Subwoofer (18") | with the flow (away from the PA) | -22 dB (+20; reinforces 1.4 %) | -30 dB (+19; reinforces 0.7 %) ✗ | -38 dB (+17; reinforces 0.6 %) ✗ |
 | Subwoofer (18") | back at the PA | -22 dB (+20; reinforces 1.4 %) | -30 dB (+19; reinforces 0.7 %) ✗ | -38 dB (+17; reinforces 0.6 %) ✗ |
 | Subwoofer (18") | up | -22 dB (+20; reinforces 1.4 %) | -30 dB (+19; reinforces 0.7 %) ✗ | -38 dB (+17; reinforces 0.6 %) ✗ |
+
+### Several speakers and a wall reflection
+
+A 190 m wall sits 65 m to the side of the PA axis and reflects at −3 dB. The same 3 m listener grid within 60 m of the first boombox is sampled at 1 kHz for every row. Each guest speaker starts on the PA’s wavefront at its own position. The boomboxes play 6 dB below full volume and the PA top 12 dB below full volume. The field metrics count late copies more than 50 ms after the first significant arrival, within 20 dB of the loudest copy (10 dB for strong echoes). Strong pre-echoes are within 10 dB of the loudest copy and precede it by more than 20 ms.
+
+| Playing with the PA | Wall reflection | Listeners | Echo | Strong echo | Strong pre-echo |
+| --- | --- | --- | --- | --- | --- |
+| PA alone | Off | 1256 | 0.0 % | 0.0 % | 0.0 % |
+| PA alone | On | 1256 | 88.1 % | 27.0 % | 0.0 % |
+| One boombox | Off | 1256 | 49.4 % | 8.4 % | 0.4 % |
+| One boombox | On | 1256 | 91.2 % | 33.5 % | 0.4 % |
+| Two boomboxes and a PA top | Off | 1256 | 84.3 % | 54.9 % | 14.0 % |
+| Two boomboxes and a PA top | On | 1256 | 96.7 % | 66.1 % | 14.0 % |
 
 ## Countryside
 
