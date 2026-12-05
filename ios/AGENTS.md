@@ -65,7 +65,7 @@ Standard embedded workspace. Do not edit it.
     - Loads `BundleSchemeHandler.startURL`.
   - `Coordinator`, which implements `WKScriptMessageHandlerWithReply` and `WKNavigationDelegate`:
     - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `projx://app` security origin, then returns `router.handle(message.body).envelope`. With a simulator link (debug builds only), the simulator methods are forwarded instead (`forward`, `URLSession`, 5 s).
-    - `simulator.listen` validates the fixed-length WAV and starts `AVAudioPlayer` in memory. `simulator.stopListening`, joining, leaving, and WebView teardown invalidate outstanding audition requests and stop the clip.
+    - `simulator.listen` validates and decodes the canonical WAV through `SimulatorLink.auditionPCM`, then starts `SimulatorAudition`. `simulator.stopListening`, joining, leaving, and WebView teardown invalidate outstanding audition requests and stop the clip.
   - `simulatorLink()`: in `#if DEBUG` only, `SimulatorLink.parse` of the `ProjXSimulatorURL` and `ProjXSimulatorDevice` user defaults (launch arguments `-ProjXSimulatorURL … -ProjXSimulatorDevice …`), BRIDGE §5.
     - `webView(_:decidePolicyFor:)` allows only the `projx` scheme.
     - `router` is a `BridgeRouter(platform: "ios", appVersion: CFBundleShortVersionString)`.
@@ -88,6 +88,10 @@ Standard embedded workspace. Do not edit it.
 ### [`ProjX/Assets.xcassets`](ProjX/Assets.xcassets)
 
 `AppIcon` (a single 1024 pt slot with no image yet) and `AccentColor`.
+
+### [`ProjX/SimulatorAudition.swift`](ProjX/SimulatorAudition.swift)
+
+The debug clip uses a mono `AVAudioPCMBuffer` at 48 kHz, played by an `AVAudioPlayerNode` through the engine mixer. Completion and engine reconfiguration return to the main actor for cleanup. A bounded diagnostic reads the output node's render timestamps, converts host ticks using the integer Mach timebase, and checks an advancing pair with `OutputClock`. The engine owns PCM timing. These observations describe the render timeline.
 
 ### [`Packages/ProjXCore/Package.swift`](Packages/ProjXCore/Package.swift)
 
@@ -171,7 +175,7 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/SimulatorLink.swift`](Packages/ProjXCore/Sources/ProjXCore/SimulatorLink.swift)
 
-The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)): `parse(url:device:)` (http, `127.0.0.1`/`localhost`/`10.0.2.2`, a port, no path or query; device id `[A-Za-z0-9_-]{1,32}`), `forwards(_:)` (`party.nearby`/`join`/`leave` and `simulator.listen`), `response(fromReply:)` (checked envelope or `invalid_response`), and `unreachable(_:)` (`simulator_unreachable`). Pure; the shell does the request and owns the audition. Mirrors `SimulatorLink.kt`.
+The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)): `parse(url:device:)` validates the loopback launch settings, `forwards(_:)` and `response(fromReply:)` check bridge messages, and `auditionPCM` checks the canonical four-second mono PCM16 WAV and decodes it into native samples. The shell does the request and owns the audition. Mirrors `SimulatorLink.kt`.
 
 - **Tests:** [`SimulatorLinkTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/SimulatorLinkTests.swift).
 

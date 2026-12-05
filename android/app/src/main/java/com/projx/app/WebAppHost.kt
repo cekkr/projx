@@ -3,11 +3,8 @@ package com.projx.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.media.MediaDataSource
-import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
-import android.util.Base64
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -41,7 +38,7 @@ class WebAppHost(
 
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private var audition: MediaPlayer? = null
+    private var audition: SimulatorAudition? = null
     private var auditionRequest = 0L
     private var closed = false
 
@@ -100,7 +97,8 @@ class WebAppHost(
         io.execute {
             val response = forward(link, body)
             if (method == "simulator.listen" && response is BridgeResponse.Success) {
-                val player = prepareAudition(response.result["waveBase64"] as? String)
+                val pcm = SimulatorLink.auditionPCM(response.result["waveBase64"] as? String)
+                val player = pcm?.let { SimulatorAudition.prepare(it, main) }
                 main.post {
                     if (closed) player?.release()
                     else reply(encode(startAudition(player, ticket)))
@@ -123,63 +121,17 @@ class WebAppHost(
         io.shutdownNow()
     }
 
-    private fun prepareAudition(encoded: String?): MediaPlayer? {
-        if (encoded?.length != SimulatorLink.AUDITION_BASE64_LENGTH) return null
-        val wave = try {
-            Base64.decode(encoded, Base64.NO_WRAP)
-        } catch (_: IllegalArgumentException) {
-            return null
-        }
-        if (wave.size != SimulatorLink.AUDITION_WAVE_BYTES) return null
-        val player = MediaPlayer()
-        return try {
-            player.setDataSource(object : MediaDataSource() {
-                override fun getSize() = wave.size.toLong()
-                override fun close() {}
-                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-                    if (position !in 0L until wave.size.toLong()) return -1
-                    val start = position.toInt()
-                    val count = minOf(size, wave.size - start)
-                    wave.copyInto(buffer, offset, start, start + count)
-                    return count
-                }
-            })
-            player.prepare()
-            if (player.duration == 4_000) {
-                player
-            } else {
-                player.release()
-                null
-            }
-        } catch (_: IOException) {
-            player.release()
-            null
-        } catch (_: RuntimeException) {
-            player.release()
-            null
-        }
-    }
-
-    private fun startAudition(player: MediaPlayer?, ticket: Long): BridgeResponse {
+    private fun startAudition(player: SimulatorAudition?, ticket: Long): BridgeResponse {
         if (ticket != auditionRequest) {
             player?.release()
             return BridgeResponse.Failure("simulator_audio_cancelled", "Venue audio was stopped.")
         }
-        if (player != null) {
-            try {
-                player.setOnCompletionListener { if (audition === player) stopSimulatorAudio() }
-                player.setOnErrorListener { _, _, _ ->
-                    if (audition === player) stopSimulatorAudio()
-                    true
-                }
-                player.start()
-                audition = player
-                Log.i(TAG, "Started simulator venue audio (4000 ms)")
-                return BridgeResponse.Success(emptyMap())
-            } catch (_: IllegalStateException) {
-                player.release()
-            }
+        if (player != null && player.start { if (audition === player) stopSimulatorAudio() }) {
+            audition = player
+            Log.i(TAG, "Started simulator venue audio (4000 ms)")
+            return BridgeResponse.Success(emptyMap())
         }
+        player?.release()
         return BridgeResponse.Failure("invalid_response", "Could not play the venue recording.")
     }
 

@@ -3,6 +3,29 @@ import Testing
 @testable import ProjXCore
 
 struct SimulatorLinkTests {
+    @Test func auditionPCMChecksCanonicalWaveAndConvertsSignedSamples() throws {
+        let header = "5249464624dc050057415645666d7420100000000100010080bb000000770100020010006461746100dc0500"
+        let hex = Array(header.utf8)
+        var wave = Data(try stride(from: 0, to: hex.count, by: 2).map { offset in
+            try #require(UInt8(String(decoding: hex[offset..<offset + 2], as: UTF8.self), radix: 16))
+        })
+        wave.append(Data(count: SimulatorLink.auditionFrameCount * 2))
+        wave.replaceSubrange(44..<50, with: [0x00, 0x80, 0x34, 0x12, 0xff, 0xff])
+        wave.replaceSubrange(wave.count - 2..<wave.count, with: [0xff, 0x7f])
+        let encoded = wave.base64EncodedString()
+        let pcm = try #require(SimulatorLink.auditionPCM(encoded))
+        #expect(pcm.count == 192_000)
+        #expect(pcm.prefix(4).elementsEqual([.min, 0x1234, -1, 0]))
+        #expect(pcm.last == .max)
+        for field in [0, 4, 16, 20, 22, 24, 28, 32, 34, 36, 40] {
+            var malformed = wave
+            malformed[field] ^= 1
+            #expect(SimulatorLink.auditionPCM(malformed.base64EncodedString()) == nil, "header byte \(field)")
+        }
+        #expect(SimulatorLink.auditionPCM("!" + encoded.dropFirst()) == nil)
+        #expect(SimulatorLink.auditionPCM(wave.dropLast().base64EncodedString()) == nil)
+    }
+
     @Test func acceptsTheSimulatorOnThisMachineOnly() {
         #expect(SimulatorLink.parse(url: "http://127.0.0.1:8790", device: "f40")?.endpoint
             == "http://127.0.0.1:8790/api/bridge?device=f40")

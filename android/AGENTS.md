@@ -109,7 +109,7 @@ WebView configuration and the bridge endpoint.
     - Installs `AssetClient`.
     - Requires `WebViewFeature.WEB_MESSAGE_LISTENER`, then registers `WebViewCompat.addWebMessageListener` for `ORIGIN` only. Main-frame messages only.
   - `handle(json, reply)`: parses the request, routes it through `router.handle(JsonMaps.toMap(...))`, and echoes `id` into the envelope. Unparseable JSON gets a `bad_request` envelope. With a simulator link, simulator methods are forwarded on a background thread (`forward`, `HttpURLConnection`, 5 s) and answered on the main thread.
-  - `simulator.listen` validates the fixed-length WAV and prepares a `MediaPlayer` from an in-memory `MediaDataSource` on the worker. The activity starts it on the main thread and releases it on completion, explicit Stop, party changes, pause, or teardown. A cancelled request releases any player created later.
+  - `simulator.listen` validates and decodes the canonical WAV through `SimulatorLink.auditionPCM`, then prepares `SimulatorAudition` on the worker. The activity starts it on the main thread and releases it on completion, explicit Stop, party changes, pause, or teardown. A cancelled request releases any player created later.
   - `AssetClient`: `shouldInterceptRequest` serves from `WebViewAssetLoader`. `shouldOverrideUrlLoading` blocks every host except the asset domain.
 - **Common mistakes:**
   - Using `addJavascriptInterface`. It is exposed to every origin and frame; keep `addWebMessageListener` with its origin allow-list.
@@ -118,6 +118,10 @@ WebView configuration and the bridge endpoint.
 ### [`app/src/main/java/com/projx/app/JsonMaps.kt`](app/src/main/java/com/projx/app/JsonMaps.kt)
 
 `JsonMaps.toMap(JSONObject)` and `toJson(Map)` convert recursively between `org.json` and plain Kotlin values, mapping `JSONObject.NULL` to `null`. It lives in `:app` because `org.json` is an Android-SDK API that is stubbed in JVM unit tests.
+
+### [`app/src/main/java/com/projx/app/SimulatorAudition.kt`](app/src/main/java/com/projx/app/SimulatorAudition.kt)
+
+The debug clip fills a mono PCM16 static `AudioTrack` buffer at 48 kHz. A playback marker reports completion and a route change after playback starts ends the audition. A bounded diagnostic reads `AudioTimestamp` and checks two advancing presentation observations with `OutputClock`. `AudioTrack` owns PCM timing. Timestamp queries can fail while warming up or on a route with no usable timestamps.
 
 ### [`app/src/main/res/values/strings.xml`](app/src/main/res/values/strings.xml)
 
@@ -211,7 +215,7 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 ### [`core/src/main/kotlin/com/projx/core/SimulatorLink.kt`](core/src/main/kotlin/com/projx/core/SimulatorLink.kt)
 
-The debug-only venue simulator link: `parse`, `forwards`, `response`, `unreachable`, and the fixed audition WAV size, as in `SimulatorLink.swift`.
+The debug-only venue simulator link validates launch settings and bridge messages. `auditionPCM` checks the canonical four-second mono PCM16 WAV and decodes it into native samples, as in `SimulatorLink.swift`.
 
 - **Tests:** [`SimulatorLinkTest.kt`](core/src/test/kotlin/com/projx/core/SimulatorLinkTest.kt).
 

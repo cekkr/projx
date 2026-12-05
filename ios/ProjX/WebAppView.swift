@@ -1,4 +1,3 @@
-import AVFAudio
 import OSLog
 import ProjXCore
 import SwiftUI
@@ -72,7 +71,7 @@ struct WebAppView: UIViewRepresentable {
         )
         private let simulator: SimulatorLink?
         private let log = Logger(subsystem: "com.projx.app", category: "simulator")
-        private var audition: AVAudioPlayer?
+        private var audition: SimulatorAudition?
         private var auditionRequest = 0
 
         init(simulator: SimulatorLink?) {
@@ -122,11 +121,12 @@ struct WebAppView: UIViewRepresentable {
                 return .failure(code: "simulator_audio_cancelled", message: "Venue audio was stopped.")
             }
             guard case .success(let result) = response else { return response }
-            guard let encoded = result["waveBase64"] as? String,
-                  encoded.utf8.count == SimulatorLink.auditionBase64Length,
-                  let wave = Data(base64Encoded: encoded), wave.count == SimulatorLink.auditionWaveBytes,
-                  let player = try? AVAudioPlayer(data: wave), player.duration == 4, player.numberOfChannels == 1,
-                  player.play()
+            guard let pcm = SimulatorLink.auditionPCM(result["waveBase64"] as? String),
+                  let player = SimulatorAudition(pcm: pcm),
+                  player.start(onFinished: { [weak self] in
+                      guard self?.auditionRequest == request else { return }
+                      self?.stopSimulatorAudio()
+                  })
             else {
                 return .failure(code: "invalid_response", message: "Could not play the venue recording.")
             }

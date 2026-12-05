@@ -1,5 +1,7 @@
 package com.projx.core
 
+import java.util.Base64
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +10,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SimulatorLinkTest {
+    @Test
+    fun auditionPCMChecksCanonicalWaveAndConvertsSignedSamples() {
+        val header = "5249464624dc050057415645666d7420100000000100010080bb000000770100020010006461746100dc0500"
+        val wave = ByteArray(SimulatorLink.AUDITION_WAVE_BYTES)
+        header.chunked(2).forEachIndexed { index, hex -> wave[index] = hex.toInt(16).toByte() }
+        byteArrayOf(0x00, 0x80.toByte(), 0x34, 0x12, -1, -1).copyInto(wave, destinationOffset = 44)
+        byteArrayOf(-1, 0x7f).copyInto(wave, destinationOffset = wave.size - 2)
+        val encoder = Base64.getEncoder()
+        val encoded = encoder.encodeToString(wave)
+        val pcm = requireNotNull(SimulatorLink.auditionPCM(encoded))
+        assertEquals(192_000, pcm.size)
+        assertArrayEquals(shortArrayOf(Short.MIN_VALUE, 0x1234, -1, 0), pcm.copyOfRange(0, 4))
+        assertEquals(Short.MAX_VALUE, pcm.last())
+        for (field in listOf(0, 4, 16, 20, 22, 24, 28, 32, 34, 36, 40)) {
+            val malformed = wave.copyOf()
+            malformed[field] = (malformed[field].toInt() xor 1).toByte()
+            assertNull("header byte $field", SimulatorLink.auditionPCM(encoder.encodeToString(malformed)))
+        }
+        assertNull(SimulatorLink.auditionPCM("!" + encoded.drop(1)))
+        assertNull(SimulatorLink.auditionPCM(encoder.encodeToString(wave.copyOf(wave.size - 1))))
+    }
+
     @Test
     fun acceptsTheSimulatorOnThisMachineOnly() {
         assertEquals("http://127.0.0.1:8790/api/bridge?device=f40", SimulatorLink.parse("http://127.0.0.1:8790", "f40")?.endpoint)

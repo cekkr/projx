@@ -2,6 +2,9 @@ package com.projx.core
 
 import java.net.URI
 import java.net.URISyntaxException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
 
 /**
  * A debug build's link to the venue simulator (`docs/BRIDGE.md` §5): the app drives one simulated phone,
@@ -17,8 +20,15 @@ data class SimulatorLink(
         /** Methods the link answers; every other method stays with [BridgeRouter]. */
         val FORWARDED_METHODS = setOf("party.nearby", "party.join", "party.leave", "simulator.listen")
         /** A four-second, 48 kHz mono PCM16 clip with a 44-byte WAV header. */
-        const val AUDITION_WAVE_BYTES = 44 + 4 * 48_000 * 2
+        const val AUDITION_SAMPLE_RATE = 48_000
+        const val AUDITION_FRAME_COUNT = 4 * AUDITION_SAMPLE_RATE
+        const val AUDITION_WAVE_BYTES = 44 + AUDITION_FRAME_COUNT * 2
         const val AUDITION_BASE64_LENGTH = ((AUDITION_WAVE_BYTES + 2) / 3) * 4
+        private val auditionHeader = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(AUDITION_WAVE_BYTES - 8)
+            .put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            .putInt(AUDITION_SAMPLE_RATE).putInt(AUDITION_SAMPLE_RATE * 2).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(AUDITION_FRAME_COUNT * 2).array()
 
         /** The development machine as seen from the iOS Simulator (itself) and the Android emulator. */
         val ALLOWED_HOSTS = setOf("127.0.0.1", "localhost", "10.0.2.2")
@@ -46,6 +56,21 @@ data class SimulatorLink(
         }
 
         fun forwards(method: String): Boolean = method in FORWARDED_METHODS
+
+        /** Validates the bounded simulator recording and returns its little-endian PCM as native samples. */
+        fun auditionPCM(encoded: String?): ShortArray? {
+            if (encoded == null || encoded.length != AUDITION_BASE64_LENGTH) return null
+            val wave = try {
+                Base64.getDecoder().decode(encoded)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (wave.size != AUDITION_WAVE_BYTES || !auditionHeader.indices.all { wave[it] == auditionHeader[it] }) return null
+            return ShortArray(AUDITION_FRAME_COUNT).also { pcm ->
+                ByteBuffer.wrap(wave, auditionHeader.size, wave.size - auditionHeader.size)
+                    .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
+            }
+        }
 
         /** The simulator's reply as a bridge response; anything but a well-formed envelope is `invalid_response`. */
         fun response(reply: Any?): BridgeResponse {
