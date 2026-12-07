@@ -1,6 +1,8 @@
 # projX
 Distributed Destroying of Sound
 
+![Another way](docs/volume.jpg)
+
 ![Sound fronts on the hill: every phone at once (left) and with the §9 plans (right)](docs/graph/hill-wavefront.gif)
 
 projX turns a DJ's computer and the guests' phones into one distributed sound system. The DJ app creates the party and transmits the music, and every phone joins as a speaker. Timing is synchronized, the room is calibrated acoustically and automatically, and levels are aligned.
