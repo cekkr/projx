@@ -52,6 +52,7 @@ class ProgramDatagram private constructor(
         private const val FORMAT = 0x50584101
         private const val HEADER_BYTES = 32
         private const val MAX_DATAGRAM_BYTES = 1_024
+        const val MAX_PAYLOAD_BYTES = MAX_DATAGRAM_BYTES - HEADER_BYTES
         internal const val MAX_EPOCH = 0xffff_ffffL
 
         fun parse(datagram: ByteArray): ProgramDatagram? {

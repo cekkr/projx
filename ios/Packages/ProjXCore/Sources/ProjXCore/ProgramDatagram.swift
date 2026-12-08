@@ -44,6 +44,7 @@ public struct ProgramDatagram: Sendable, Equatable {
     private static let format: UInt32 = 0x5058_4101
     private static let headerBytes = 32
     private static let maxDatagramBytes = 1_024
+    public static let maxPayloadBytes = maxDatagramBytes - headerBytes
 
     public let epoch: UInt32
     public let sequence: Int64

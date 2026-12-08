@@ -119,6 +119,10 @@ WebView configuration and the bridge endpoint.
 
 `JsonMaps.toMap(JSONObject)` and `toJson(Map)` convert recursively between `org.json` and plain Kotlin values, mapping `JSONObject.NULL` to `null`. It lives in `:app` because `org.json` is an Android-SDK API that is stubbed in JVM unit tests.
 
+### [`app/src/main/java/com/projx/app/ProgramOpusDecoder.kt`](app/src/main/java/com/projx/app/ProgramOpusDecoder.kt)
+
+`ProgramOpusDecoder` drives a PCM16 `MediaCodec` instance on a serialized decode worker. It sets zero platform pre-skip and lets the core apply the announcement. It bounds codec waits to the caller's budget, checks the output timestamp against the submitted packet, and releases a codec after an abandoned submission. Pass direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot, and close the decoder on retirement. The live audio writer and transport still need the adapter wired into their worker.
+
 ### [`app/src/main/java/com/projx/app/SimulatorAudition.kt`](app/src/main/java/com/projx/app/SimulatorAudition.kt)
 
 The debug clip fills a mono PCM16 static `AudioTrack` buffer at 48 kHz. A playback marker reports completion and a route change after playback starts ends the audition. A bounded diagnostic reads `AudioTimestamp` and checks two advancing presentation observations with `OutputClock`. `AudioTrack` owns PCM timing. Timestamp queries can fail while warming up or on a route with no usable timestamps.
@@ -270,6 +274,10 @@ The debug-only venue simulator link validates launch settings and bridge message
 
 `finishDecodeForPcmOutput` takes a `ProgramPcmFrame` with the decoder's retained mono PCM16 and trimmed prefix for one 48 kHz slot. It prepares the write and fades outside the audio callback. Supply a verified appointment when concealing a missing packet with no received PA presentation instant. A queue-clear decision means the engine lost playback eligibility. The platform writer still owns route changes and its final writable-range check. The receiver suite uses the [shared PCM trace](../docs/program-pcm-output-vectors.tsv) and covers a fully trimmed slot and a retired decode.
 
+### [`core/src/main/kotlin/com/projx/core/ProgramOpusDecoderState.kt`](core/src/main/kotlin/com/projx/core/ProgramOpusDecoderState.kt)
+
+`ProgramOpusDecoderState` validates the packet's mono 10 ms duration, tracks its last usable configuration for loss concealment, and applies the announced pre-skip after crediting any prefix discarded by the platform. [Opus state tests](core/src/test/kotlin/com/projx/core/ProgramOpusDecoderStateTest.kt) · [Framing vectors](../docs/program-opus-vectors.tsv)
+
 ### [`core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt`](core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt)
 
 `ProgramRelayBuffer` retains first-copy wire datagrams for an announced epoch. `availableSequences` supplies inventory and `repairDatagram` checks the monotonic repair wait and latest useful send instant. The transport calls `advanceWindow` as slots close and discards the buffer when the stream or session ends.
@@ -331,7 +339,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
-3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and supply local repair deadlines to `finalizeDueDeliverySlots`. Wire the Opus decoder to its decode slots and write the resulting 48 kHz PCM at the scheduled hardware frames. Add route-rate conversion and report the resulting window minimum (§10.2).
+3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and supply local repair deadlines to `finalizeDueDeliverySlots`. Drive `ProgramOpusDecoder` from the worker and write its 48 kHz PCM at the scheduled hardware frames. Add route-rate conversion and report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate BLE L2CAP connection-oriented channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) when the feature starts, and measure relay lifetime with a foreground service. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Dedicated acoustic test signals stay offline.
