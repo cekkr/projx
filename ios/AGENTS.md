@@ -95,7 +95,11 @@ The debug clip uses a mono `AVAudioPCMBuffer` at 48 kHz, played by an `AVAudioPl
 
 ### [`ProjX/ProgramOpusDecoder.swift`](ProjX/ProgramOpusDecoder.swift)
 
-`ProgramOpusDecoder` drives a packetized `AVAudioConverter` on a serialized decode worker. It accounts for AudioToolbox discarding 120 samples at startup and retires a converter that returns an unexpected slot result. Use one instance per codec lifetime and pass its direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot. The live audio writer and transport still need the adapter wired into their worker.
+`ProgramOpusDecoder` drives a packetized `AVAudioConverter` on a serialized decode worker. It accounts for AudioToolbox discarding 120 samples at startup and retires a converter that returns an unexpected slot result. Use one instance per codec lifetime and pass its direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot. The live worker still needs to connect the decoder and output writer to the transport.
+
+### [`ProjX/ProgramAudioOutput.swift`](ProjX/ProgramAudioOutput.swift)
+
+`ProgramAudioOutput` combines the `AVAudioPlayerNode` render clock with explicit scheduling in 48 kHz player frames. The app supplies fresh anchors to `OutputClock` and pumps the queue on the main actor. Future-dated render observations become anchors when their uptimes pass. Pumping drops elapsed positions, keeps a render quantum of lead and checks writability again before scheduling. Engine reconfiguration, counter regression and a queue-clear decision retire the writer. Create a fresh writer and reset receiver playback after retirement. The output clock conversion is also used by the simulator audition.
 
 ### [`Packages/ProjXCore/Package.swift`](Packages/ProjXCore/Package.swift)
 
@@ -234,6 +238,10 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 `finishDecodeForPcmOutput` takes a `ProgramPcmFrame` with the decoder's retained mono PCM16 and trimmed prefix for one 48 kHz slot. It prepares the write and fades outside the audio callback. Supply a verified appointment when concealing a missing packet with no received PA presentation instant. A queue-clear decision means the engine lost playback eligibility. The platform writer still owns route changes and its final writable-range check. The receiver suite uses the [shared PCM trace](../docs/program-pcm-output-vectors.tsv) and covers a fully trimmed slot and a retired decode.
 
+### [`Packages/ProjXCore/Sources/ProjXCore/ProgramPcmQueue.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramPcmQueue.swift)
+
+`ProgramPcmQueue` admits non-overlapping writes in frame order and transfers a bounded prefix into caller-owned scratch storage. Holes are zero and a short acceptance commits only its prefix. Use one queue per writer timeline. [Queue tests](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramPcmQueueTests.swift) · [Shared trace](../docs/program-pcm-queue-vectors.tsv)
+
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramOpusDecoderState.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramOpusDecoderState.swift)
 
 `ProgramOpusDecoderState` validates the packet's mono 10 ms duration, tracks its last usable configuration for loss concealment, and applies the announced pre-skip after crediting any prefix discarded by the platform. [Opus state tests](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramOpusDecoderStateTests.swift) · [Framing vectors](../docs/program-opus-vectors.tsv)
@@ -312,7 +320,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
 2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
-3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and supply local repair deadlines to `finalizeDueDeliverySlots`. Drive `ProgramOpusDecoder` from the worker and write its 48 kHz PCM at the scheduled hardware frames. Add route-rate conversion and report the resulting window minimum (§10.2).
+3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and supply local repair deadlines to `finalizeDueDeliverySlots`. Connect `ProgramOpusDecoder` and `ProgramAudioOutput` through the worker, refresh the output mapping and recreate the writer on reset. Add continuous rate correction for drift and delay transitions, and report the resulting window minimum (§10.2).
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute`. Dedicated acoustic test signals stay offline.

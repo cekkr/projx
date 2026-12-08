@@ -1,5 +1,4 @@
 import AVFAudio
-import Darwin
 import OSLog
 import ProjXCore
 
@@ -70,14 +69,7 @@ final class SimulatorAudition {
     }
 
     private func renderAnchor() -> OutputClockAnchor? {
-        guard let time = engine.outputNode.lastRenderTime, time.isHostTimeValid,
-              time.isSampleTimeValid, time.sampleTime >= 0 else { return nil }
-        var scale = mach_timebase_info_data_t()
-        guard mach_timebase_info(&scale) == KERN_SUCCESS, scale.denom > 0 else { return nil }
-        let scaled = time.hostTime.multipliedFullWidth(by: UInt64(scale.numer))
-        let denominator = UInt64(scale.denom)
-        guard scaled.high < denominator,
-              let nanos = Int64(exactly: denominator.dividingFullWidth(scaled).quotient) else { return nil }
-        return OutputClockAnchor(framePosition: time.sampleTime, localNanos: nanos)
+        guard let time = engine.outputNode.lastRenderTime, time.isSampleTimeValid else { return nil }
+        return time.outputClockAnchor(framePosition: time.sampleTime)
     }
 }
