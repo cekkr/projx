@@ -240,10 +240,93 @@ class ProgramReceiverTest {
         assertEquals(30_000_000L, receiver.deliveryBound().availabilityNanos)
     }
 
-    private fun outputClock(): OutputClock = requireNotNull(OutputClock.create(
+    @Test
+    fun sharedProgramPcmOutputTrace() {
+        val delayed = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 7, "firstSequence" to "100", "opusHead" to "4f707573486561640101380180bb0000000000",
+        )))
+        val receiver = requireNotNull(ProgramReceiver.start(delayed, firstSequence = 100))
+        val output = outputClock(horizon = 250_000_000)
+        val full = requireNotNull(ProgramPcmFrame.create(ShortArray(480) { -24_000 }))
+        val trimmed = requireNotNull(ProgramPcmFrame.create(ShortArray(168) { -24_000 }, leadingTrimFrames = 312))
+        for (line in File("../../docs/program-pcm-output-vectors.tsv").readLines().drop(1)) {
+            val fields = line.split('\t')
+            val sequence = fields[0].toLong()
+            val status = fields[1]
+            val elapsed = (sequence - 100) * 10_000_000
+            val missing = status == "missing" || status == "missing_appointed"
+            if (!missing) assertTrue(line, receiver.offer(datagram(7, sequence), 2_030_000_000 + elapsed, clock))
+            val slot = requireNotNull(receiver.beginDecode())
+            assertEquals(line, sequence, slot.sequence)
+            val appointment = when (status) {
+                "missing_appointed" -> 3_100_000_000 + elapsed
+                // A packet's own appointment has priority over the fallback for an absent packet.
+                "decode_error", "late" -> 3_101_000_000 + elapsed
+                else -> null
+            }
+            val decoded = when {
+                missing || status == "decode_error" -> null
+                status == "trimmed" -> trimmed
+                else -> full
+            }
+            val resolved = requireNotNull(receiver.finishDecodeForPcmOutput(
+                slot, decoded, concealment = full, gapPresentationReferenceNanos = appointment,
+                clock = clock.takeUnless { status == "no_clock" }, playableDelayNanos = 20_000_000L.takeUnless { status == "no_plan" },
+                acousticLatencyNanos = 10_000_000, localNowNanos = if (status == "expired") 2_350_000_001 else 2_100_000_000 + elapsed,
+                outputClock = output, earliestWritableFrame = if (status == "late") 7_849 else 4_800,
+                outputSampleRate = if (status == "wrong_rate") 44_100 else 48_000,
+            ))
+            assertEquals(line, fields[2].toLongOrNull(), resolved.write?.startFrame)
+            assertEquals(line, fields[3].toInt(), resolved.write?.samples?.size ?: 0)
+            assertEquals(line, fields[4].toShortOrNull(), resolved.write?.samples?.first())
+            assertEquals(line, fields[5].toShortOrNull(), resolved.write?.samples?.last())
+            assertEquals(line, fields[6].toBooleanStrict(), resolved.clearQueuedAudio)
+        }
+    }
+
+    @Test
+    fun pcmOutputSkipsWholeSlotsAndRejectsRetiredDecode() {
+        val delayed = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 7, "firstSequence" to "100", "opusHead" to "4f707573486561640101580280bb0000000000",
+        )))
+        val receiver = requireNotNull(ProgramReceiver.start(delayed, firstSequence = 101))
+        for (sequence in 101L..104L) assertTrue(receiver.offer(datagram(7, sequence), 2_030_000_000, clock))
+        assertNull(ProgramPcmFrame.create(shortArrayOf(), leadingTrimFrames = 481))
+        assertNull(ProgramPcmFrame.create(shortArrayOf(1), leadingTrimFrames = 478))
+        val skipped = requireNotNull(ProgramPcmFrame.create(shortArrayOf(), leadingTrimFrames = 480))
+        val remaining = requireNotNull(ProgramPcmFrame.create(ShortArray(360) { 12_000 }, leadingTrimFrames = 120))
+        val full = requireNotNull(ProgramPcmFrame.create(ShortArray(480) { 12_000 }))
+        val output = outputClock()
+        val discarded = requireNotNull(finishPcm(receiver, requireNotNull(receiver.beginDecode()), skipped, output))
+        assertNull(discarded.write)
+        assertFalse(discarded.clearQueuedAudio)
+        val trimmed = requireNotNull(finishPcm(receiver, requireNotNull(receiver.beginDecode()), remaining, output)?.write)
+        assertEquals(5_760L, trimmed.startFrame)
+        assertEquals(360, trimmed.samples.size)
+        assertEquals(0, trimmed.samples.first().toInt())
+        assertEquals(12_000, trimmed.samples.last().toInt())
+        val retired = requireNotNull(receiver.beginDecode())
+        receiver.resetPlayback()
+        val current = requireNotNull(receiver.beginDecode())
+        assertNull(finishPcm(receiver, retired, full, output))
+        val resumed = requireNotNull(finishPcm(receiver, current, full, output)?.write)
+        assertEquals(6_600L, resumed.startFrame)
+        assertEquals(480, resumed.samples.size)
+        assertEquals(0, resumed.samples.first().toInt())
+        assertEquals(12_000, resumed.samples.last().toInt())
+    }
+
+    private fun outputClock(horizon: Long = 100_000_000): OutputClock = requireNotNull(OutputClock.create(
         earlier = OutputClockAnchor(0, 2_000_000_000), latest = OutputClockAnchor(4_800, 2_100_000_000),
-        maxExtrapolationNanos = 100_000_000,
+        maxExtrapolationNanos = horizon,
     ))
+
+    private fun finishPcm(
+        receiver: ProgramReceiver, slot: ProgramDecodeSlot, decoded: ProgramPcmFrame, output: OutputClock,
+    ): ProgramPcmDecision? = receiver.finishDecodeForPcmOutput(
+        slot, decoded, clock = clock, playableDelayNanos = 20_000_000, acousticLatencyNanos = 10_000_000,
+        localNowNanos = 2_100_000_000, outputClock = output, earliestWritableFrame = 4_800, outputSampleRate = 48_000,
+    )
 
     private fun finish(receiver: ProgramReceiver, slot: ProgramDecodeSlot): ProgramPlaybackDecision? = receiver.finishDecode(
         slot, decoded = true, clock = clock, playableDelayNanos = 20_000_000,

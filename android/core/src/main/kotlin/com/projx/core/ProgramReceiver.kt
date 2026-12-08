@@ -23,9 +23,16 @@ class ProgramReceiver private constructor(
 ) {
     private class DeliveryMeasurement(val arrivalLocalNanos: Long, val availabilityNanos: Long)
     private class DeliveryReceipt(val firstArrivalLocalNanos: Long, val measurement: DeliveryMeasurement?)
+    private class DecodeDecision(
+        val action: PlaybackGapAction,
+        val position: Long? = null,
+        val gapPosition: Long? = null,
+        val clearQueuedAudio: Boolean = false,
+    )
 
     private var estimator = DeliveryWindowEstimator()
     private var gaps = PlaybackGapTracker()
+    private var pcmOutput = ProgramPcmOutput()
     private var pendingDecode: ProgramDecodeSlot? = null
 
     val nextDeliverySequence get() = receipts.nextSequence
@@ -112,6 +119,7 @@ class ProgramReceiver private constructor(
     fun resetPlayback() {
         pendingDecode = null
         gaps = PlaybackGapTracker()
+        pcmOutput = ProgramPcmOutput()
     }
 
     /** Pass the realized delay only when the control session permits playback. */
@@ -119,13 +127,13 @@ class ProgramReceiver private constructor(
         slot: ProgramDecodeSlot, decoded: Boolean, clock: ClockEstimate?, playableDelayNanos: Long?,
         outputLatencyNanos: Long, earliestSubmitNanos: Long,
     ): ProgramPlaybackDecision? {
-        val (action, position) = completeDecode(slot, decoded, clock, playableDelayNanos, outputLatencyNanos >= 0) { start, estimate, delay ->
+        val decision = completeDecode(slot, decoded, clock, playableDelayNanos, outputLatencyNanos >= 0) { start, estimate, delay ->
             PlaybackSchedule.frameSubmitTimeNanos(
                 hostStartNanos = start, clock = estimate, compensationDelayNanos = delay,
                 outputLatencyNanos = outputLatencyNanos, earliestSubmitNanos = earliestSubmitNanos,
             )
         } ?: return null
-        return ProgramPlaybackDecision(action, position)
+        return ProgramPlaybackDecision(decision.action, decision.position)
     }
 
     /** Finish a decode for a frame-addressed output, using the current route's writable position. */
@@ -133,33 +141,68 @@ class ProgramReceiver private constructor(
         slot: ProgramDecodeSlot, decoded: Boolean, clock: ClockEstimate?, playableDelayNanos: Long?,
         acousticLatencyNanos: Long, localNowNanos: Long, outputClock: OutputClock?, earliestWritableFrame: Long,
     ): ProgramOutputDecision? {
+        val decision = completeDecodeForOutput(
+            slot, decoded, null, clock, playableDelayNanos, acousticLatencyNanos, localNowNanos, outputClock, earliestWritableFrame,
+        ) ?: return null
+        return ProgramOutputDecision(decision.action, decision.position)
+    }
+
+    /** Prepares a write on the output timeline. A missing packet needs a verified slot appointment for concealment. */
+    fun finishDecodeForPcmOutput(
+        slot: ProgramDecodeSlot, decoded: ProgramPcmFrame?, concealment: ProgramPcmFrame? = null,
+        gapPresentationReferenceNanos: Long? = null, clock: ClockEstimate?, playableDelayNanos: Long?,
+        acousticLatencyNanos: Long, localNowNanos: Long, outputClock: OutputClock?, earliestWritableFrame: Long,
+        outputSampleRate: Int,
+    ): ProgramPcmDecision? {
+        val decision = completeDecodeForOutput(
+            slot, decoded != null, gapPresentationReferenceNanos, clock, playableDelayNanos, acousticLatencyNanos,
+            localNowNanos, outputClock.takeIf { outputSampleRate == ProgramPcmFrame.SAMPLE_RATE }, earliestWritableFrame,
+        ) ?: return null
+        return pcmOutput.prepare(
+            decision.action, if (decision.position == null) concealment else decoded,
+            decision.position ?: decision.gapPosition, decision.clearQueuedAudio,
+        )
+    }
+
+    private fun completeDecodeForOutput(
+        slot: ProgramDecodeSlot, decoded: Boolean, gapPresentationReferenceNanos: Long?,
+        clock: ClockEstimate?, playableDelayNanos: Long?, acousticLatencyNanos: Long, localNowNanos: Long,
+        outputClock: OutputClock?, earliestWritableFrame: Long,
+    ): DecodeDecision? {
         val outputAvailable = acousticLatencyNanos >= 0 && earliestWritableFrame >= 0 && outputClock?.isCurrent(localNowNanos) == true
-        val (action, position) = completeDecode(slot, decoded, clock, playableDelayNanos, outputAvailable) { start, estimate, delay ->
+        return completeDecode(slot, decoded, clock, playableDelayNanos, outputAvailable, gapPresentationReferenceNanos) { start, estimate, delay ->
             PlaybackSchedule.frameOutputPosition(
                 hostStartNanos = start, clock = estimate, compensationDelayNanos = delay,
                 acousticLatencyNanos = acousticLatencyNanos, localNowNanos = localNowNanos,
                 outputClock = outputClock, earliestWritableFrame = earliestWritableFrame,
             )
-        } ?: return null
-        return ProgramOutputDecision(action, position)
+        }
     }
 
-    private inline fun completeDecode(
+    private fun completeDecode(
         slot: ProgramDecodeSlot, decoded: Boolean, clock: ClockEstimate?, playableDelayNanos: Long?,
-        outputAvailable: Boolean, schedule: (Long, ClockEstimate, Long) -> Long?,
-    ): Pair<PlaybackGapAction, Long?>? {
+        outputAvailable: Boolean, gapPresentationReferenceNanos: Long? = null,
+        schedule: (Long, ClockEstimate, Long) -> Long?,
+    ): DecodeDecision? {
         if (pendingDecode !== slot) return null
         pendingDecode = null
         if (clock == null || playableDelayNanos == null || playableDelayNanos < 0 || !outputAvailable) {
             gaps = PlaybackGapTracker()
-            return PlaybackGapAction.SILENCE to null
+            return DecodeDecision(PlaybackGapAction.SILENCE, clearQueuedAudio = true)
         }
-        val packet = slot.packet
         // The decoded frame starts the codec delay before its slot's PA presentation instant.
-        val start = packet?.presentationReferenceNanos?.takeIf { it >= Long.MIN_VALUE + stream.codecDelayNanos }
-            ?.minus(stream.codecDelayNanos)
-        val position = if (decoded && start != null) schedule(start, clock, playableDelayNanos) else null
-        return gaps.advance(frameReady = position != null) to position
+        val codecDelay = stream.codecDelayNanos
+        fun project(presentation: Long): Long? {
+            if (presentation < Long.MIN_VALUE + codecDelay) return null
+            return schedule(presentation - codecDelay, clock, playableDelayNanos)
+        }
+
+        val position = if (decoded) slot.packet?.presentationReferenceNanos?.let(::project) else null
+        val action = gaps.advance(frameReady = position != null)
+        val gapPosition = if (action == PlaybackGapAction.CONCEAL || action == PlaybackGapAction.FADE_OUT) {
+            (slot.packet?.presentationReferenceNanos ?: gapPresentationReferenceNanos)?.let(::project)
+        } else null
+        return DecodeDecision(action, position, gapPosition)
     }
 
     companion object {

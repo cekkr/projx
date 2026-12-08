@@ -271,11 +271,104 @@ struct ProgramReceiverTests {
         #expect(receiver.deliveryBound().availabilityNanos == 30_000_000)
     }
 
-    private func outputClock() throws -> OutputClock {
+    @Test func sharedProgramPcmOutputTrace() throws {
+        let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let trace = try String(contentsOf: repo.appending(path: "docs/program-pcm-output-vectors.tsv"), encoding: .utf8)
+        let delayed = try #require(ProgramStream.parse(
+            ["epoch": 7, "firstSequence": "100", "opusHead": "4f707573486561640101380180bb0000000000"]
+        ))
+        var receiver = try #require(ProgramReceiver.start(stream: delayed, firstSequence: 100))
+        let output = try outputClock(horizon: 250_000_000)
+        let full = try #require(ProgramPcmFrame(samples: Array(repeating: -24_000, count: 480)))
+        let trimmed = try #require(ProgramPcmFrame(samples: Array(repeating: -24_000, count: 168), leadingTrimFrames: 312))
+        for line in trace.split(whereSeparator: \.isNewline).dropFirst() {
+            let fields = line.split(separator: "\t")
+            let context = Comment(rawValue: String(line))
+            let sequence = try #require(Int64(fields[0]))
+            let status = fields[1]
+            let elapsed = (sequence - 100) * 10_000_000
+            let missing = status == "missing" || status == "missing_appointed"
+            if !missing {
+                let accepted = receiver.offer(datagram(7, sequence), arrivalLocalNanos: 2_030_000_000 + elapsed, clockAtReceipt: clock)
+                #expect(accepted, context)
+            }
+            let pending = receiver.beginDecode()
+            let slot = try #require(pending, context)
+            #expect(slot.sequence == sequence, context)
+            var appointment: Int64?
+            if status == "missing_appointed" { appointment = 3_100_000_000 + elapsed }
+            // A packet's own appointment has priority over the fallback for an absent packet.
+            if status == "decode_error" || status == "late" { appointment = 3_101_000_000 + elapsed }
+            let decoded = missing || status == "decode_error" ? nil : (status == "trimmed" ? trimmed : full)
+            let decision = receiver.finishDecodeForPcmOutput(
+                slot, decoded: decoded, concealment: full, gapPresentationReferenceNanos: appointment,
+                clock: status == "no_clock" ? nil : clock, playableDelayNanos: status == "no_plan" ? nil : 20_000_000,
+                acousticLatencyNanos: 10_000_000, localNowNanos: status == "expired" ? 2_350_000_001 : 2_100_000_000 + elapsed,
+                outputClock: output, earliestWritableFrame: status == "late" ? 7_849 : 4_800,
+                outputSampleRate: status == "wrong_rate" ? 44_100 : 48_000
+            )
+            let resolved = try #require(decision, context)
+            #expect(resolved.write?.startFrame == Int64(fields[2]), context)
+            let count = resolved.write?.samples.count ?? 0
+            #expect(count == Int(fields[3]), context)
+            #expect(resolved.write?.samples.first == Int16(fields[4]), context)
+            #expect(resolved.write?.samples.last == Int16(fields[5]), context)
+            #expect(resolved.clearQueuedAudio == (fields[6] == "true"), context)
+        }
+    }
+
+    @Test func pcmOutputSkipsWholeSlotsAndRejectsRetiredDecode() throws {
+        let delayed = try #require(ProgramStream.parse(
+            ["epoch": 7, "firstSequence": "100", "opusHead": "4f707573486561640101580280bb0000000000"]
+        ))
+        var receiver = try #require(ProgramReceiver.start(stream: delayed, firstSequence: 101))
+        for sequence: Int64 in 101...104 {
+            let offered = receiver.offer(datagram(7, sequence), arrivalLocalNanos: 2_030_000_000, clockAtReceipt: clock)
+            #expect(offered)
+        }
+        #expect(ProgramPcmFrame(samples: [], leadingTrimFrames: 481) == nil)
+        #expect(ProgramPcmFrame(samples: [1], leadingTrimFrames: 478) == nil)
+        let skipped = try #require(ProgramPcmFrame(samples: [], leadingTrimFrames: 480))
+        let remaining = try #require(ProgramPcmFrame(samples: Array(repeating: 12_000, count: 360), leadingTrimFrames: 120))
+        let full = try #require(ProgramPcmFrame(samples: Array(repeating: 12_000, count: 480)))
+        let output = try outputClock()
+        let pending = receiver.beginDecode()
+        let discarded = finishPcm(&receiver, try #require(pending), skipped, output)
+        #expect(discarded?.write == nil && discarded?.clearQueuedAudio == false)
+        let pendingTrimmed = receiver.beginDecode()
+        let trimmed = finishPcm(&receiver, try #require(pendingTrimmed), remaining, output)
+        #expect(trimmed?.write?.startFrame == 5_760)
+        #expect(trimmed?.write?.samples.count == 360)
+        #expect(trimmed?.write?.samples.first == 0)
+        #expect(trimmed?.write?.samples.last == 12_000)
+        let pendingReset = receiver.beginDecode()
+        let retired = try #require(pendingReset)
+        receiver.resetPlayback()
+        let pendingAfterReset = receiver.beginDecode()
+        let current = try #require(pendingAfterReset)
+        let stale = finishPcm(&receiver, retired, full, output)
+        #expect(stale == nil)
+        let resumed = finishPcm(&receiver, current, full, output)
+        #expect(resumed?.write?.startFrame == 6_600)
+        #expect(resumed?.write?.samples.count == 480)
+        #expect(resumed?.write?.samples.first == 0)
+        #expect(resumed?.write?.samples.last == 12_000)
+    }
+
+    private func outputClock(horizon: Int64 = 100_000_000) throws -> OutputClock {
         try #require(OutputClock(
             earlier: OutputClockAnchor(framePosition: 0, localNanos: 2_000_000_000),
-            latest: OutputClockAnchor(framePosition: 4_800, localNanos: 2_100_000_000), maxExtrapolationNanos: 100_000_000
+            latest: OutputClockAnchor(framePosition: 4_800, localNanos: 2_100_000_000), maxExtrapolationNanos: horizon
         ))
+    }
+
+    private func finishPcm(
+        _ receiver: inout ProgramReceiver, _ slot: ProgramDecodeSlot, _ decoded: ProgramPcmFrame, _ output: OutputClock
+    ) -> ProgramPcmDecision? {
+        receiver.finishDecodeForPcmOutput(
+            slot, decoded: decoded, clock: clock, playableDelayNanos: 20_000_000, acousticLatencyNanos: 10_000_000,
+            localNowNanos: 2_100_000_000, outputClock: output, earliestWritableFrame: 4_800, outputSampleRate: 48_000
+        )
     }
 
     private func finish(_ receiver: inout ProgramReceiver, _ slot: ProgramDecodeSlot) -> ProgramPlaybackDecision? {

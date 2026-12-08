@@ -1,0 +1,56 @@
+/// The retained part of one 10 ms, mono PCM16 decoder output slot at 48 kHz.
+public struct ProgramPcmFrame: Sendable {
+    public static let sampleRate = 48_000
+    public static let framesPerSlot = 480
+
+    let samples: [Int16]
+    let leadingTrimFrames: Int
+
+    public init?(samples: [Int16], leadingTrimFrames: Int = 0) {
+        guard (0...Self.framesPerSlot).contains(leadingTrimFrames),
+              samples.count == Self.framesPerSlot - leadingTrimFrames else { return nil }
+        self.samples = samples
+        self.leadingTrimFrames = leadingTrimFrames
+    }
+}
+
+public struct ProgramPcmWrite: Sendable {
+    public let startFrame: Int64
+    public let samples: [Int16]
+}
+
+public struct ProgramPcmDecision: Sendable {
+    public let write: ProgramPcmWrite?
+    public let clearQueuedAudio: Bool
+}
+
+/// Prepares writes outside the audio callback. The writer owns the hardware queue.
+struct ProgramPcmOutput: Sendable {
+    private var audible = false
+
+    mutating func prepare(
+        action: PlaybackGapAction, frame: ProgramPcmFrame?, position: Int64?, clearQueuedAudio: Bool
+    ) -> ProgramPcmDecision {
+        guard let frame, !frame.samples.isEmpty, let position,
+              position <= Int64.max - Int64(ProgramPcmFrame.framesPerSlot),
+              action != .silence, audible || (action != .conceal && action != .fadeOut) else {
+            audible = false
+            return ProgramPcmDecision(write: nil, clearQueuedAudio: clearQueuedAudio)
+        }
+
+        var samples = frame.samples
+        let last = samples.count - 1
+        let fading = !audible || action == .fadeIn || action == .fadeOut
+        if fading {
+            for index in samples.indices {
+                let numerator = action == .fadeOut ? last - index : index
+                samples[index] = last == 0 ? 0 : Int16(Int(samples[index]) * numerator / last)
+            }
+        }
+        audible = action != .fadeOut && (!fading || last > 0)
+        return ProgramPcmDecision(
+            write: ProgramPcmWrite(startFrame: position + Int64(frame.leadingTrimFrames), samples: samples),
+            clearQueuedAudio: false
+        )
+    }
+}

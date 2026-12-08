@@ -1,0 +1,48 @@
+package com.projx.core
+
+/** The retained part of one 10 ms, mono PCM16 decoder output slot at 48 kHz. */
+class ProgramPcmFrame private constructor(internal val samples: ShortArray, internal val leadingTrimFrames: Int) {
+    companion object {
+        const val SAMPLE_RATE = 48_000
+        const val FRAMES_PER_SLOT = 480
+
+        /** The input buffer may be reused after the call to finishDecodeForPcmOutput. */
+        fun create(samples: ShortArray, leadingTrimFrames: Int = 0): ProgramPcmFrame? {
+            if (leadingTrimFrames !in 0..FRAMES_PER_SLOT || samples.size != FRAMES_PER_SLOT - leadingTrimFrames) return null
+            return ProgramPcmFrame(samples, leadingTrimFrames)
+        }
+    }
+}
+
+class ProgramPcmWrite internal constructor(val startFrame: Long, val samples: ShortArray)
+
+class ProgramPcmDecision internal constructor(val write: ProgramPcmWrite?, val clearQueuedAudio: Boolean)
+
+/** Prepares writes outside the audio callback. The writer owns the hardware queue. */
+internal class ProgramPcmOutput {
+    private var audible = false
+
+    fun prepare(
+        action: PlaybackGapAction, frame: ProgramPcmFrame?, position: Long?, clearQueuedAudio: Boolean,
+    ): ProgramPcmDecision {
+        if (frame == null || frame.samples.isEmpty() || position == null ||
+            position > Long.MAX_VALUE - ProgramPcmFrame.FRAMES_PER_SLOT || action == PlaybackGapAction.SILENCE ||
+            (!audible && (action == PlaybackGapAction.CONCEAL || action == PlaybackGapAction.FADE_OUT))
+        ) {
+            audible = false
+            return ProgramPcmDecision(null, clearQueuedAudio)
+        }
+
+        val samples = frame.samples.copyOf()
+        val last = samples.lastIndex
+        val fading = !audible || action == PlaybackGapAction.FADE_IN || action == PlaybackGapAction.FADE_OUT
+        if (fading) {
+            for (index in samples.indices) {
+                val numerator = if (action == PlaybackGapAction.FADE_OUT) last - index else index
+                samples[index] = if (last == 0) 0 else (samples[index] * numerator / last).toShort()
+            }
+        }
+        audible = action != PlaybackGapAction.FADE_OUT && (!fading || last > 0)
+        return ProgramPcmDecision(ProgramPcmWrite(position + frame.leadingTrimFrames, samples), false)
+    }
+}

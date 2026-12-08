@@ -1,0 +1,17 @@
+sequence	status	startFrame	count	firstSample	lastSample	clearQueuedAudio
+100	trimmed	5280	168	0	-24000	false
+101	missing_appointed	5448	480	-24000	-24000	false
+102	decode_error	5928	480	-24000	-24000	false
+103	missing_appointed	6408	480	-24000	0	false
+104	missing_appointed	-	0	-	-	false
+105	ready	7368	480	0	-24000	false
+106	late	-	0	-	-	false
+107	missing	-	0	-	-	false
+108	ready	8808	480	0	-24000	false
+109	ready	9288	480	-24000	-24000	false
+110	wrong_rate	-	0	-	-	true
+111	ready	10248	480	0	-24000	false
+112	no_plan	-	0	-	-	true
+113	ready	11208	480	0	-24000	false
+114	no_clock	-	0	-	-	true
+115	expired	-	0	-	-	true
