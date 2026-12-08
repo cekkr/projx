@@ -3267,7 +3267,7 @@ The plain (500 speakers within 1 km of the DJ set, whose modest 100 dB monitors 
 
 ### 58.8 Still open
 
-- **Dominance as a target.** The echoes between zones need one speaker per area 10 dB over the others; the echo guard does it greedily at zone edges and costs echoes near speakers. A target that elects leaders per area (§51) and caps followers under them is the next step. §59.4 shows why no timing can replace it: around every loop of speakers that hear each other, the lateness is fixed by geometry.
+- **Dominance as a target.** The echoes between zones need one speaker per area 10 dB over the others. The simulator tests a fixed-leader prototype that elects the strongest projected contributor per band where the microphone saw a timing conflict. The PA and the elected leaders keep their gains. The pass limits cuts by a projected near-speaker level floor and keeps previously masked observations masked. Edges where those protections prevent a cut retain their conflicts. The relay plan's delays stay fixed. The experiment compares the prototype against level regulation and the existing echo guard on the same listening points. §59.4 shows why timing alone cannot remove those echoes. [Simulator trial](../simulator/AGENTS.md#relay-zone-dominance-trial)
 - **Levels above the noise** in reports (a far listener's party level is bounded by the ambient), and tone targets other than the program's own balance (a dance floor wants more bass).
 - **Measured zones.** The zone radius comes from the nearest speaker; where people stand is not known. Listening microphones between zones (§57.6) would replace the model's spreading with measurements.
 

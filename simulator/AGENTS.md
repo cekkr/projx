@@ -218,7 +218,7 @@ Reference maps (the hill; figures in [`docs/graph/README.md`](../docs/graph/READ
 
 Workspace `projx-simulator`: private, `"type": "module"`, Node ≥ 24.
 
-- **Scripts:** `start` (builds `projx-dsp`, then `node src/main.ts`), `start:festival`, `start:garden`, `start:booth`, `start:countryside`, `start:plain`, `results` (RESULTS.md), `maps` (docs/graph), `experiment:pcm` ([`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md)), `experiment:countryside` ([`COUNTRYSIDE_EXPERIMENTS.md`](COUNTRYSIDE_EXPERIMENTS.md)), `experiment:codec`, `experiment:codec-delay` ([`CODEC_EXPERIMENTS.md`](CODEC_EXPERIMENTS.md#codec-delay)), `experiment:phones`, `experiment:eq-codec` ([`EQ_CODEC_EXPERIMENTS.md`](EQ_CODEC_EXPERIMENTS.md)), `test` (builds `projx-dsp`, then `node --test`), `typecheck`, `check`.
+- **Scripts:** `start` (builds `projx-dsp`, then `node src/main.ts`), `start:festival`, `start:garden`, `start:booth`, `start:countryside`, `start:plain`, `results` (RESULTS.md), `maps` (docs/graph), `experiment:pcm` ([`PCM_EXPERIMENTS.md`](PCM_EXPERIMENTS.md)), `experiment:countryside` ([`COUNTRYSIDE_EXPERIMENTS.md`](COUNTRYSIDE_EXPERIMENTS.md)), `experiment:relay-dominance` ([relay-zone trial](#relay-zone-dominance-trial)), `experiment:codec`, `experiment:codec-delay` ([`CODEC_EXPERIMENTS.md`](CODEC_EXPERIMENTS.md#codec-delay)), `experiment:phones`, `experiment:eq-codec` ([`EQ_CODEC_EXPERIMENTS.md`](EQ_CODEC_EXPERIMENTS.md)), `test` (builds `projx-dsp`, then `node --test`), `typecheck`, `check`.
 - **Dependencies:** `projx-dsp`, `projx-mobile-ui`, `projx-node-helper` (workspaces). **Dev dependencies:** `typescript`, `@types/node`.
 
 ### [`tsconfig.json`](tsconfig.json)
@@ -323,6 +323,10 @@ A simulated device's side of §9. `AlignmentClient.report(observations, peerIdOf
 ### [`src/party/causal.ts`](src/party/causal.ts)
 
 The causal field's planner (P2P model §59.7), a prototype, pure. `causalPlan({ scene, report, delays, gains, windowMinS }, options)` starts from a helper plan (its players, the DJ set's delay, its band gains) and returns new delays, band gains and states (`flow`, `horizon`, `root`, `late`, `muted`). Audibility is judged at each microphone's zone edge (P2P §58.2), timing at the microphone. Speakers are timed in the order the host's sound reaches them through the speakers that hear each other (Dijkstra over every arrival heard at −40 dB or more), at most `compressionS` (25 ms) ahead of the last audible copy or of the host's front where the host is heard at all, at most `leadS` (5 ms) after the first, and never early at a timed neighbour's listeners; past `budgetS` (1.5 s) the clock wraps down by whole steps of `budgetS − resetS` (0.9 s), keeping the flow's shape (a horizon). Then every copy louder against the loudest arrival than `maskingDb` allows (the kernel of P2P §59.6: fused within ±30 ms, −10 dB at 100 ms late, −20 dB at 300 ms late or 30 ms early, floored at `maskingFloorDb`) is cut per band; a speaker ahead of the host's sound where the host is audible against it, at its zone edge or at its own microphone, is muted in that band. `DEFAULT_CAUSAL_OPTIONS`.
+
+### [`src/party/relay-dominance.ts`](src/party/relay-dominance.ts)
+
+`relayDominance` proposes per-band cuts to an existing relay plan. At each playing speaker's zone edge it picks the strongest projected source in each band with a measured timing conflict. The PA and the elected leaders keep their gains. Followers with a local level estimate can come down towards 10.1 dB below the leader. The pass limits cuts to preserve the near level at 3 m, the observation masking threshold at reporting microphones and the −24 dB floor. It uses propagation times and levels from the reports. [Focused tests](test/relay-dominance.test.ts) · [Trial](#relay-zone-dominance-trial)
 
 ### [`src/party/weights.ts`](src/party/weights.ts)
 
@@ -461,6 +465,18 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - [`src/results/phones.ts`](src/results/phones.ts): `buildPhoneExperiments(dsp)`, pure and deterministic (the hill rendered as in `RESULTS.md`; the festival and booth by the oracle).
 - [`src/experiments/phones.ts`](src/experiments/phones.ts): the entry point. With `--music <file>` and optional `--offset <s>`, it decodes ten seconds from the local track and prints the reconnect trial to standard output.
 
+### Relay-zone dominance trial
+
+[`src/experiments/relay-dominance.ts`](src/experiments/relay-dominance.ts) compares the default planner's level regulation, its edge echo guard, and the simulator's fixed-leader prototype with near level floors of 60 and 55 dB. All four run on the same ground grids and 3 m listener rings, including grid points where the music is inaudible. The trial reports strong echoes and pre-echoes, 1 kHz coverage at 60 dB SPL, and the requested dominance margins reached at modeled zone edges. It verifies that the prototype keeps every playing band within its original gain cap and preserves masking at the reporting microphones.
+
+| Scene | Ground points | Strong echoes on the ground, default / leaders / guard | 3 m coverage at 60 dB, default / leaders / guard | Modeled conflicts resolved by leaders |
+| --- | ---: | --- | --- | ---: |
+| Festival | 841 | 26.9% / 26.8% / 10.2% | 91.5% / 91.5% / 91.5% | 25 / 63 |
+| Countryside | 2,299 | 63.3% / 63.0% / 50.5% | 80.9% / 80.9% / 75.2% | 116 / 465 |
+| Plain | 1,503 | 84.7% / 84.5% / 86.2% | 70.1% / 69.9% / 51.6% | 118 / 955 |
+
+The table uses the 60 dB near floor. Lowering it to 55 dB resolved 21 more modeled conflicts on the plain and moved its ground echo share by another 0.1 percentage points. At 60 dB on the plain, pre-echoes increased from 42.5% to 42.9% on the grid. The fixed leaders solved some conflicts the microphones could support, with little effect between zones. The edge echo guard made larger improvements where the PA still carries and traded away more coverage. The prototype remains an offline trial.
+
 ### Joint optimization experiment files
 
 - [`OPTIMIZATION_EXPERIMENTS.md`](OPTIMIZATION_EXPERIMENTS.md): generated by `npm run experiment:optimization`; never edit by hand. Compares delay/level settings on the festival, countryside and plain, stream/transport combinations on the festival, and two extra network seeds with fixed placements and calibration. Default scenes and `RESULTS.md` are unchanged.
@@ -564,6 +580,7 @@ npm run experiment:phones -w projx-simulator -- --music ~/Music/track.mp3 --offs
 npm run experiment:calibration-stress -w projx-simulator  # PCM_EXPERIMENTS.md: booth fault and redundancy sweep
 npm run experiment:passive-calibration -w projx-simulator -- --music ~/Music/track.mp3 --offset 1200  # booth timing from the program, macOS
 npm run experiment:moving-car -w projx-simulator  # 100 km/h direct-path trial, optionally -- --music <file> --out <new.wav>
+npm run experiment:relay-dominance -w projx-simulator # fixed leaders and edge echo guard on three seeded scenes
 npm run experiment:optimization -w projx-simulator # joint delay/level/transport sweeps; OPTIMIZATION_EXPERIMENTS.md
 npm run experiment:eq-codec -w projx-simulator -- --out <dir> --track ~/Music/track.mp3 [--rust <swl2-reference>]   # EQ_CODEC_EXPERIMENTS.md (about 6 min)
 ```
@@ -632,7 +649,7 @@ For the moving car trial, start `npm start -w projx-simulator -- --scene moving-
 Ordered by what the garden and the sweep showed; each product change goes first to its contract in `docs/` and to every implementation.
 
 0. **The causal field (P2P §59.7, prototyped in [`party/causal.ts`](src/party/causal.ts) 2026-10-06).** Keep the speakers it mutes where the host still carries, measure listeners between microphones and combine it with dominance for the plain. The wind trial compares directed observations under simulated clock residuals. Validate the linear-shear and clock models against measured paths.
-1. **Dominance between zones.** Level regulation (P2P §58) brings every speaker to the party level at its zone's edge, but evening levels between incoherent neighbours does not remove their echoes; one speaker per area needs to dominate by 10 dB where they could echo. Elect leaders per area (P2P §51) and cap followers under them, compare with the echo guard on the plain and the countryside, and measure at the rings and the party ground. Listening points between zones would replace the model's spreading with measurements.
+1. **Dominance between zones.** The fixed-leader trial now compares per-band dominance with the edge echo guard on three seeded scenes. Add reporting microphones between zones to constrain the overlap directly and measure whether leader election there can improve the ground without sacrificing near coverage. [Trial](#relay-zone-dominance-trial)
 2. **Carry program timing into the product and the other scenes.** `capture.ts` times the PA from the program at every countryside microphone (prototyped, 2026-09-28); next: range phone pairs and guests' loudspeakers from the program too (each knows its own playback), run it in the hill's and garden's rendered rounds and the live dashboard, try dance music and other excerpts, and port the correlation (chunked, whitened for time, matched for level, the program's self-similarity) to the cores and `dsp` with shared vectors.
 3. **Listen back after planning.** Every microphone can measure what the plan produced (its first arrival, local now and echoes); feed that back to the planner as verification, and resolve the microphone-versus-model disagreements the countryside shows in relay zones (microphones hear more strong echoes than the model, and a first arrival a few milliseconds off).
 4. **Levels above the noise per band** in reports, so the planner can weigh a far PA's bass against a relayed speaker's mids (rhythm across bands), and compare a longer ceiling or a gentler ramp to the plateau where the PA still carries.

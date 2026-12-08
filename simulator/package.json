@@ -10,6 +10,7 @@
   "scripts": {
     "experiment:calibration-stress": "npm run build -w projx-dsp && node src/experiments/calibration-stress-main.ts",
     "experiment:passive-calibration": "npm run build -w projx-dsp && node src/experiments/passive-calibration-main.ts",
+    "experiment:relay-dominance": "node src/experiments/relay-dominance.ts",
     "experiment:moving-car": "npm run build -w projx-dsp && node src/experiments/moving-car-main.ts",
     "experiment:pcm": "npm run build -w projx-dsp && node src/experiments/main.ts",
     "experiment:codec": "npm run build -w projx-dsp && node src/experiments/codec.ts",
