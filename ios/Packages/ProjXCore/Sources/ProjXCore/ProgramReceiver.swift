@@ -130,10 +130,10 @@ public struct ProgramReceiver: Sendable {
 
     public func deliveryBound() -> DeliveryBound { estimator.estimate() }
 
-    /// The window minimum to report (§10.2), with the announced codec delay counted as decoding time.
+    /// The window minimum to report (§10.2), with the codec delay and the channel mixer's hold counted as decoding time.
     public func minimumDelayNanos(outputLatencyNanos: Int64, decodeNanos: Int64, paOutputLatencyNanos: Int64) -> Int64 {
         guard decodeNanos >= 0 else { return DeliveryWindowEstimator.maxDelayNanos }
-        let (decode, overflow) = decodeNanos.addingReportingOverflow(stream.codecDelayNanos)
+        let (decode, overflow) = decodeNanos.addingReportingOverflow(stream.decodeLeadNanos)
         return overflow ? DeliveryWindowEstimator.maxDelayNanos : deliveryBound().minimumDelayNanos(
             outputLatencyNanos: outputLatencyNanos, decodeNanos: decode, paOutputLatencyNanos: paOutputLatencyNanos
         )
@@ -184,7 +184,7 @@ public struct ProgramReceiver: Sendable {
         return ProgramOutputDecision(action: decision.action, outputFramePosition: decision.position)
     }
 
-    /// Prepares a write on the output timeline. A missing packet needs a verified slot appointment for concealment.
+    /// Prepares a write on the output timeline from mono PCM (`ChannelMixer`'s output). A missing packet needs a verified slot appointment for concealment.
     public mutating func finishDecodeForPcmOutput(
         _ slot: ProgramDecodeSlot, decoded: ProgramPcmFrame?, concealment: ProgramPcmFrame? = nil,
         gapPresentationReferenceNanos: Int64? = nil, clock: ClockEstimate?, playableDelayNanos: Int64?,
@@ -233,7 +233,7 @@ public struct ProgramReceiver: Sendable {
             gaps = PlaybackGapTracker()
             return DecodeDecision(action: .silence, clearQueuedAudio: true)
         }
-        // The decoded frame starts the codec delay before its slot's PA presentation instant.
+        // The frame starts the codec delay, and the channel mixer's hold, before its slot's PA presentation instant.
         let position = decoded ? slot.packet.flatMap { project($0.presentationReferenceNanos) } : nil
         let action = gaps.advance(frameReady: position != nil)
         let gapPosition = action == .conceal || action == .fadeOut
@@ -241,7 +241,7 @@ public struct ProgramReceiver: Sendable {
         return DecodeDecision(action: action, position: position, gapPosition: gapPosition)
 
         func project(_ presentation: Int64) -> Int64? {
-            let (start, overflow) = presentation.subtractingReportingOverflow(stream.codecDelayNanos)
+            let (start, overflow) = presentation.subtractingReportingOverflow(stream.decodeLeadNanos)
             return overflow ? nil : schedule(start, clock, delay)
         }
     }

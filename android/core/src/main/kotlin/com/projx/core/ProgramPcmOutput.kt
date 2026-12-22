@@ -1,15 +1,19 @@
 package com.projx.core
 
-/** The retained part of one 10 ms, mono PCM16 decoder output slot at 48 kHz. */
-class ProgramPcmFrame private constructor(internal val samples: ShortArray, internal val leadingTrimFrames: Int) {
+/** The retained part of one 10 ms PCM16 slot at 48 kHz: interleaved channels, one for what a speaker plays. */
+class ProgramPcmFrame private constructor(
+    internal val samples: ShortArray, internal val leadingTrimFrames: Int, internal val channels: Int,
+) {
     companion object {
         const val SAMPLE_RATE = 48_000
         const val FRAMES_PER_SLOT = 480
 
         /** The input buffer may be reused after the call to finishDecodeForPcmOutput. */
-        fun create(samples: ShortArray, leadingTrimFrames: Int = 0): ProgramPcmFrame? {
-            if (leadingTrimFrames !in 0..FRAMES_PER_SLOT || samples.size != FRAMES_PER_SLOT - leadingTrimFrames) return null
-            return ProgramPcmFrame(samples, leadingTrimFrames)
+        fun create(samples: ShortArray, leadingTrimFrames: Int = 0, channels: Int = 1): ProgramPcmFrame? {
+            if (leadingTrimFrames !in 0..FRAMES_PER_SLOT || channels <= 0 ||
+                samples.size != (FRAMES_PER_SLOT - leadingTrimFrames) * channels
+            ) return null
+            return ProgramPcmFrame(samples, leadingTrimFrames, channels)
         }
     }
 }
@@ -25,7 +29,7 @@ internal class ProgramPcmOutput {
     fun prepare(
         action: PlaybackGapAction, frame: ProgramPcmFrame?, position: Long?, clearQueuedAudio: Boolean,
     ): ProgramPcmDecision {
-        if (frame == null || frame.samples.isEmpty() || position == null ||
+        if (frame == null || frame.channels != 1 || frame.samples.isEmpty() || position == null ||
             position > Long.MAX_VALUE - ProgramPcmFrame.FRAMES_PER_SLOT || action == PlaybackGapAction.SILENCE ||
             (!audible && (action == PlaybackGapAction.CONCEAL || action == PlaybackGapAction.FADE_OUT))
         ) {

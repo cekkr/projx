@@ -3,7 +3,7 @@
 // planner (the helper's, run in process) plans them, and the planned delays are played against the
 // arrivals. Pure; the live party runs the chosen mode through the real helper instead.
 
-import { AcousticPlanner, type AcousticStatus, type AlignmentState, type PlannerOptions } from 'projx-node-helper/spatial';
+import { AcousticPlanner, type AcousticStatus, type AlignmentState, type ChannelLayout, type ChannelMix, type HostSides, type PlannerOptions } from 'projx-node-helper/spatial';
 import type { CalibrationReport } from '../calibration/run.ts';
 import { arrivalObservations, capabilitiesOf, deliveryWindow } from '../party/alignment.ts';
 import { firstArrival } from '../calibration/run.ts';
@@ -118,6 +118,8 @@ export interface InProcessPlan {
   delays: Map<string, number>;
   /** Planned band gains per member (dB, null muted). */
   gains: Map<string, Array<number | null>>;
+  /** Channel mixes of a stereo or surround program (PROTOCOL §11.3); a member without one plays the downmix. */
+  mixes: Map<string, ChannelMix>;
   status: AcousticStatus;
   /** The party level the planner regulated to (PROTOCOL §9.4 step 10), dB SPL per band; null when it regulated nothing. */
   partyLevelDb: number | null;
@@ -126,7 +128,8 @@ export interface InProcessPlan {
 /**
  * Delivers and plans the party's phones in process, as the helper would: `report`'s observations, the
  * PA as host, the floor reference as a listener, and each phone's window from its delivery bound.
- * `plannerOptions` overrides the helper's defaults (`equalize: false` plans delays only).
+ * `plannerOptions` overrides the helper's defaults (`equalize: false` plans delays only). `channels`: the
+ * host's program layout and each phone's times from its two sides (PROTOCOL §11.2).
  */
 export function planInProcess(
   scene: Scene,
@@ -135,6 +138,7 @@ export function planInProcess(
   mode: DeliveryMode,
   transport: Transport,
   plannerOptions: Partial<PlannerOptions> = {},
+  channels?: { layout: ChannelLayout; sides: ReadonlyMap<string, HostSides> },
 ): InProcessPlan {
   const pa = scene.devices.find((device) => device.kind === 'pa');
   const reference = scene.devices.find((device) => device.kind === 'reference');
@@ -155,6 +159,8 @@ export function planInProcess(
       observations: arrivalObservations(report.observations[device.id] ?? [], peerIdOf, pa?.id),
       ...(report.hostInaudible?.includes(device.id) ? { hostInaudible: true } : {}),
       ...(report.bandLevelDb?.[device.id] ? { bandLevelDb: report.bandLevelDb[device.id] } : {}),
+      ...(channels && device === pa ? { channelLayout: channels.layout } : {}),
+      ...(channels?.sides.has(device.id) ? { hostSides: channels.sides.get(device.id)! } : {}),
     }, 0);
   }
   const plans = planner.solve(0);
@@ -162,6 +168,8 @@ export function planInProcess(
     run,
     delays: new Map([...plans].map(([id, plan]) => [id, plan.delayNanos / 1e9])),
     gains: new Map([...plans].map(([id, plan]) => [id, [...plan.bandGainDb]])),
+    mixes: new Map([...plans].flatMap(([id, plan]) => (
+      plan.channelGain && plan.channelDelayNanos ? [[id, { gains: plan.channelGain, delaysNanos: plan.channelDelayNanos }] as const] : []))),
     status: planner.status(),
     partyLevelDb: planner.partyLevelDb,
   };

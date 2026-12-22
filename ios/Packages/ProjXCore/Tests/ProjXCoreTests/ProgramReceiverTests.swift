@@ -181,6 +181,25 @@ struct ProgramReceiverTests {
                                            paOutputLatencyNanos: 5_000_000) == DeliveryWindowEstimator.maxDelayNanos)
     }
 
+    @Test func theChannelMixerHoldMovesTheDeadlineAndTheWindow() throws {
+        let stereo = try #require(ProgramStream.parse(
+            ["epoch": 7, "firstSequence": "98", "opusHead": "4f707573486561640102380180bb0000000000"]
+        ))
+        var receiver = try #require(ProgramReceiver.start(stream: stereo, firstSequence: 100))
+        let offered = receiver.offer(datagram(7, 100), arrivalLocalNanos: 2_030_000_000, clockAtReceipt: clock)
+        #expect(offered)
+        // As in mono with the same header, 20 ms earlier (§11.4).
+        let pending = receiver.beginDecode()
+        let slot = try #require(pending)
+        let onTime = receiver.finishDecode(slot, decoded: true, clock: clock, playableDelayNanos: 20_000_000,
+                                           outputLatencyNanos: 10_000_000, earliestSubmitNanos: 2_083_500_000)
+        #expect(onTime == ProgramPlaybackDecision(action: .fadeIn, submitTimeNanos: 2_083_500_000))
+        let finalized = receiver.finalizeDeliverySlot(sequence: 100)
+        #expect(finalized)
+        #expect(receiver.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: 2_000_000,
+                                           paOutputLatencyNanos: 5_000_000) == 83_500_000)
+    }
+
     @Test func codecDelayNeverWrapsAnEarlyPresentation() throws {
         let delayed = try #require(ProgramStream.parse(
             ["epoch": 7, "firstSequence": "0", "opusHead": "4f707573486561640101380180bb0000000000"]

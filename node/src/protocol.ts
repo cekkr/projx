@@ -52,12 +52,15 @@ export interface PeerSummary {
 export interface ProgramStream {
   epoch: number;
   firstSequence: string;
+  /** Mono or stereo. A surround epoch announces the header its three stereo packets share. */
   opusHead: string;
+  /** Present only for surround (§11.1); otherwise the header's channel count gives the layout. */
+  layout?: 'surround';
 }
 
 export type ServerMessage =
   | { type: 'welcome'; peerId: string; protocolVersion: number }
-  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind; speakerState?: true; programStream?: true }
+  | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind; speakerState?: true; programStream?: true; channelLayouts?: true }
   | { type: 'session.joined'; sessionCode: string; peerId: string; hostPeerId: string }
   | { type: 'session.peers'; sessionCode: string; peers: PeerSummary[] }
   | { type: 'session.left'; sessionCode: string }
@@ -165,16 +168,17 @@ export function parseClientMessage(text: string): ParseResult {
 
 export function parseProgramStream(value: unknown): ProgramStream | undefined {
   if (!isObject(value)) return undefined;
-  const { epoch, firstSequence, opusHead } = value;
+  const { epoch, firstSequence, opusHead, layout } = value;
   if (typeof epoch !== 'number' || !Number.isInteger(epoch) || epoch < 1 || epoch > 0xffff_ffff) return undefined;
   if (typeof firstSequence !== 'string' || firstSequence.length > 19 || !/^[0-9]+$/.test(firstSequence)) return undefined;
   const sequence = BigInt(firstSequence);
   if (sequence > 0x7fff_ffff_ffff_ffffn || sequence.toString() !== firstSequence) return undefined;
-  // Magic, version 1 and mono, then pre-skip and input rate, then zero gain and mapping family 0.
-  if (typeof opusHead !== 'string' || opusHead.length !== 38 || !/^4f707573486561640101[0-9a-f]{12}000000$/.test(opusHead)) {
+  // Magic, version 1 and one or two channels, then pre-skip and input rate, then zero gain and mapping family 0.
+  if (typeof opusHead !== 'string' || opusHead.length !== 38 || !/^4f7075734865616401(01|02)[0-9a-f]{12}000000$/.test(opusHead)) {
     return undefined;
   }
-  return { epoch, firstSequence, opusHead };
+  if (layout === undefined) return { epoch, firstSequence, opusHead };
+  return layout === 'surround' && opusHead.slice(18, 20) === '02' ? { epoch, firstSequence, opusHead, layout } : undefined;
 }
 
 export function isSessionCode(code: string): boolean {

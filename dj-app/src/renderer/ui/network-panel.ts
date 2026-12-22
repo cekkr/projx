@@ -3,6 +3,13 @@ import type { PartyStatus } from '../../shared/ipc.ts';
 import { h } from './dom.ts';
 import { partyNetwork } from './network-model.ts';
 
+/** A speaker's share of each channel of a stereo or surround program, as planned (docs/PROTOCOL.md §11.3). */
+export function describeChannels(gains: readonly number[] | undefined): string {
+  if (!gains) return '';
+  const labels = gains.length === 2 ? ['Left', 'Right'] : ['Left', 'Right', 'Centre', 'Bass (LFE)', 'Surround left', 'Surround right'];
+  return `\nLast planned music channels:\n${gains.map((gain, channel) => `${labels[channel]}: ${Math.round(gain * 100)}%`).join('\n')}`;
+}
+
 export function renderNetwork() {
   let current: PartyStatus | undefined;
   let selected = 'helper';
@@ -59,7 +66,7 @@ export function renderNetwork() {
     const bandLabels = ['40–120 Hz', '120–300 Hz', '300–800 Hz', '800 Hz–2 kHz', '2–5 kHz', '5–16 kHz'];
     const equalization = gains ? `\nLast planned band gains${alignment.equalized ? ' · equalized' : ''}:\n${gains.map((gain, band) => `${bandLabels[band]}: ${gain === null ? 'muted' : `${gain.toFixed(1)} dB`}`).join('\n')}` : '';
     details.textContent = peer
-      ? `${peer.name || peer.role}\n${peer.peerId}\nConnected through the helper\nAlignment: ${alignment && ['aligned', 'wavefront', 'relay'].includes(alignment.state) && alignment.ackedVersion < alignment.planVersion ? 'plan awaiting acknowledgement' : alignment?.state ?? 'waiting for measurement'}${alignment?.reason ? ` (${alignment.reason.replaceAll('_', ' ')})` : ''}${equalization}`
+      ? `${peer.name || peer.role}\n${peer.peerId}\nConnected through the helper\nAlignment: ${alignment && ['aligned', 'wavefront', 'relay'].includes(alignment.state) && alignment.ackedVersion < alignment.planVersion ? 'plan awaiting acknowledgement' : alignment?.state ?? 'waiting for measurement'}${alignment?.reason ? ` (${alignment.reason.replaceAll('_', ' ')})` : ''}${equalization}${describeChannels(alignment?.channelGain)}`
       : `${status.mode?.kind === 'remote' ? 'Remote helper' : 'Embedded LAN helper'}\n${status.helperUrl ?? ''}\nPlanner: ${status.alignment?.planner === 'host' ? 'this computer' : 'helper'}`;
   }
   return { element, update };

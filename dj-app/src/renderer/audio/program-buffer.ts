@@ -1,6 +1,7 @@
-// A single AudioWorklet producer and a single encoder worker consumer share complete mono frames.
+// A single AudioWorklet producer and a single encoder worker consumer share complete frames, one plane per channel.
+import type { ProgramLayout } from '../../shared/program-layout.ts';
+
 export const PROGRAM_FRAME_US = 10_000;
-export const PROGRAM_BITRATE = 64_000;
 const SLOTS = 8;
 /** Complete frames the buffer holds before the writer drops whole frames. */
 export const PROGRAM_BUFFER_CAPACITY = SLOTS - 1;
@@ -9,6 +10,7 @@ const WRITE = 1;
 
 export interface ProgramBuffer {
   framesPerPacket: number;
+  channels: number;
   cursors: SharedArrayBuffer;
   sequences: SharedArrayBuffer;
   samples: SharedArrayBuffer;
@@ -18,7 +20,9 @@ export interface ProgramBuffer {
 export interface OpusStreamConfig {
   codec: 'opus';
   sampleRate: number;
-  numberOfChannels: 1;
+  /** The program's layout. For surround the header describes each of the three stereo streams. */
+  layout: ProgramLayout;
+  numberOfChannels: 1 | 2;
   description: Uint8Array<ArrayBuffer>;
 }
 
@@ -26,22 +30,24 @@ export type ProgramEncoderMessage =
   | { type: 'packet'; sequence: number; payload: Uint8Array<ArrayBuffer>; decoderConfig?: OpusStreamConfig }
   | { type: 'error'; message: string };
 
-export function createProgramBuffer(sampleRate: number): ProgramBuffer {
+export function createProgramBuffer(sampleRate: number, channels: number): ProgramBuffer {
   const framesPerPacket = sampleRate * PROGRAM_FRAME_US / 1_000_000;
   if (!Number.isSafeInteger(framesPerPacket) || framesPerPacket <= 0) {
     throw new Error('The PA sample rate cannot be divided into 10 ms frames');
   }
   return {
     framesPerPacket,
+    channels,
     cursors: new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
     sequences: new SharedArrayBuffer(SLOTS * Float64Array.BYTES_PER_ELEMENT),
-    samples: new SharedArrayBuffer(SLOTS * framesPerPacket * Float32Array.BYTES_PER_ELEMENT),
+    samples: new SharedArrayBuffer(SLOTS * framesPerPacket * channels * Float32Array.BYTES_PER_ELEMENT),
     packetsInFlight: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
   };
 }
 
 export class ProgramBufferWriter {
   readonly #framesPerPacket: number;
+  readonly #channels: number;
   readonly #cursors: Int32Array;
   readonly #sequences: Float64Array;
   readonly #samples: Float32Array;
@@ -50,13 +56,14 @@ export class ProgramBufferWriter {
 
   constructor(buffer: ProgramBuffer) {
     this.#framesPerPacket = buffer.framesPerPacket;
+    this.#channels = buffer.channels;
     this.#cursors = new Int32Array(buffer.cursors);
     this.#sequences = new Float64Array(buffer.sequences);
     this.#samples = new Float32Array(buffer.samples);
   }
 
-  /** Rendering-thread path. Start and stop writing only on the context's 10 ms boundaries. */
-  write(input: Float32Array | undefined, firstFrame: number, frameCount: number): void {
+  /** Rendering-thread path: one array per channel, missing ones silent. Frames start on the context's 10 ms boundaries. */
+  write(input: readonly Float32Array[] | undefined, firstFrame: number, frameCount: number): void {
     const size = this.#framesPerPacket;
     if (firstFrame !== this.#nextFrame) this.#slot = -1;
     this.#nextFrame = firstFrame + frameCount;
@@ -69,8 +76,11 @@ export class ProgramBufferWriter {
       }
       const count = Math.min(size - offset, frameCount - consumed);
       if (this.#slot !== -1) {
-        const start = this.#slot * size + offset;
-        for (let i = 0; i < count; i++) this.#samples[start + i] = input?.[consumed + i] ?? 0;
+        for (let channel = 0; channel < this.#channels; channel++) {
+          const plane = input?.[channel];
+          const start = (this.#slot * this.#channels + channel) * size + offset;
+          for (let i = 0; i < count; i++) this.#samples[start + i] = plane?.[consumed + i] ?? 0;
+        }
         if (offset + count === size) {
           this.#sequences[this.#slot] = Math.floor(frame / size);
           Atomics.store(this.#cursors, WRITE, (this.#slot + 1) % SLOTS);
@@ -92,11 +102,12 @@ export class ProgramBufferReader {
     this.#cursors = new Int32Array(buffer.cursors);
     this.#sequences = new Float64Array(buffer.sequences);
     this.#samples = Array.from({ length: SLOTS }, (_, slot) => new Float32Array(
-      buffer.samples, slot * buffer.framesPerPacket * Float32Array.BYTES_PER_ELEMENT, buffer.framesPerPacket,
+      buffer.samples, slot * buffer.framesPerPacket * buffer.channels * Float32Array.BYTES_PER_ELEMENT,
+      buffer.framesPerPacket * buffer.channels,
     ));
   }
 
-  /** The samples belong to the reader until the synchronous callback returns. */
+  /** The channels follow one another. The samples belong to the reader until the synchronous callback returns. */
   read(consume: (sequence: number, samples: Float32Array<SharedArrayBuffer>) => void): boolean {
     const read = Atomics.load(this.#cursors, READ);
     if (read === Atomics.load(this.#cursors, WRITE)) return false;

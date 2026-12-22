@@ -5,6 +5,7 @@ public struct ProgramStream: Sendable, Equatable {
     public let epoch: UInt32
     public let firstSequence: Int64
     public let opusHead: String
+    public let layout: ProgramLayout
 
     static func parse(_ fields: [String: Any]) -> Self? {
         guard let wireEpoch = SpeakerPlan.integer(fields["epoch"]),
@@ -12,9 +13,15 @@ public struct ProgramStream: Sendable, Equatable {
               let wireSequence = fields["firstSequence"] as? String, wireSequence.utf8.count <= 19,
               let firstSequence = Int64(wireSequence), firstSequence >= 0, String(firstSequence) == wireSequence,
               let opusHead = fields["opusHead"] as? String, opusHead.utf8.count == 38,
-              opusHead.wholeMatch(of: /4f707573486561640101[0-9a-f]{12}000000/) != nil
+              opusHead.wholeMatch(of: /4f7075734865616401(01|02)[0-9a-f]{12}000000/) != nil
         else { return nil }
-        return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead)
+        let coded: ProgramLayout = opusHead.dropFirst(18).hasPrefix("02") ? .stereo : .mono
+        guard let wireLayout = fields["layout"] else {
+            return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead, layout: coded)
+        }
+        // Three stereo packets per slot share one header (§11.1).
+        guard wireLayout as? String == ProgramLayout.surround.rawValue, coded == .stereo else { return nil }
+        return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead, layout: .surround)
     }
 
     /// The header's pre-skip in 48 kHz samples: the encoder's algorithmic delay (PROTOCOL §10.4).
@@ -32,6 +39,9 @@ public struct ProgramStream: Sendable, Equatable {
     /// Pre-skip at 48 kHz in nanoseconds, rounded half away from zero.
     public var codecDelayNanos: Int64 { (Int64(preSkip) * 1_000_000_000 + 24_000) / 48_000 }
 
+    /// Codec delay plus the channel mixer's hold: how early a slot's output leaves the decode path (§11.4).
+    var decodeLeadNanos: Int64 { codecDelayNanos + layout.mixerLeadNanos }
+
     /// Late joiners may start at a later slot of the same epoch.
     public func makeBuffer(startingAt sequence: Int64) -> ProgramDatagramBuffer? {
         guard sequence >= firstSequence else { return nil }
@@ -39,7 +49,7 @@ public struct ProgramStream: Sendable, Equatable {
     }
 }
 
-/// One raw Opus frame and its two reference-clock positions (PROTOCOL §10.4).
+/// One slot's raw Opus payload (§11.1) and its two reference-clock positions (PROTOCOL §10.4).
 public struct ProgramDatagram: Sendable, Equatable {
     private static let format: UInt32 = 0x5058_4101
     private static let headerBytes = 32

@@ -11,6 +11,7 @@ enum class PlanRejection(val wireName: String) {
     UNSUPPORTED_BAND("unsupported_band"),
     UNSAFE_GAIN("unsafe_gain"),
     BAND_DELAY("band_delay"),
+    CHANNEL_MIX("channel_mix"),
 }
 
 /** Ranges of spatial-alignment message fields. See `docs/PROTOCOL.md` §9.3 and §9.5. */
@@ -76,6 +77,8 @@ data class SpeakerPlan(
     val version: Long,
     val delayNanos: Long,
     val bands: BandControls,
+    /** What to play of a stereo or surround program (§11.3); `null` plays the downmix. */
+    val channelMix: ChannelMix? = null,
 ) {
     companion object {
         /** Decodes an untrusted `acoustic.plan` message; `null` when it is malformed (`bad_plan`). */
@@ -92,7 +95,23 @@ data class SpeakerPlan(
             val delays = delayValues.map { value ->
                 jsonInteger(value)?.takeIf { abs(it) <= AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS } ?: return null
             }
-            return SpeakerPlan(version, delay, BandControls(gains, delays))
+            val mix = if (fields.containsKey("channelGain") || fields.containsKey("channelDelayNanos")) {
+                parseChannelMix(fields["channelGain"], fields["channelDelayNanos"]) ?: return null
+            } else {
+                null
+            }
+            return SpeakerPlan(version, delay, BandControls(gains, delays), mix)
+        }
+
+        private fun parseChannelMix(gains: Any?, delays: Any?): ChannelMix? {
+            if (gains !is List<*> || delays !is List<*> || gains.size != delays.size) return null
+            if (gains.size != ProgramLayout.STEREO.channelCount && gains.size != ProgramLayout.SURROUND.channelCount) return null
+            return ChannelMix(
+                gains.map { jsonNumber(it) ?: return null },
+                delays.map { value ->
+                    jsonInteger(value)?.takeIf { abs(it) <= AcousticLimits.MAX_DELAY_MAGNITUDE_NANOS } ?: return null
+                },
+            )
         }
 
         /** The plan version of a message, if readable, so even a malformed plan can be acknowledged. */
@@ -145,7 +164,8 @@ object PlanAcceptance {
         ) {
             return PlanRejection.OUT_OF_WINDOW
         }
-        return plan.bands.violation(capabilities.supportedBands, capabilities.maxBandSpreadNanos)
+        plan.bands.violation(capabilities.supportedBands, capabilities.maxBandSpreadNanos)?.let { return it }
+        return if (plan.channelMix?.isSafe == false) PlanRejection.CHANNEL_MIX else null
     }
 
     /**
@@ -214,6 +234,11 @@ data class AcousticReport(
      * the planner regulate levels per band (`docs/PROTOCOL.md` §9.4 step 10). Sent only when given.
      */
     val bandLevelDb: List<Double?>? = null,
+    /**
+     * Arrivals from the two sides of the stage (§11.2). Sent only when given; it says this device can play a
+     * channel mix.
+     */
+    val hostSides: HostSides? = null,
 ) {
     init {
         require(observations.size <= AcousticLimits.MAX_OBSERVATIONS) { "too many observations" }
@@ -245,6 +270,15 @@ data class AcousticReport(
             },
         ) + (if (hostInaudible) mapOf("hostInaudible" to true) else emptyMap()) +
             (if (bandLevelDb != null) mapOf("bandLevelDb" to bandLevelDb) else emptyMap()) +
+            (
+                hostSides?.let {
+                    mapOf(
+                        "hostSides" to mapOf(
+                            "leftNanos" to it.leftNanos, "rightNanos" to it.rightNanos, "sigmaNanos" to it.sigmaNanos,
+                        ),
+                    )
+                } ?: emptyMap()
+            ) +
             (
                 capabilities.bandLimited?.let {
                     mapOf("bandLimited" to mapOf("bands" to it.bands, "minNanos" to it.minDelayNanos))

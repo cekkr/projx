@@ -22,6 +22,10 @@
 // takes the lighter, band-limited one it offers (`bandLimited`) before it is `late`.
 
 import { BAND_COUNT, MINIMUM_BAND_GAIN_DB, neutralBandControls, roundHalfAwayFromZero } from './bands.ts';
+import {
+  assignChannels, channelDelays, downmix, fitStageWidth, placeMembers, sameMix,
+  type ChannelLayout, type ChannelMix, type ChannelSource, type MemberDistance,
+} from './channels.ts';
 import { solveDifferenceGraph, type GraphNode, type GraphRow, type GraphSolution } from './graph.ts';
 import { edgeEchoGuard, quantileOf, regulateLevels, type EdgePoint, type LevelPoint } from './levels.ts';
 import type { AcousticAck, AcousticReport, BandLimitedWindow, SpeakerPlan } from './messages.ts';
@@ -57,6 +61,8 @@ export interface SpeakerAlignment {
   reason: string | null;
   /** Planned on its band-limited program (§10.7): only its `bandLimited` bands play. Absent: false. */
   bandLimited?: boolean;
+  /** Last plan's channel gains (§11.3); absent when it plays the downmix. */
+  channelGain?: number[];
 }
 
 /** The `acoustic.status` body (docs/PROTOCOL.md §6). */
@@ -203,6 +209,11 @@ export interface PlannerOptions {
   hostLookaheadCoverage: number;
   /** The host's delay comes down only when that frees at least this much (it rises at once). */
   hostLookaheadDeadbandNanos: number;
+  /**
+   * The channel field (§11): with a host whose program is stereo or surround, every speaker that times
+   * the host's two sides gets a channel mix. Off: every speaker plays the downmix.
+   */
+  channels: boolean;
   transition: TransitionLimits;
 }
 
@@ -248,6 +259,7 @@ export const DEFAULT_PLANNER_OPTIONS: Readonly<PlannerOptions> = {
   hostLookahead: true,
   hostLookaheadCoverage: 0.9,
   hostLookaheadDeadbandNanos: 20_000_000,
+  channels: true,
   transition: DEFAULT_TRANSITION_LIMITS,
 };
 
@@ -693,13 +705,19 @@ export class AcousticPlanner {
     this.#partyLevelDb = partyLevel ?? null;
     const effective: Gains = partyLevel === undefined ? gains
       : this.#regulated(participants, all, gains, unplanned, thinned, attenuable, partyLevel, solution.componentOf, delays, planned);
+    // The channel field (step 11), last: it moves no delay and no band gain.
+    const channels = options.channels ? this.#channels(participants, all, effective, planned) : new Map<number, ChannelMix>();
     const publish: Array<[Member, Omit<SpeakerPlan, 'version'>]> = [];
     for (const [index, delayNanos] of planned) {
       const member = participants[index]!;
       const controls = neutralBandControls(member.report!.bands);
       const linear = effective[index]!;
       const bandGainDb = controls.gainsDb.map((gain, band) => (gain === null ? null : gainDb(linear[band]!)));
-      const entry = { delayNanos, bandGainDb, bandDelayNanos: [...controls.delaysNanos] };
+      const mix = channels.get(index);
+      const entry = {
+        delayNanos, bandGainDb, bandDelayNanos: [...controls.delaysNanos],
+        ...(mix ? { channelGain: mix.gains, channelDelayNanos: mix.delaysNanos } : {}),
+      };
       if (!member.plan || !sameEntry(member.plan, entry)) {
         publish.push([member, entry]);
       }
@@ -736,6 +754,7 @@ export class AcousticPlanner {
         ackedVersion: member.ackedVersion,
         reason: rejected ? member.rejection!.reason : null,
         ...(member.limited && member.plan ? { bandLimited: true } : {}),
+        ...(member.plan?.channelGain ? { channelGain: [...member.plan.channelGain] } : {}),
       };
     });
     // A late speaker is expected (the live zone around the host, §10.2), not trouble.
@@ -746,6 +765,83 @@ export class AcousticPlanner {
       maxArrivalSpreadNanos: this.#maxArrivalSpread,
       speakers,
     };
+  }
+
+  /**
+   * The channel field (§11): places the members that time the host's two sides in the stage's frame,
+   * chooses each one's channel gains, and offsets its channels onto their own fronts. Speakers without
+   * a usable place still get their offsets, with the downmix's gains.
+   */
+  #channels(
+    participants: readonly Member[], all: readonly Observation[], gains: Gains,
+    planned: ReadonlyMap<number, number>,
+  ): Map<number, ChannelMix> {
+    const result = new Map<number, ChannelMix>();
+    const hostIndex = participants.findIndex((member) => member.role === 'host');
+    const layout: ChannelLayout = participants[hostIndex]?.report?.channelLayout ?? 'mono';
+    if (layout === 'mono') return result;
+    const sidesOf = participants.map((member) => (member.role === 'speaker' ? member.report!.hostSides : undefined));
+
+    // The stage's width from the members' distances to each other, one per pair.
+    const distances = new Map<string, MemberDistance & { sigmaNanos: number }>();
+    // Each loudspeaker's energy at 1 m in the middle bands, from every microphone that levels it.
+    const power = participants.map((): number[] => []);
+    const hostPower: number[] = [];
+    const own = participants.map(() => 0);
+    for (const { emitter, reporter, band, propagationNanos, sigmaNanos, relevance } of all) {
+      const distanceM = (propagationNanos * NOMINAL_SPEED_OF_SOUND) / 1e9;
+      if (emitter !== reporter && sidesOf[emitter] && sidesOf[reporter]) {
+        const [a, b] = emitter < reporter ? [emitter, reporter] : [reporter, emitter];
+        const known = distances.get(`${a}:${b}`);
+        if (!known || sigmaNanos < known.sigmaNanos) distances.set(`${a}:${b}`, { a, b, distanceM, sigmaNanos });
+      }
+      const reference = participants[reporter]!.report!.bandLevelDb?.[band];
+      if (typeof reference !== 'number' || band < 2 || band > 4) continue;
+      const energy = 10 ** (reference / 10) * relevance ** 2 * Math.max(0.3, distanceM) ** 2;
+      if (emitter === hostIndex) hostPower.push(energy);
+      else if (emitter === reporter) {
+        power[emitter]!.push(energy);
+        own[emitter]! += energy * gains[emitter]![band]! ** 2;
+      }
+    }
+    const pairs = [...distances.values()];
+    const stageM = fitStageWidth(sidesOf, pairs);
+    const places = placeMembers(sidesOf, pairs, stageM);
+
+    const placed: number[] = [];
+    const typical = quantileOf(power.flat(), 0.5) ?? 1;
+    const sources: ChannelSource[] = [];
+    for (const index of [...planned.keys()].sort((a, b) => a - b)) {
+      const place = places[index];
+      if (!place) continue;
+      const member = participants[index]!;
+      placed.push(index);
+      sources.push({
+        ...place,
+        // Unlevelled: a typical loudspeaker under this plan's gains.
+        power: (power[index]!.length > 0 ? own[index]! / power[index]!.length : typical * (gains[index]!.slice(2, 5).reduce((sum, gain) => sum + gain * gain, 0) / 3)) || typical * 1e-6,
+        previous: member.plan?.channelGain,
+        fixed: member.limited,
+      });
+    }
+    const mixes = assignChannels(layout, sources, { power: (quantileOf(hostPower, 0.5) ?? typical) / 2, stageM });
+    const mixOf = new Map(placed.map((index, at) => [index, mixes[at]!]));
+    const neutral = downmix(layout);
+    for (const index of planned.keys()) {
+      const sides = sidesOf[index];
+      const member = participants[index]!;
+      if (!sides || member.limited) continue;
+      const mix = mixOf.get(index) ?? neutral;
+      // A side difference too uncertain to verify moves nothing.
+      let delaysNanos = channelDelays(layout, sides.sigmaNanos <= this.#options.toleranceNanos ? sides : { ...sides, rightNanos: sides.leftNanos });
+      const previous = member.plan?.channelDelayNanos;
+      if (previous?.length === delaysNanos.length && previous.every((delay, channel) => Math.abs(delay - delaysNanos[channel]!) < this.#options.deadbandNanos)) {
+        delaysNanos = [...previous];
+      }
+      if (sameMix(mix, neutral) && delaysNanos.every((delay) => delay === 0)) continue;
+      result.set(index, { gains: [...mix], delaysNanos });
+    }
+    return result;
   }
 
   #markDirty(nowNanos: number): void {
@@ -1788,6 +1884,12 @@ function sameEntry(plan: SpeakerPlan, entry: Omit<SpeakerPlan, 'version'>): bool
   return (
     plan.delayNanos === entry.delayNanos &&
     plan.bandGainDb.every((gain, band) => gain === entry.bandGainDb[band]) &&
-    plan.bandDelayNanos.every((delay, band) => delay === entry.bandDelayNanos[band])
+    plan.bandDelayNanos.every((delay, band) => delay === entry.bandDelayNanos[band]) &&
+    sameNumbers(plan.channelGain, entry.channelGain) &&
+    sameNumbers(plan.channelDelayNanos, entry.channelDelayNanos)
   );
+}
+
+function sameNumbers(a: readonly number[] | undefined, b: readonly number[] | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.length === b.length && a.every((value, index) => value === b[index]));
 }

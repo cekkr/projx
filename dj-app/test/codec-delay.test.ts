@@ -35,15 +35,17 @@ test('announces the measured delay, never less than the header, and rejects impl
   assert.throws(() => announcedPreSkip(312, { lagSamples: Number.NaN, correlation: Number.NaN }), /poorly/);
 });
 
-test('rewrites only the pre-skip of a mono OpusHead', () => {
+test('rewrites only the pre-skip of a mono or stereo OpusHead', () => {
   assert.equal(opusPreSkip(HEADER_44K1), 312);
   const patched = withPreSkip(HEADER_44K1, 347);
   assert.equal(Buffer.from(patched).toString('hex'), '4f7075734865616401015b0144ac0000000000');
   assert.equal(opusPreSkip(patched), 347);
   assert.equal(opusPreSkip(HEADER_44K1), 312, 'the original header is unchanged');
   assert.throws(() => withPreSkip(HEADER_44K1, 65_536), RangeError);
-  assert.throws(() => opusPreSkip(HEADER_44K1.subarray(0, 18)), /mono OpusHead/);
+  assert.throws(() => opusPreSkip(HEADER_44K1.subarray(0, 18)), /mono or stereo OpusHead/);
   const stereo = HEADER_44K1.slice();
   stereo[9] = 2;
-  assert.throws(() => opusPreSkip(stereo), /mono OpusHead/);
+  assert.equal(opusPreSkip(stereo), 312);
+  stereo[9] = 6;
+  assert.throws(() => opusPreSkip(stereo), /mono or stereo OpusHead/);
 });

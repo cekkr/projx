@@ -151,7 +151,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           acousticPlanner.addMember(peerId, 'host');
           planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '', status: null });
         }
-        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner, speakerState: true, programStream: true });
+        send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner, speakerState: true, programStream: true, channelLayouts: true });
         broadcastPeers(result.session);
         return;
       }

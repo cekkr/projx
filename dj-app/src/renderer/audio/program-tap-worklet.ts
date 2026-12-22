@@ -9,7 +9,7 @@ class ProgramTap extends AudioWorkletProcessor {
   }
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-    this.#writer.write(inputs[0]?.[0], currentFrame, outputs[0]![0]!.length);
+    this.#writer.write(inputs[0], currentFrame, outputs[0]![0]!.length);
     // Leave the output silent. It only keeps the tap connected to the rendering graph.
     return true;
   }

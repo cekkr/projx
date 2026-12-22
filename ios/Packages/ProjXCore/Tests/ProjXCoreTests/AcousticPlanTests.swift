@@ -150,6 +150,14 @@ struct AcousticPlanTests {
         #expect(AcousticReport(capabilities: capabilities, observations: []).message["bandLevelDb"] == nil)
     }
 
+    @Test func reportCarriesTheHostSidesOnlyWhenMeasured() throws {
+        let capabilities = SpeakerCapabilities(minDelayNanos: 0, maxDelayNanos: 1, supportedBands: Array(repeating: true, count: 6))
+        #expect(AcousticReport(capabilities: capabilities, observations: []).message["hostSides"] == nil)
+        let sides = HostSides(leftNanos: 291_000_000, rightNanos: 294_000_000, sigmaNanos: 40_000)
+        let message = AcousticReport(capabilities: capabilities, observations: [], hostSides: sides).message
+        #expect(message["hostSides"] as? [String: Int64] == ["leftNanos": 291_000_000, "rightNanos": 294_000_000, "sigmaNanos": 40_000])
+    }
+
     @Test func reportCarriesTheBandLimitedProgramOnlyWhenOffered() throws {
         let capabilities = SpeakerCapabilities(
             minDelayNanos: 400 * ms,

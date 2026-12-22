@@ -130,6 +130,26 @@ class ProgramReceiverTest {
     }
 
     @Test
+    fun theChannelMixerHoldMovesTheDeadlineAndTheWindow() {
+        val stereo = requireNotNull(ProgramStream.parse(mapOf(
+            "epoch" to 7, "firstSequence" to "98", "opusHead" to "4f707573486561640102380180bb0000000000",
+        )))
+        val receiver = requireNotNull(ProgramReceiver.start(stereo, firstSequence = 100))
+        assertTrue(receiver.offer(datagram(7, 100), 2_030_000_000, clock))
+        // As in mono with the same header, 20 ms earlier (§11.4).
+        val onTime = requireNotNull(receiver.finishDecode(
+            requireNotNull(receiver.beginDecode()), decoded = true, clock = clock, playableDelayNanos = 20_000_000,
+            outputLatencyNanos = 10_000_000, earliestSubmitNanos = 2_083_500_000,
+        ))
+        assertEquals(PlaybackGapAction.FADE_IN, onTime.action)
+        assertEquals(2_083_500_000L, onTime.submitTimeNanos)
+        assertTrue(receiver.finalizeDeliverySlot(100))
+        assertEquals(83_500_000L, receiver.minimumDelayNanos(
+            outputLatencyNanos = 10_000_000, decodeNanos = 2_000_000, paOutputLatencyNanos = 5_000_000,
+        ))
+    }
+
+    @Test
     fun codecDelayMovesTheDeadlineAndTheWindow() {
         val delayed = requireNotNull(ProgramStream.parse(mapOf(
             "epoch" to 7, "firstSequence" to "98", "opusHead" to "4f707573486561640101380180bb0000000000",

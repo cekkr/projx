@@ -3444,3 +3444,42 @@ Five rules came out of building it, and are now part of §59.7 as prototyped:
 - **Where a horizon may run** when the host's bass carries everywhere (the countryside's 124 dB PA): cut far speakers' bass, or accept a longer budget there.
 - **What the planner knows.** It cannot mask what no microphone hears. Calibration ranges guests' loudspeakers to about 150 m (the simulator's oracle), while a PA top carries a kilometre. Timing them from the program, as the PA is timed (§57.5), would extend the graph.
 - **Groups of friends** (§51.5) are loops shorter than the fusion window. Under $K$ they do not echo; they comb, so the group decision stays a matter of level.
+
+## 60. Stereo and surround over a crowd of single loudspeakers
+
+Adopted normatively in [`PROTOCOL.md` §11](PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned). This section says why it is built that way, and what it cannot do.
+
+### 60.1 What a listener needs
+
+A stereo system places a sound between two loudspeakers for one listener in the middle. A party has no middle. What can hold for everyone is weaker, and it is what matters most:
+
+1. every channel is audible (nobody loses the guitar that is panned right);
+2. the channels come from different directions, in the layout's order (left from the left);
+3. each channel still arrives once, on its appointment (§56).
+
+Localization in a dense field of many loudspeakers follows the energy vector of each channel (Gerzon): $\mathbf e_c=\sum_i E_{ci}\,\mathbf u_i/\sum_i E_{ci}$, with $E_{ci}=m_{ci}^2P_i/d_i^2$ and $\mathbf u_i$ the direction towards speaker $i$. For stereo the image is $\tfrac12(\mathbf e_R-\mathbf e_L)\cdot\hat{\mathbf r}$, with $\hat{\mathbf r}$ the listener's right.
+
+### 60.2 Why it is bounded
+
+Put speakers on a line across the audience, each leaning by $s_i\in[-1,1]$ (−1 all left, +1 all right). Midway between neighbours $i$ and $i+1$ the image is proportional to $s_{i+1}-s_i$. Summed along the line it telescopes to $s_n-s_1\le2$: the image is a budget shared by the whole row, however many speakers stand in it. A row of $n$ speakers can give each gap at most $2/(n-1)$.
+
+This is §59.4's echo conservation again, in space instead of time. A strong image somewhere (L beside R) must be paid back by a mirrored gap next to it (R beside L). Alternating speakers does exactly that, and mirrors about as many listeners as it serves. A side split spends the whole budget on one gap, in the middle, and leaves everyone else with a single channel.
+
+Depth is what saves it. Speakers in different rows, and of different power, are not on one line, and the stage itself plays true stereo wherever it is heard. The planner looks for those arrangements by descent on the cost, instead of a rule for the whole field. The image it finds is modest. In the simulator's festival, countryside and plain, 5–23 % of the listeners in front of the stage hear stereo in place, 1–15 % hear it mirrored, and at most 2 % miss a channel ([`CHANNEL_EXPERIMENTS.md`](../simulator/CHANNEL_EXPERIMENTS.md)). The rest hear every channel without a clear direction. Splitting the plain by side puts 59 % in place, mirrors 29 % and takes a channel from 83 %.
+
+### 60.3 Two fronts
+
+A stage $B$ wide has two fronts. At bearing $\theta$ off its axis they pass $B\sin\theta/c$ apart: 23 ms at the side of an 8 m stage. A phone on the midpoint is up to half of that off each front, far beyond $\varepsilon_t=1$ ms, and off by a different amount than its neighbours. Offsetting L by $-\delta$ and R by $+\delta$ puts each channel on its own front, and neighbours stay coherent channel by channel. The offset never changes the common delay, so §9's solve is untouched.
+
+### 60.4 Sides without coordinates
+
+Distances between phones fix their arrangement only up to a rotation and a mirror image, and a mirrored party would swap left and right everywhere. The host's two loudspeakers break the symmetry: they are told apart by what they play. Two ranges give each phone's place in the stage's frame, except whether it stands in front of the stage or behind it. A listener behind it faces the other way, so a phone placed on the wrong side leans the wrong way. The distances between phones settle this wherever they link a group to the rest of the party. An isolated group stays ambiguous.
+
+The place across the stage has error $\sigma_x\approx(d/B)\,c\,\sigma_\Delta$: with $B=8$ m and $\sigma_\Delta=50$ µs, 0.2 m at 100 m and 2 m at 1 km. Only the difference of the two times matters, so the clock error between phone and DJ set, the limit of §9, drops out.
+
+### 60.5 Still open
+
+- Whether the modest image is worth its bitrate by ear, against mono with a stereo stage.
+- Precedence. The energy vector ignores that the first copy of a channel draws the image to itself.
+- Phones with two loudspeakers, and guests' stereo loudspeakers, can play an image of their own at close range.
+- Telling the front of the stage from the back for a group that hears nobody else. In the countryside most groups behind the stage are like that.

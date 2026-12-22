@@ -147,6 +147,17 @@ class AcousticPlanTest {
     }
 
     @Test
+    fun reportCarriesTheHostSidesOnlyWhenMeasured() {
+        val capabilities = SpeakerCapabilities(0, 1, List(6) { true })
+        assertEquals(false, AcousticReport(capabilities, emptyList()).message.containsKey("hostSides"))
+        val sides = HostSides(leftNanos = 291 * ms, rightNanos = 294 * ms, sigmaNanos = 40_000)
+        assertEquals(
+            mapOf("leftNanos" to 291 * ms, "rightNanos" to 294 * ms, "sigmaNanos" to 40_000L),
+            AcousticReport(capabilities, emptyList(), hostSides = sides).message["hostSides"],
+        )
+    }
+
+    @Test
     fun reportCarriesTheBandLimitedProgramOnlyWhenOffered() {
         val capabilities = SpeakerCapabilities(
             400 * ms, 2_000 * ms, List(6) { true },

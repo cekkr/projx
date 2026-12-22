@@ -80,6 +80,7 @@ Shared contracts live in [`docs/`](docs). The five JavaScript parts are **npm wo
   - A prototype of adaptive bitrate ([`PROTOCOL.md` §10.6](docs/PROTOCOL.md#106-adaptive-bitrate--planned-simulator-prototype), Planned in product): a ladder of rungs with the same frames, a receiver's controller per phone on a cell, and one rung on the Bluetooth mesh sized to its radios.
   - The simulator scores playback, Sound check and listening freezes against the selected full or band-limited program. It also models uniform wind and linear wind shear, including weak refraction, and compares planner outcomes under reciprocal and directed arrival estimates (P2P §59.6).
   - The simulator trials fixed per-band leaders at relay zone edges and compares their echo and coverage outcomes with level regulation and the edge echo guard. [Relay-zone trial](simulator/AGENTS.md#relay-zone-dominance-trial)
+  - Stereo and 5.1 surround ([`PROTOCOL.md` §11](docs/PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned), P2P §60): the planner shares out the program's channels, so that each speaker plays the whole program and leans towards some of its channels, each on its own front of the stage. The DJ app encodes mono, stereo or surround, and both phone cores and Opus adapters decode and mix it. The simulator measures the field in [`CHANNEL_EXPERIMENTS.md`](simulator/CHANNEL_EXPERIMENTS.md): 94–100 % of listeners in front of the stage hear every channel, but only some of them hear a clear image. Phones do not measure the stage's two sides yet.
 - **Not implemented:** network audio delivery (including the Bluetooth mesh and datagram transport of §10), phone playback, phone app connections to the helper, automatic calibration in the apps (the simulator has a prototype), and ML.
 - Nothing has been released.
 
@@ -232,6 +233,7 @@ Sound is not synchronized to one clock everywhere, and not to one wavefront eith
   - **`hostInaudible`** (optional report boolean, sent only when true): the member correlated the host's program and found it under its noise in every band. `AcousticReport` in both cores, `parseAcousticReport` in the helper.
   - **`bandLevelDb`** (optional report field, sent only when given): six levels in dB SPL (0–160) or nulls, the loudest contributor's level per band at the member's point, so an observation's level is `bandLevelDb[band] + 20·log10(relevance)`. `AcousticReport` in both cores (`minBandLevelDb`/`MIN_BAND_LEVEL_DB` … 160), `parseAcousticReport` in the helper.
   - **Level regulation** (`regulate`, default on; §9.4 step 10), after states and delays, where reports carry band levels: zone edges (each playing speaker's microphone's arrivals referred from `d` to `√(d² + r²)`, `r` half-way to the nearest playing speaker beyond 8 m, 4–40 m), the party level (the median speaker's own zone-edge level in bands 2–3, 50–93 dB), a dead zone of +3/−6 dB, the hearing ceiling of 96 dB per band at microphones (weight 10), spectral weight 0.1 and restraint 0.1, Gauss–Seidel coordinate Newton in dB within [−24 dB, the step-8 gain]; then the step-5 check with the delays chosen (what a cut unmasked comes down with it, or the loudest goes back up). The echo guard at zone edges is an option (off). Owned by `levels.ts` and `planner.ts`; the DJ app runs the same planner.
+- **Channels ([`PROTOCOL.md` §11](docs/PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned)):** layouts `mono`, `stereo` (L, R) and `surround` (L, R, C, LFE, Ls, Rs, as three stereo Opus packets in one datagram). A mix has gains in [0, 1] whose sum is at most 1, so it never exceeds the program's peak. Offsets are at most ±20 ms, and a speaker holds a stereo or surround program 20 ms for them, counted in its window minimum and deadline. Channels change no common delay and no band gain. A plan whose channel count differs from the program's plays the downmix. `hostSides` is two times and an uncertainty, never a place. Owned by `channels.ts` in `projx-node-helper/spatial` and `ChannelMix` in both cores.
 - **Delay budget ([`PROTOCOL.md` §10](docs/PROTOCOL.md#10-delay-budget-live-zone-and-hybrid-delivery--planned-planner-side-implemented), Planned beyond the planner):** host window `{0, 0}`, or `{0, look-ahead}` through projX (§10.7: the DJ app up to 500 ms, the simulator's scenes 300 ms; the booth link serves the DJ zone first, and a band-limited program of §9 bands 0–3 at 24 kbit/s is offered where it is earlier), speaker windows from the delivery bound (99.5 % of arrived frames + 20 ms + output latency + decode − PA latency) to 3 s; the relay field plays speakers at most 1.5 s after the PA unless their bound is later. Frames as datagrams, not TCP, and Bluetooth seed, repair, and offload. Adaptive bitrate (§10.6): rungs share frames and timestamps, so a rung change never moves a delay; each receiver steps down on 10 % missing or 50 ms of median delay rise, up after 5–10 clean windows; the mesh carries one rung. Prototyped in [`simulator/src/transport/`](simulator/src/transport).
 - **Untrusted input never reaches a trap:** core `precondition`/`require` failures are programmer errors. The following validate first:
   - Bridge calls: `BridgeRouter` (distance 0–1000 m, temperature −50 to 60 °C, 1–64 speakers).
@@ -398,7 +400,11 @@ Shared examples of PCM range admission, zero padding, short transfers, elapsed f
 
 ### [`docs/program-opus-vectors.tsv`](docs/program-opus-vectors.tsv)
 
-Shared examples of mono 10 ms Opus packet headers and corresponding loss packets, including multi-frame packets and rejected duration, stereo and incomplete headers.
+Shared examples of mono and stereo 10 ms Opus packet headers and corresponding loss packets, including multi-frame packets and rejected duration, stereo and incomplete headers.
+
+### [`docs/channel-mix-vectors.tsv`](docs/channel-mix-vectors.tsv), [`docs/channel-mixer-vectors.tsv`](docs/channel-mixer-vectors.tsv) and [`docs/surround-payload-vectors.tsv`](docs/surround-payload-vectors.tsv)
+
+Shared §11 fixtures: accepted and rejected channel gains and offsets (helper and both cores), the mixer's output through ramps and gaps (both cores), and the framing of a surround datagram's three packets.
 
 ### [`docs/program-relay-vectors.tsv`](docs/program-relay-vectors.tsv)
 
@@ -779,6 +785,13 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Rule:** send frames as datagrams with sequence numbers and conceal short gaps; use Bluetooth for path diversity ([`PROTOCOL.md` §10.4](docs/PROTOCOL.md#104-hybrid-delivery-internet-and-bluetooth)).
 - **Status:** Design rule for the planned transmission (the helper's fan-out is WebSocket today).
 
+### Pitfall: sharing out channels by a simple rule
+
+- **Symptom:** a listener loses the instruments panned to one side, or hears left from the right.
+- **Cause:** a listener next to one speaker hears mostly that one. Split by side, most listeners lose a channel. Alternating neighbours mirror about as many as they serve, because a row of speakers shares one image budget (P2P §60.2).
+- **Rule:** every speaker plays the whole program and only leans, chosen by the planner at listeners all around it, behind the stage too. Judge a change with `npm run experiment:channels -w projx-simulator`.
+- **Status:** Regression risk.
+
 ### Pitfall: applying a delay change as a jump
 
 - **Symptom:** Clicks, repeated or skipped audio, or neighbours drifting apart when a plan arrives.
@@ -806,6 +819,7 @@ Ignore rules for Xcode/Swift, Android/Gradle, Node/npm, JS build output (`dist/`
 - **Phone apps' simulator link (debug builds):** iOS launch arguments `-ProjXSimulatorURL`/`-ProjXSimulatorDevice`; Android intent extras `projx.simulator.url`/`projx.simulator.device`. The bridge forwards `simulator.listen` and the native players handle `simulator.stopListening` ([`BRIDGE.md` §5](docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)).
 - **Helper embedding:** `HelperServer.sessions()` (an in-process snapshot, never served) and `HelperServer.plannerStatus(code)` (the last `acoustic.status` sent to that session's host, in-process only) in [`node/src/app.ts`](node/src/app.ts).
 - **Helper:** HTTP `GET /health` in [`node/src/app.ts`](node/src/app.ts). WebSocket messages in [`node/src/signaling.ts`](node/src/signaling.ts) and [`protocol.ts`](node/src/protocol.ts) include `acoustic.report`, `acoustic.ack`, `acoustic.plan`, private `acoustic.state` and host `acoustic.status` (including optional last-plan `bandGainDb`/`equalized`). Package exports `./app`, `./config`, `./protocol`, and `./spatial`. Env var `PROJX_PLANNER` (`on`/`off`).
+- **Channels:** `PartyMode.programLayout` in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts), `session.created.channelLayouts`, the reports' `channelLayout` and `hostSides`, and the plans' `channelGain` and `channelDelayNanos` ([`PROTOCOL.md` §11](docs/PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned)).
 - **DJ app alignment:** `PartyMode.planner`, `PartyMode.djSetLookaheadMs` (0–`MAX_DJ_SET_LOOKAHEAD_MS` 500), `PartyStatus.alignment` and `PartyStatus.djSet` in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts); the DJ set's delay line in `AudioEngine.setDjSet` / `rampDjSet`.
 - **DJ clock:** `PartyStatus.helperRoundTripNanos` and local `clock:probe` IPC in [`src/shared/ipc.ts`](dj-app/src/shared/ipc.ts), `djNowNanos` in [`party.ts`](dj-app/src/main/party.ts), the TypeScript estimator in [`clock-sync.ts`](dj-app/src/shared/clock-sync.ts), and the hardware mapping in [`output-clock.ts`](dj-app/src/renderer/audio/output-clock.ts).
 - **Phone helper control:** [`SpeakerSession.swift`](ios/Packages/ProjXCore/Sources/ProjXCore/SpeakerSession.swift) and [`SpeakerSession.kt`](android/core/src/main/kotlin/com/projx/core/SpeakerSession.kt). The cores consume decoded v0 control frames. The app shells own future transport and permissions.
@@ -855,6 +869,7 @@ npm run experiment:codec-delay -w projx-simulator -- --music ~/Music/track.mp3  
 npm run experiment:phones -w projx-simulator   # simulator/PHONE_EXPERIMENTS.md: speakers heard, room noise, the program as data (about 25 s)
 npm run experiment:phones -w projx-simulator -- --music ~/Music/track.mp3 --offset 1200  # booth reconnect with a local excerpt, macOS
 npm run experiment:optimization -w projx-simulator # simulator/OPTIMIZATION_EXPERIMENTS.md: joint delay, level, stream and transport comparisons
+npm run experiment:channels -w projx-simulator   # simulator/CHANNEL_EXPERIMENTS.md: stereo and surround across the party (about 20 s)
 npm run experiment:relay-dominance -w projx-simulator # compare fixed leaders and the edge echo guard
 npm run experiment:eq-codec -w projx-simulator -- --out <dir> --track ~/Music/track.mp3 [--rust <swl2-reference>]   # simulator/EQ_CODEC_EXPERIMENTS.md (about 6 min)
 CARGO_TARGET_DIR="$TMPDIR/swl2-reference" cargo build --release --offline --manifest-path simulator/src/experiments/swl2-reference/Cargo.toml   # sinwhisky.rs's reference tool (needs ../sinwhisky.rs)
@@ -868,6 +883,8 @@ xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/plat
 ```
 
 Verification record:
+
+- **Stereo and surround (2026-12-22).** The planner, wire format, both phone cores, both Opus adapters and the DJ app support mono, stereo and 5.1. All 104 helper, 62 DSP, 68 DJ app and 51 mobile UI tests passed, as did all 192 simulator tests, with `RESULTS.md` unchanged. Swift passed 109 tests and Kotlin 118, and both debug apps built. The Electron smoke test encoded mono, stereo and surround at 48 and 44.1 kHz and found every channel within 0.6 samples of the announced delay. In the simulator the planned stereo field left at most 2 % of listeners in front of the stage without a channel, and surround at most 6 %. Stereo was in place for 5–23 % and mirrored for 1–15 %. Phones' times from the two sides were simulated. The updated decoders were compiled and not run, and nobody has listened to the result. [Channel experiment](simulator/CHANNEL_EXPERIMENTS.md)
 
 - **Relay-zone dominance prototype (2026-12-08).** Two seeded runs returned identical festival, countryside and plain comparisons and preserved the reported masking and gain limits. The fixed leaders reduced strong ground echoes by 0.1–0.3 percentage points with a 60 dB near floor. The prototype remains in the simulator. The workspace suites passed across runs, including the seeded report comparison and five new prototype cases. Three existing integration cases failed in the first parallel run and passed in the lower-concurrency rerun. [Relay-zone trial](simulator/AGENTS.md#relay-zone-dominance-trial)
 
@@ -1034,6 +1051,7 @@ Network use: dependency installation (npm registry, Gradle and Maven repositorie
 | Simulator band-limited delivery accounting, periodic inventory airtime, reconnect and helper-backed Sound check | [`delivery.test.ts`](simulator/test/delivery.test.ts), [`stream.test.ts`](simulator/test/stream.test.ts), and [`festival.test.ts`](simulator/test/festival.test.ts) |
 | Wind shear, refraction, rendered two-way ranging bias and directed estimates under clock residuals | [`world.test.ts`](simulator/test/world.test.ts) and [`calibration.test.ts`](simulator/test/calibration.test.ts) |
 | Spatial alignment in TypeScript (§9 vectors, solver, planner, messages, the relay field and lowering of P2P §57, level regulation of P2P §58) | [`node/test/spatial.test.ts`](node/test/spatial.test.ts), with the same vectors as the Swift and Kotlin suites |
+| Stereo and surround: safe mixes, places, the channel field, payload framing, the mixer, and what listeners hear | [Channel mixes](docs/channel-mix-vectors.tsv), [payloads](docs/surround-payload-vectors.tsv) and the [mixer trace](docs/channel-mixer-vectors.tsv) in both `ChannelMix` suites, [helper channel tests](node/test/channels.test.ts), [DJ party tests](dj-app/test/party.test.ts), the [Electron smoke test](dj-app/src/renderer/smoke.ts) and the [simulator's channel tests](simulator/test/channels.test.ts) |
 | Experimental relay zone leaders, coverage floors, mask preservation and abstention on uncertain timing | [Dominance tests](simulator/test/relay-dominance.test.ts) and the [seeded trial](simulator/AGENTS.md#relay-zone-dominance-trial) |
 | Phone bridge client, player discovery logic (sync states, `details`), graph model, formatting (the Sound check) | [`mobile-ui/test/`](mobile-ui/test) |
 | Helper protocol, sessions, config, planning, end to end | [`node/test/`](node/test) |
@@ -1061,6 +1079,7 @@ Known test gaps:
 - **Sensors:** see the privacy principle. Calibration microphone audio and precise location never leave the device. Only derived values do.
 - **Untrusted input:** bridge calls, IPC arguments, helper frames, and everything received from peers are validated before use.
 - **Alignment reports:** propagation times between peer ids, uncertainties, capabilities, and per-band levels at the reporter's point only; never audio, coordinates, or maps. Many pairwise times constrain relative geometry, so the helper keeps them in memory for the session only.
+- **The stage's sides:** `hostSides` gives two propagation times, which place a member relative to the stage. The planner uses the places during a solve and neither stores nor sends them.
 - **Speaker state:** each speaker receives only its own state. The helper checks the sender is the session host for host-planned updates and validates and strips the forwarded body. Other members' states and the full alignment status stay on the host path.
 - **Compatibility:**
   - Helper frames carry `"v": 0`, and a breaking change bumps it.
@@ -1129,6 +1148,7 @@ Known test gaps:
   12. Echoes between relay zones persist because the total lateness around each loop is fixed by geometry (P2P §59.4). The simulator compares a fixed-leader dominance prototype with the edge echo guard. Between-zone observations and the helper's choice of echo guard still need validation. [Relay-zone trial](simulator/AGENTS.md#relay-zone-dominance-trial)
   13. Rhythm across bands: reports can now carry each band's level (`bandLevelDb`), so the planner can weigh a far PA's bass against a speaker's mids; levels above the noise, and how the relay decisions should use them, are not designed.
   14. The party level: the median speaker's own level at its zone's edge (61.0 dB on the plain) or a level the DJ sets; and the hearing ceiling (96 dB SPL per band, unweighted) against a standard's A-weighted limit.
+  15. Stereo and surround by ear: whether the modest image (P2P §60.5) is worth more bitrate than mono, and how much mirroring is acceptable for more of it (`mirrorWeight`).
 - **Decided:** phones keep a DJ mode for later, hidden in Settings. Players are the default, and the DJ desktop app is the host today.
 - The DJ app's macOS development package is ad-hoc-signed. Developer ID signing, notarization, and auto-update remain planned. Windows and Linux packages still need implementation and testing. Multichannel capture per device may be limited by Chromium.
 - The phone apps have run only on the iOS Simulator and the Android emulator (driving simulated phones), never on a device. A speaker aimed back at the PA reads "In sync"; silent phones say why only where native knows the planner's state (in the simulator, its booth party, whether the simulated DJ or the DJ app holds it with the helper planning).
@@ -1146,6 +1166,7 @@ Each part's own next steps, ordered by the simulator's results, are in [`mobile-
 3. The DJ zone on devices (PROTOCOL §10.7): the booth link (the DJ app's LAN helper on its own Wi-Fi, 10 ms frames as datagrams to its nearest phones first), the band-limited program (a rung with §9 bands 0–3; phones report `bandLimited` and subscribe to it when a plan says so), and measuring the selected DJ set output's acoustic latency.
 4. Automatic calibration:
    - Use both cores' capture rate fit to resample timestamped microphone PCM for `dsp` program correlation and report observations through `SpeakerSession`. Program cancellation and position estimation remain prototype work.
+   - Stereo and surround on phones: measure `hostSides` by correlating with the program's own left and right, connect `ChannelMixer` in the live worker, and let guests' stereo loudspeakers play both sides.
    - On-device microphone capture and location-assisted grouping support passive timing and leave unsupported paths unmeasured.
 5. Phone helper client and party join: connect the native control sessions to the WebSocket and the discovery bridge methods. Add location-based discovery with the reach rule and auto-join ([`PROTOCOL.md` §8](docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)) and the session code, QR code, and LAN discovery fallbacks.
 6. Phone DJ mode (hosting from a phone), reached from Settings.

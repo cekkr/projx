@@ -3,6 +3,7 @@
 // AcousticReport, SpeakerPlan and PlanAcceptance in the Swift and Kotlin cores.
 
 import { BAND_COUNT, MINIMUM_BAND_GAIN_DB, MAXIMUM_BAND_GAIN_DB, bandControlsViolation, MAXIMUM_BAND_SPREAD_NANOS, type PlanRejection } from './bands.ts';
+import { CHANNEL_LAYOUTS, CHANNELS, isChannelMix, MAX_CHANNEL_DELAY_NANOS, type ChannelLayout, type ChannelMix, type HostSides } from './channels.ts';
 import type { AcousticStatus, AlignmentState, SpeakerAlignment } from './planner.ts';
 
 export const MAX_OBSERVATIONS = 32;
@@ -61,6 +62,13 @@ export interface AcousticReport {
    * otherwise be `late`; a plan below the full window then mutes every other band. Absent: none.
    */
   bandLimited?: BandLimitedWindow;
+  /** Host only: the program's layout (§11.1). Absent: mono. */
+  channelLayout?: ChannelLayout;
+  /**
+   * Arrivals of the host's left and right loudspeakers at the member's microphone (§11.2). Sending it
+   * says the member can play a channel mix. Absent: it plays the downmix.
+   */
+  hostSides?: HostSides;
 }
 
 /** A band-limited delivery option of a member (`AcousticReport.bandLimited`). */
@@ -75,6 +83,9 @@ export interface SpeakerPlan {
   delayNanos: number;
   bandGainDb: Array<number | null>;
   bandDelayNanos: number[];
+  /** What it plays of a stereo or surround program (§11.3). Absent: the downmix, with no channel offsets. */
+  channelGain?: number[];
+  channelDelayNanos?: number[];
 }
 
 export interface AcousticAck {
@@ -152,6 +163,20 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
       return fail('bandLimited must be { bands, minNanos }: a non-empty subset of bands, minNanos an integer below delayWindow.minNanos');
     }
   }
+  const layout = value.channelLayout;
+  if (layout !== undefined && !CHANNEL_LAYOUTS.includes(layout as ChannelLayout)) {
+    return fail(`channelLayout must be one of ${CHANNEL_LAYOUTS.join(', ')}`);
+  }
+  const sides = value.hostSides;
+  if (
+    sides !== undefined &&
+    (!isObject(sides) ||
+      !isInteger(sides.leftNanos, 0, MAX_PROPAGATION_NANOS) ||
+      !isInteger(sides.rightNanos, 0, MAX_PROPAGATION_NANOS) ||
+      !isInteger(sides.sigmaNanos, 0, MAX_SIGMA_NANOS))
+  ) {
+    return fail('hostSides must be { leftNanos, rightNanos, sigmaNanos } within the observation ranges');
+  }
   return {
     ok: true,
     value: {
@@ -163,6 +188,10 @@ export function parseAcousticReport(value: unknown): Parsed<AcousticReport> {
       ...(levels !== undefined ? { bandLevelDb: [...(levels as Array<number | null>)] } : {}),
       ...(limited !== undefined && isObject(limited)
         ? { bandLimited: { bands: [...(limited.bands as boolean[])], minNanos: limited.minNanos as number } }
+        : {}),
+      ...(layout !== undefined ? { channelLayout: layout as ChannelLayout } : {}),
+      ...(isObject(sides)
+        ? { hostSides: { leftNanos: sides.leftNanos as number, rightNanos: sides.rightNanos as number, sigmaNanos: sides.sigmaNanos as number } }
         : {}),
     },
   };
@@ -194,6 +223,10 @@ export function parseSpeakerPlan(value: unknown): Parsed<SpeakerPlan> {
   ) {
     return fail(`bandDelayNanos must be ${BAND_COUNT} integers`);
   }
+  const channels = parseChannelMix(value);
+  if (channels === undefined) {
+    return fail('channelGain and channelDelayNanos must come together, with one number and one integer per channel of a stereo or surround program');
+  }
   return {
     ok: true,
     value: {
@@ -201,8 +234,25 @@ export function parseSpeakerPlan(value: unknown): Parsed<SpeakerPlan> {
       delayNanos: value.delayNanos as number,
       bandGainDb: [...(gains as Array<number | null>)],
       bandDelayNanos: [...(delays as number[])],
+      ...(channels ? { channelGain: channels.gains, channelDelayNanos: channels.delaysNanos } : {}),
     },
   };
+}
+
+/** A plan's channel mix: null when it carries none, undefined when malformed. Its safety is `acceptPlan`'s to judge. */
+function parseChannelMix({ channelGain, channelDelayNanos }: Record<string, unknown>): ChannelMix | null | undefined {
+  if (channelGain === undefined && channelDelayNanos === undefined) {
+    return null;
+  }
+  if (
+    !Array.isArray(channelGain) || !Array.isArray(channelDelayNanos) || channelGain.length !== channelDelayNanos.length ||
+    !(channelGain.length === CHANNELS.stereo.length || channelGain.length === CHANNELS.surround.length) ||
+    !Array.from(channelGain).every((gain) => typeof gain === 'number' && Number.isFinite(gain)) ||
+    !Array.from(channelDelayNanos).every((delay) => isInteger(delay, -MAX_DELAY_MAGNITUDE_NANOS, MAX_DELAY_MAGNITUDE_NANOS))
+  ) {
+    return undefined;
+  }
+  return { gains: [...channelGain], delaysNanos: [...channelDelayNanos] };
 }
 
 export function parseAcousticAck(value: unknown): Parsed<AcousticAck> {
@@ -295,7 +345,10 @@ export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
       !(item.equalized === undefined || typeof item.equalized === 'boolean') ||
       !(item.bandGainDb === undefined || (Array.isArray(item.bandGainDb) && item.bandGainDb.length === BAND_COUNT &&
         Array.from(item.bandGainDb).every((gain) => gain === null || (typeof gain === 'number' && Number.isFinite(gain) &&
-          gain >= MINIMUM_BAND_GAIN_DB && gain <= MAXIMUM_BAND_GAIN_DB))))
+          gain >= MINIMUM_BAND_GAIN_DB && gain <= MAXIMUM_BAND_GAIN_DB)))) ||
+      !(item.channelGain === undefined || (Array.isArray(item.channelGain) &&
+        (item.channelGain.length === CHANNELS.stereo.length || item.channelGain.length === CHANNELS.surround.length) &&
+        Array.from(item.channelGain).every((gain) => typeof gain === 'number') && isChannelMix(item.channelGain)))
     ) {
       return fail('speakers entries must be { peerId, state, delayNanos, planVersion, ackedVersion, reason }');
     }
@@ -309,6 +362,7 @@ export function parseAcousticStatus(value: unknown): Parsed<AcousticStatus> {
       ...(item.bandGainDb !== undefined ? { bandGainDb: [...item.bandGainDb as Array<number | null>] } : {}),
       ...(typeof item.equalized === 'boolean' ? { equalized: item.equalized } : {}),
       ...(item.bandLimited === true ? { bandLimited: true } : {}),
+      ...(item.channelGain !== undefined ? { channelGain: [...item.channelGain as number[]] } : {}),
     });
   }
   return {
@@ -329,11 +383,16 @@ export function acceptPlan(
   if (plan.delayNanos > capabilities.delayWindow.maxNanos || (plan.delayNanos < capabilities.delayWindow.minNanos && !bandLimitedFits(plan, capabilities))) {
     return 'out_of_window';
   }
-  return bandControlsViolation(
+  const bands = bandControlsViolation(
     { gainsDb: plan.bandGainDb, delaysNanos: plan.bandDelayNanos },
     capabilities.bands,
     capabilities.maxBandSpreadNanos,
   );
+  if (bands) {
+    return bands;
+  }
+  const safe = isChannelMix(plan.channelGain ?? []) && (plan.channelDelayNanos ?? []).every((delay) => Math.abs(delay) <= MAX_CHANNEL_DELAY_NANOS);
+  return safe ? undefined : 'channel_mix';
 }
 
 /**

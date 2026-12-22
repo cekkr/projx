@@ -157,6 +157,12 @@ In the GIF below, every speaker's front is a ring that fades out where its level
 
 Evening out the levels does **not** remove echoes between neighbours: it makes them more alike. That needs one speaker to dominate each area, which is still to be designed.
 
+### 7. Stereo and surround
+
+A party has no sweet spot, so the program's channels are shared out. Every speaker plays all of the music and leans towards the channels that belong on its side, as seen by the listeners around it. The left and right channels are also offset by a few milliseconds, so that each one rides the sound of its own side of the stage. Mixes only average channels, so they are never louder than the music itself.
+
+The simulator compares this with simpler ideas. On the plain, sending the left channel to the left half of the party and the right channel to the right half takes a channel away from 83 % of listeners. The planned mix does that to 2 %. In return the stereo image is modest: 23 % of listeners in front of the DJ set hear left and right in place, and 15 % hear them swapped. Everyone else hears the full music without a clear direction. The figures are in [`CHANNEL_EXPERIMENTS.md`](simulator/CHANNEL_EXPERIMENTS.md). Playing it on real phones waits for the live audio path.
+
 ### More maps
 
 The hill's sync spread, echo risk, level, and tone:

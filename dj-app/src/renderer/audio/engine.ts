@@ -2,6 +2,7 @@
 // Each source gets its own analyzer node; analysis frames are delivered to subscribers.
 
 import type { DjClockReply } from '../../shared/ipc.ts';
+import { PROGRAM_FORMATS, type ProgramLayout } from '../../shared/program-layout.ts';
 import type { AnalyzerOptions, AnalyzerReport } from './analyzer-types.ts';
 import { DjSetDelay } from './dj-set-delay.ts';
 import { captureOutputClock, ProgramOutputClock, type OutputClock } from './output-clock.ts';
@@ -40,6 +41,7 @@ interface DjSetOutput {
   mix: GainNode;
   delay: DelayNode;
   timing: DjSetDelay;
+  layout: ProgramLayout;
   stopProgram?: () => void;
 }
 
@@ -210,7 +212,7 @@ export class AudioEngine {
     if (!clock || set !== this.#djSet) throw new Error('The LAN output clock is unavailable');
     if (set.stopProgram) throw new Error('The program is already being encoded');
     set.timing.discardBefore(set.mix.context.currentTime);
-    const disconnect = tapProgram(set.mix, this.#sink!, set.timing, clock, readClock, onPacket, (error) => {
+    const disconnect = tapProgram(set.mix, set.layout, this.#sink!, set.timing, clock, readClock, onPacket, (error) => {
       set.stopProgram = undefined;
       onError(error);
     });
@@ -224,9 +226,11 @@ export class AudioEngine {
 
   /**
    * Plays every source through this computer's output as the DJ set, starting at its window minimum (0),
-   * or stops it (null). `maxDelayS` is its look-ahead: the delay line's length.
+   * or stops it (null). `maxDelayS` is its look-ahead: the delay line's length. A stereo or surround
+   * program mixes the sources in that layout (docs/PROTOCOL.md §11.1) and plays every channel the output
+   * has; a mono one leaves the PA's own channels as they come.
    */
-  async setDjSet(maxDelayS: number | null): Promise<void> {
+  async setDjSet(maxDelayS: number | null, layout: ProgramLayout = 'stereo'): Promise<void> {
     this.#requestedDjSetDelayS = maxDelayS;
     if (maxDelayS === null) {
       if (this.#djSet) {
@@ -242,11 +246,16 @@ export class AudioEngine {
     if (this.#djSet || this.#djSetOutputUnavailable) return;
     const context = await this.ensureStarted();
     if (this.#djSet || this.#djSetOutputUnavailable || this.#requestedDjSetDelayS !== maxDelayS) return;
-    const mix = new GainNode(context, { gain: 1 });
+    const { channels } = PROGRAM_FORMATS[layout];
+    // A narrower output takes the Web Audio downmix.
+    context.destination.channelCount = Math.max(1, Math.min(context.destination.maxChannelCount, Math.max(2, channels)));
+    const mix = new GainNode(context, {
+      gain: 1, ...(layout === 'mono' ? {} : { channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'speakers' }),
+    });
     const delay = new DelayNode(context, { maxDelayTime: Math.max(0.05, maxDelayS + 0.05), delayTime: 0 });
     mix.connect(delay).connect(context.destination);
     for (const source of this.#sources.values()) source.output.connect(mix);
-    this.#djSet = { mix, delay, timing: new DjSetDelay(context.currentTime) };
+    this.#djSet = { mix, delay, timing: new DjSetDelay(context.currentTime), layout };
   }
 
   /**

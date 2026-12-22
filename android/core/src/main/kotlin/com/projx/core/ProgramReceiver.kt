@@ -98,11 +98,11 @@ class ProgramReceiver private constructor(
 
     fun deliveryBound(): DeliveryBound = estimator.estimate()
 
-    /** The window minimum to report (§10.2), with the announced codec delay counted as decoding time. */
+    /** The window minimum to report (§10.2), with the codec delay and the channel mixer's hold counted as decoding time. */
     fun minimumDelayNanos(outputLatencyNanos: Long, decodeNanos: Long, paOutputLatencyNanos: Long): Long {
-        if (decodeNanos < 0 || decodeNanos > Long.MAX_VALUE - stream.codecDelayNanos) return DeliveryWindowEstimator.MAX_DELAY_NANOS
+        if (decodeNanos < 0 || decodeNanos > Long.MAX_VALUE - stream.decodeLeadNanos) return DeliveryWindowEstimator.MAX_DELAY_NANOS
         return deliveryBound().minimumDelayNanos(
-            outputLatencyNanos = outputLatencyNanos, decodeNanos = decodeNanos + stream.codecDelayNanos,
+            outputLatencyNanos = outputLatencyNanos, decodeNanos = decodeNanos + stream.decodeLeadNanos,
             paOutputLatencyNanos = paOutputLatencyNanos,
         )
     }
@@ -147,7 +147,10 @@ class ProgramReceiver private constructor(
         return ProgramOutputDecision(decision.action, decision.position)
     }
 
-    /** Prepares a write on the output timeline. A missing packet needs a verified slot appointment for concealment. */
+    /**
+     * Prepares a write on the output timeline from mono PCM ([ChannelMixer]'s output). A missing packet needs a
+     * verified slot appointment for concealment.
+     */
     fun finishDecodeForPcmOutput(
         slot: ProgramDecodeSlot, decoded: ProgramPcmFrame?, concealment: ProgramPcmFrame? = null,
         gapPresentationReferenceNanos: Long? = null, clock: ClockEstimate?, playableDelayNanos: Long?,
@@ -190,11 +193,11 @@ class ProgramReceiver private constructor(
             gaps = PlaybackGapTracker()
             return DecodeDecision(PlaybackGapAction.SILENCE, clearQueuedAudio = true)
         }
-        // The decoded frame starts the codec delay before its slot's PA presentation instant.
-        val codecDelay = stream.codecDelayNanos
+        // The frame starts the codec delay, and the channel mixer's hold, before its slot's PA presentation instant.
+        val lead = stream.decodeLeadNanos
         fun project(presentation: Long): Long? {
-            if (presentation < Long.MIN_VALUE + codecDelay) return null
-            return schedule(presentation - codecDelay, clock, playableDelayNanos)
+            if (presentation < Long.MIN_VALUE + lead) return null
+            return schedule(presentation - lead, clock, playableDelayNanos)
         }
 
         val position = if (decoded) slot.packet?.presentationReferenceNanos?.let(::project) else null

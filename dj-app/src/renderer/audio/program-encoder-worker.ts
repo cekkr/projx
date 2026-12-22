@@ -1,8 +1,9 @@
 import {
   announcedPreSkip, CALIBRATION_FRAMES_10MS, calibrationTone, measureLag, OPUS_RATE, opusPreSkip, withPreSkip,
 } from './codec-delay.ts';
+import { joinPackets, PROGRAM_FORMATS, type ProgramLayout } from '../../shared/program-layout.ts';
 import {
-  PROGRAM_BITRATE, PROGRAM_BUFFER_CAPACITY, PROGRAM_FRAME_US, ProgramBufferReader, type OpusStreamConfig,
+  PROGRAM_BUFFER_CAPACITY, PROGRAM_FRAME_US, ProgramBufferReader, type OpusStreamConfig,
   type ProgramBuffer, type ProgramEncoderMessage,
 } from './program-buffer.ts';
 
@@ -23,11 +24,12 @@ function headerBytes(description: AllowSharedBufferSource): Uint8Array<ArrayBuff
 }
 
 /**
- * Encodes a test tone with the stream's configuration and decodes it without the header, so the lag includes
+ * Encodes a test tone, in every channel, with the stream's configuration and decodes it without the header, so the lag includes
  * any input resampling Chromium leaves out of its pre-skip (44.1 kHz). Returns the header's and the measured
  * pre-skip (PROTOCOL §10.2).
  */
 async function measureEncoderDelay(config: AudioEncoderConfig, framesPerPacket: number): Promise<{ header: number; measured: number }> {
+  const channels = config.numberOfChannels;
   const tone = calibrationTone(config.sampleRate, CALIBRATION_FRAMES_10MS * framesPerPacket);
   const chunks: EncodedAudioChunk[] = [];
   let header: number | undefined;
@@ -43,9 +45,11 @@ async function measureEncoderDelay(config: AudioEncoderConfig, framesPerPacket: 
   try {
     encoder.configure(config);
     for (let i = 0; i < CALIBRATION_FRAMES_10MS; i++) {
+      const data = new Float32Array(framesPerPacket * channels);
+      for (let c = 0; c < channels; c++) data.set(tone.subarray(i * framesPerPacket, (i + 1) * framesPerPacket), c * framesPerPacket);
       const audio = new AudioData({
-        format: 'f32', sampleRate: config.sampleRate, numberOfFrames: framesPerPacket, numberOfChannels: 1,
-        timestamp: i * PROGRAM_FRAME_US, data: tone.subarray(i * framesPerPacket, (i + 1) * framesPerPacket),
+        format: 'f32-planar', sampleRate: config.sampleRate, numberOfFrames: framesPerPacket, numberOfChannels: channels,
+        timestamp: i * PROGRAM_FRAME_US, data,
       });
       try {
         encoder.encode(audio);
@@ -72,7 +76,7 @@ async function measureEncoderDelay(config: AudioEncoderConfig, framesPerPacket: 
   });
   try {
     // Without the header the decoder keeps the pre-skip, so the lag is the encoder's whole delay.
-    decoder.configure({ codec: 'opus', sampleRate: OPUS_RATE, numberOfChannels: 1 });
+    decoder.configure({ codec: 'opus', sampleRate: OPUS_RATE, numberOfChannels: channels });
     for (const chunk of chunks) decoder.decode(chunk);
     await decoder.flush();
   } finally {
@@ -88,85 +92,119 @@ async function measureEncoderDelay(config: AudioEncoderConfig, framesPerPacket: 
   return { header, measured: announcedPreSkip(header, measureLag(joined)) };
 }
 
-async function encodeProgram({ buffer, sampleRate }: { buffer: ProgramBuffer; sampleRate: number }): Promise<void> {
-  const config: AudioEncoderConfig = {
-    codec: 'opus', sampleRate, numberOfChannels: 1, bitrate: PROGRAM_BITRATE,
-    opus: { format: 'opus', frameDuration: PROGRAM_FRAME_US },
-  };
-  const support = await AudioEncoder.isConfigSupported(config);
-  if (!support.supported) throw new Error(`Opus encoding is unavailable at ${sampleRate} Hz`);
-  const preSkip = await measureEncoderDelay(support.config ?? config, buffer.framesPerPacket);
+interface ProgramSource {
+  buffer: ProgramBuffer;
+  sampleRate: number;
+  layout: ProgramLayout;
+}
+
+async function encodeProgram({ buffer, sampleRate, layout }: ProgramSource): Promise<void> {
+  const { channelsPerStream, bitrates } = PROGRAM_FORMATS[layout];
+  const configs = await Promise.all(bitrates.map(async (bitrate) => {
+    const config: AudioEncoderConfig = {
+      codec: 'opus', sampleRate, numberOfChannels: channelsPerStream, bitrate,
+      opus: { format: 'opus', frameDuration: PROGRAM_FRAME_US },
+    };
+    const support = await AudioEncoder.isConfigSupported(config);
+    if (!support.supported) throw new Error(`Opus encoding is unavailable at ${sampleRate} Hz`);
+    return support.config ?? config;
+  }));
+  // The packets of a slot share one header, so their encoders must share one delay.
+  const delays = await Promise.all(configs.map((config) => measureEncoderDelay(config, buffer.framesPerPacket)));
+  const preSkip = delays[0]!;
+  if (delays.some(({ header, measured }) => header !== preSkip.header || Math.abs(measured - preSkip.measured) > 1)) {
+    throw new Error('The Opus encoders of one program differ in delay');
+  }
   const reader = new ProgramBufferReader(buffer);
-  const pcm = new Float32Array(buffer.framesPerPacket);
+  const pcm = new Float32Array(buffer.framesPerPacket * buffer.channels);
+  const samplesPerStream = buffer.framesPerPacket * channelsPerStream;
   const packetsInFlight = new Int32Array(buffer.packetsInFlight);
   let stream: ReturnType<typeof startStream> | undefined;
 
   function startStream(firstSequence: number) {
-    const encoder = new AudioEncoder({
-      error: fail,
-      output: (chunk, metadata) => {
-        if (stream !== active) return;
-        const sequence = active.nextPacket;
-        const expectedTimestamp = (sequence - firstSequence) * PROGRAM_FRAME_US;
-        // Chromium can truncate a converted timestamp by one microsecond at 44.1 kHz.
-        if (chunk.duration === null || Math.abs(chunk.duration - PROGRAM_FRAME_US) > 1
-          || Math.abs(chunk.timestamp - expectedTimestamp) > 1 || sequence > active.lastInput) {
-          fail(new Error(
-            `Opus returned ${chunk.duration} µs at ${chunk.timestamp} µs while encoding sequence ${active.nextPacket} with input through ${active.lastInput}`,
-          ));
-          return;
-        }
-        let decoderConfig: OpusStreamConfig | undefined;
-        if (sequence === firstSequence) {
-          const cfg = metadata?.decoderConfig;
-          const description = cfg?.description;
-          if (!description || cfg.codec !== 'opus' || cfg.numberOfChannels !== 1) {
-            fail(new Error('The Opus encoder did not supply its decoder configuration'));
+    /** Each encoder's packets from `nextPacket` on, until every one has coded the slot. */
+    const coded: Uint8Array<ArrayBuffer>[][] = configs.map(() => []);
+    let description: Uint8Array<ArrayBuffer> | undefined;
+
+    const checkHeader = (config: AudioDecoderConfig | undefined): boolean => {
+      if (!config?.description || config.codec !== 'opus' || config.numberOfChannels !== channelsPerStream) {
+        fail(new Error('The Opus encoder did not supply its decoder configuration'));
+        return false;
+      }
+      const bytes = headerBytes(config.description);
+      if (opusPreSkip(bytes) !== preSkip.header) {
+        fail(new Error('The Opus encoder changed its pre-skip after the delay was measured'));
+        return false;
+      }
+      // Announce the encoder's measured delay, which includes input resampling (PROTOCOL §10.2).
+      description ??= withPreSkip(bytes, preSkip.measured);
+      return true;
+    };
+
+    const encoders = configs.map((config, index) => {
+      const encoder = new AudioEncoder({
+        error: fail,
+        output: (chunk, metadata) => {
+          if (stream !== active) return;
+          const sequence = active.nextPacket + coded[index]!.length;
+          const expectedTimestamp = (sequence - firstSequence) * PROGRAM_FRAME_US;
+          // Chromium can truncate a converted timestamp by one microsecond at 44.1 kHz.
+          if (chunk.duration === null || Math.abs(chunk.duration - PROGRAM_FRAME_US) > 1
+            || Math.abs(chunk.timestamp - expectedTimestamp) > 1 || sequence > active.lastInput) {
+            fail(new Error(
+              `Opus returned ${chunk.duration} µs at ${chunk.timestamp} µs while encoding sequence ${sequence} with input through ${active.lastInput}`,
+            ));
             return;
           }
-          const bytes = headerBytes(description);
-          if (opusPreSkip(bytes) !== preSkip.header) {
-            fail(new Error('The Opus encoder changed its pre-skip after the delay was measured'));
-            return;
-          }
-          // Announce the encoder's measured delay, which includes input resampling (PROTOCOL §10.2).
-          decoderConfig = {
-            codec: 'opus', sampleRate: cfg.sampleRate, numberOfChannels: 1, description: withPreSkip(bytes, preSkip.measured),
-          };
-        }
-        const payload = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(payload);
-        const transfer = decoderConfig ? [payload.buffer, decoderConfig.description.buffer] : [payload.buffer];
-        worker.postMessage({ type: 'packet', sequence, payload, decoderConfig } satisfies ProgramEncoderMessage, transfer);
-        active.nextPacket++;
-      },
+          if (sequence === firstSequence && !checkHeader(metadata?.decoderConfig)) return;
+          const packet = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(packet);
+          coded[index]!.push(packet);
+          if (coded.every((packets) => packets.length > 0)) publish();
+        },
+      });
+      encoder.configure(config);
+      return encoder;
     });
-    const active = { encoder, firstSequence, nextPacket: firstSequence, lastInput: firstSequence - 1 };
-    encoder.configure(support.config ?? config);
+
+    const publish = () => {
+      const sequence = active.nextPacket++;
+      const payload = joinPackets(coded.map((packets) => packets.shift()!));
+      const decoderConfig: OpusStreamConfig | undefined = sequence === firstSequence
+        ? { codec: 'opus', layout, sampleRate: OPUS_RATE, numberOfChannels: channelsPerStream, description: description! }
+        : undefined;
+      const transfer = decoderConfig ? [payload.buffer, decoderConfig.description.buffer] : [payload.buffer];
+      worker.postMessage({ type: 'packet', sequence, payload, decoderConfig } satisfies ProgramEncoderMessage, transfer);
+    };
+
+    const active = { encoders, firstSequence, nextPacket: firstSequence, lastInput: firstSequence - 1 };
     return active;
   }
 
   const encode = (sequence: number, samples: Float32Array) => {
     if (stream && sequence !== stream.lastInput + 1) {
       // WebCodecs expects a continuous timeline. A gap starts a new decoder configuration.
-      stream.encoder.close();
+      for (const encoder of stream.encoders) encoder.close();
       Atomics.sub(packetsInFlight, 0, stream.lastInput + 1 - stream.nextPacket);
       stream = undefined;
     }
     if (Atomics.load(packetsInFlight, 0) >= MAX_IN_FLIGHT) return;
     stream ??= startStream(sequence);
     pcm.set(samples);
-    const audio = new AudioData({
-      format: 'f32', sampleRate, numberOfFrames: pcm.length, numberOfChannels: 1,
-      timestamp: (sequence - stream.firstSequence) * PROGRAM_FRAME_US, data: pcm,
-    });
-    try {
-      stream.encoder.encode(audio);
-      stream.lastInput = sequence;
-      Atomics.add(packetsInFlight, 0, 1);
-    } finally {
-      audio.close();
+    for (const [index, encoder] of stream.encoders.entries()) {
+      const audio = new AudioData({
+        format: 'f32-planar', sampleRate, numberOfFrames: buffer.framesPerPacket, numberOfChannels: channelsPerStream,
+        timestamp: (sequence - stream.firstSequence) * PROGRAM_FRAME_US,
+        data: pcm.subarray(index * samplesPerStream, (index + 1) * samplesPerStream),
+      });
+      try {
+        encoder.encode(audio);
+      } finally {
+        audio.close();
+      }
     }
+    stream.lastInput = sequence;
+    Atomics.add(packetsInFlight, 0, 1);
   };
 
   // Frames captured while the delay was measured. A full buffer means the writer dropped the frames after
@@ -185,7 +223,7 @@ async function encodeProgram({ buffer, sampleRate }: { buffer: ProgramBuffer; sa
   }
 }
 
-worker.onmessage = (event: MessageEvent<{ buffer: ProgramBuffer; sampleRate: number }>) => {
+worker.onmessage = (event: MessageEvent<ProgramSource>) => {
   worker.onmessage = null;
   void encodeProgram(event.data).catch(fail);
 };

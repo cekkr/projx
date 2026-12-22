@@ -89,7 +89,9 @@ struct ProgramDatagramTests {
     @Test func sharedProgramStreamVectors() throws {
         for fields in try vectors("program-stream-vectors.tsv") {
             let epoch = try #require(Double(fields[1]))
-            let stream = ProgramStream.parse(["epoch": epoch, "firstSequence": String(fields[2]), "opusHead": String(fields[3])])
+            var message: [String: Any] = ["epoch": epoch, "firstSequence": String(fields[2]), "opusHead": String(fields[3])]
+            if fields[6] != "-" { message["layout"] = String(fields[6]) }
+            let stream = ProgramStream.parse(message)
             if fields[4] == "reject" {
                 #expect(stream == nil, Comment(rawValue: String(fields[0])))
             } else {
@@ -97,6 +99,7 @@ struct ProgramDatagramTests {
                 #expect(accepted.epoch == UInt32(fields[1]))
                 #expect(accepted.firstSequence == Int64(fields[2]))
                 #expect(accepted.opusHead == fields[3])
+                #expect(accepted.layout.rawValue == fields[5])
             }
         }
     }

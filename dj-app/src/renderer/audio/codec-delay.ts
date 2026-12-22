@@ -73,9 +73,9 @@ export function measureLag(
   return { lagSamples: best + (curvature < 0 ? (0.5 * (left - right)) / curvature : 0), correlation: values[best]! };
 }
 
-/** The pre-skip field of a mono `OpusHead` version 1 (little-endian bytes 10–11). */
+/** The pre-skip field of a mono or stereo `OpusHead` version 1 (little-endian bytes 10–11). */
 export function opusPreSkip(description: Uint8Array): number {
-  if (description.length !== 19 || description[8] !== 1 || description[9] !== 1) throw new Error('Not a mono OpusHead version 1');
+  if (description.length !== 19 || description[8] !== 1 || (description[9] !== 1 && description[9] !== 2)) throw new Error('Not a mono or stereo OpusHead version 1');
   return description[10]! | (description[11]! << 8);
 }
 

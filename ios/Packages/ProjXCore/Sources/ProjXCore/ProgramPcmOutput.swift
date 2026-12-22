@@ -1,14 +1,16 @@
-/// The retained part of one 10 ms, mono PCM16 decoder output slot at 48 kHz.
+/// The retained part of one 10 ms PCM16 slot at 48 kHz: interleaved channels, one for what a speaker plays.
 public struct ProgramPcmFrame: Sendable {
     public static let sampleRate = 48_000
     public static let framesPerSlot = 480
 
     let samples: [Int16]
     let leadingTrimFrames: Int
+    let channels: Int
 
-    public init?(samples: [Int16], leadingTrimFrames: Int = 0) {
-        guard (0...Self.framesPerSlot).contains(leadingTrimFrames),
-              samples.count == Self.framesPerSlot - leadingTrimFrames else { return nil }
+    public init?(samples: [Int16], leadingTrimFrames: Int = 0, channels: Int = 1) {
+        guard (0...Self.framesPerSlot).contains(leadingTrimFrames), channels > 0,
+              samples.count == (Self.framesPerSlot - leadingTrimFrames) * channels else { return nil }
+        self.channels = channels
         self.samples = samples
         self.leadingTrimFrames = leadingTrimFrames
     }
@@ -31,7 +33,7 @@ struct ProgramPcmOutput: Sendable {
     mutating func prepare(
         action: PlaybackGapAction, frame: ProgramPcmFrame?, position: Int64?, clearQueuedAudio: Bool
     ) -> ProgramPcmDecision {
-        guard let frame, !frame.samples.isEmpty, let position,
+        guard let frame, frame.channels == 1, !frame.samples.isEmpty, let position,
               position <= Int64.max - Int64(ProgramPcmFrame.framesPerSlot),
               action != .silence, audible || (action != .conceal && action != .fadeOut) else {
             audible = false

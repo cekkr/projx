@@ -8,6 +8,7 @@ public enum PlanRejection: String, Sendable, CaseIterable {
     case unsupportedBand = "unsupported_band"
     case unsafeGain = "unsafe_gain"
     case bandDelay = "band_delay"
+    case channelMix = "channel_mix"
 }
 
 /// Ranges of spatial-alignment message fields. See `docs/PROTOCOL.md` §9.3 and §9.5.
@@ -81,8 +82,11 @@ public struct SpeakerPlan: Sendable, Equatable {
     public let version: Int64
     public let delayNanos: Int64
     public let bands: BandControls
+    /// What to play of a stereo or surround program (§11.3); `nil` plays the downmix.
+    public let channelMix: ChannelMix?
 
-    public init(version: Int64, delayNanos: Int64, bands: BandControls) {
+    public init(version: Int64, delayNanos: Int64, bands: BandControls, channelMix: ChannelMix? = nil) {
+        self.channelMix = channelMix
         self.version = version
         self.delayNanos = delayNanos
         self.bands = bands
@@ -114,7 +118,24 @@ public struct SpeakerPlan: Sendable, Equatable {
             else { return nil }
             delays.append(bandDelay)
         }
-        return SpeakerPlan(version: version, delayNanos: delay, bands: BandControls(gainsDb: gains, delaysNanos: delays))
+        var mix: ChannelMix?
+        if fields["channelGain"] != nil || fields["channelDelayNanos"] != nil {
+            mix = parseChannelMix(gains: fields["channelGain"], delays: fields["channelDelayNanos"])
+            guard mix != nil else { return nil }
+        }
+        return SpeakerPlan(
+            version: version, delayNanos: delay, bands: BandControls(gainsDb: gains, delaysNanos: delays), channelMix: mix
+        )
+    }
+
+    private static func parseChannelMix(gains: Any?, delays: Any?) -> ChannelMix? {
+        guard let gains = gains as? [Any], let delays = delays as? [Any], gains.count == delays.count,
+              gains.count == ProgramLayout.stereo.channelCount || gains.count == ProgramLayout.surround.channelCount
+        else { return nil }
+        let gainValues = gains.compactMap(number)
+        let delayValues = delays.compactMap(integer).filter { $0.magnitude <= AcousticLimits.maxDelayMagnitudeNanos.magnitude }
+        guard gainValues.count == gains.count, delayValues.count == delays.count else { return nil }
+        return ChannelMix(gains: gainValues, delaysNanos: delayValues)
     }
 
     /// The plan version of a message, if readable, so even a malformed plan can be acknowledged.
@@ -170,10 +191,11 @@ public enum PlanAcceptance {
             || (plan.delayNanos < capabilities.minDelayNanos && !fitsBandLimited(plan, capabilities)) {
             return .outOfWindow
         }
-        return plan.bands.violation(
+        if let violation = plan.bands.violation(
             supportedBands: capabilities.supportedBands,
             maxSpreadNanos: capabilities.maxBandSpreadNanos
-        )
+        ) { return violation }
+        return plan.channelMix.map(\.isSafe) == false ? .channelMix : nil
     }
 
     /// A plan earlier than the full window fits the band-limited one: at or after its minimum, with every
@@ -243,12 +265,16 @@ public struct AcousticReport: Sendable, Equatable {
     /// nothing. Lets the planner regulate levels per band (`docs/PROTOCOL.md` §9.4 step 10). Sent only when
     /// given.
     public let bandLevelDb: [Double?]?
+    /// Arrivals from the two sides of the stage (§11.2). Sent only when given; it says this device can play
+    /// a channel mix.
+    public let hostSides: HostSides?
 
     public init(
         capabilities: SpeakerCapabilities,
         observations: [ArrivalObservation],
         hostInaudible: Bool = false,
-        bandLevelDb: [Double?]? = nil
+        bandLevelDb: [Double?]? = nil,
+        hostSides: HostSides? = nil
     ) {
         precondition(observations.count <= AcousticLimits.maxObservations, "too many observations")
         precondition(
@@ -268,6 +294,7 @@ public struct AcousticReport: Sendable, Equatable {
         self.observations = observations
         self.hostInaudible = hostInaudible
         self.bandLevelDb = bandLevelDb
+        self.hostSides = hostSides
     }
 
     /// The `acoustic.report` message, without `v`, which `SpeakerSession` adds.
@@ -281,6 +308,11 @@ public struct AcousticReport: Sendable, Equatable {
         }
         if let limited = capabilities.bandLimited {
             message["bandLimited"] = ["bands": limited.bands, "minNanos": limited.minDelayNanos] as [String: Any]
+        }
+        if let sides = hostSides {
+            message["hostSides"] = [
+                "leftNanos": sides.leftNanos, "rightNanos": sides.rightNanos, "sigmaNanos": sides.sigmaNanos,
+            ]
         }
         return message
     }

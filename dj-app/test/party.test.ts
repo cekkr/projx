@@ -61,17 +61,20 @@ async function joinAsSpeaker(url: string, sessionCode: string, name: string): Pr
 }
 
 test('parsePartyMode validates untrusted IPC input', () => {
-  assert.deepEqual(parsePartyMode({ kind: 'lan', port: 8787 }), { kind: 'lan', port: 8787, planner: 'helper', djSetLookaheadMs: 0 });
+  assert.deepEqual(parsePartyMode({ kind: 'lan', port: 8787 }), { kind: 'lan', port: 8787, planner: 'helper', djSetLookaheadMs: 0, programLayout: 'stereo' });
   assert.deepEqual(parsePartyMode({ kind: 'remote', url: ' wss://helper.example/ws ', planner: 'host', djSetLookaheadMs: 300 }), {
     kind: 'remote',
     url: 'wss://helper.example/ws',
     planner: 'host',
     djSetLookaheadMs: 300,
+    programLayout: 'stereo',
   });
+  assert.equal(parsePartyMode({ kind: 'lan', port: 1, programLayout: 'surround' }).programLayout, 'surround');
   for (const bad of [
     null, 'lan', { kind: 'lan', port: -1 }, { kind: 'lan', port: 1.5 }, { kind: 'lan' }, { kind: 'remote', url: 'http://x' }, { kind: 'remote', url: 'nope' },
     { kind: 'cloud' }, { kind: 'lan', port: 1, planner: 'dj' },
     { kind: 'lan', port: 1, djSetLookaheadMs: -1 }, { kind: 'lan', port: 1, djSetLookaheadMs: 501 }, { kind: 'lan', port: 1, djSetLookaheadMs: 2.5 }, { kind: 'lan', port: 1, djSetLookaheadMs: '300' },
+    { kind: 'lan', port: 1, programLayout: 'quad' }, { kind: 'lan', port: 1, programLayout: null },
   ]) {
     assert.throws(() => parsePartyMode(bad), Error, JSON.stringify(bad));
   }
@@ -265,7 +268,8 @@ function reportHearing(hostId: string, speakerId: string) {
 const hostOf = (status: PartyStatus) => status.peers.find((peer) => peer.role === 'host')!.peerId;
 const alignmentOf = (status: PartyStatus, peerId: string) => status.alignment?.speakers.find((speaker) => speaker.peerId === peerId);
 
-const opusHead = '4f707573486561640101380180bb0000000000';
+const monoHead = '4f707573486561640101380180bb0000000000';
+const opusHead = '4f707573486561640102380180bb0000000000';
 
 test('the DJ announces increasing epochs and rejects stale callers across party restarts', async () => {
   const service = newService();
@@ -275,6 +279,7 @@ test('the DJ announces increasing epochs and rejects stale callers across party 
   const hostId = hostOf(await waitFor(service, (status) => status.peers.length === 2));
   assert.throws(() => service.announceProgramStream(speaker.peerId, '99', opusHead), /does not belong/);
   assert.throws(() => service.announceProgramStream(hostId, 99, opusHead), /Invalid program stream/);
+  assert.throws(() => service.announceProgramStream(hostId, '99', monoHead), /channel layout/);
   assert.equal(service.announceProgramStream(hostId, '9007199254740993', opusHead), 1);
   assert.deepEqual(await speaker.next('program.stream'), { v: 0, type: 'program.stream', epoch: 1, firstSequence: '9007199254740993', opusHead });
   assert.equal(service.announceProgramStream(hostId, '100', opusHead), 2);
@@ -302,7 +307,9 @@ test('the DJ keeps older helpers free of program announcements', async (t) => {
   });
   const service = newService();
   assert.equal((await service.start({ kind: 'remote', url })).state, 'live');
-  assert.equal(service.announceProgramStream('legacy-host', '42', opusHead), null);
+  assert.equal(service.announceProgramStream('legacy-host', '42', monoHead), null);
+  assert.equal(service.status.programLayout, 'mono', 'without channel plans the party hears a mono program');
+  assert.throws(() => service.announceProgramStream('legacy-host', '42', opusHead), /channel layout/);
   await service.stop();
   assert.ok(!received.includes('program.stream'));
 });
@@ -404,6 +411,41 @@ test('a DJ set through this app waits for a speaker whose delivery needs it, wit
     assert.equal(alignmentOf(waiting, hostId)?.delayNanos, 145 * MS);
     speaker.socket.close();
     await service.stop();
+  }
+});
+
+test('the party announces its channels and leans speakers to their side of the stage (§11)', async () => {
+  for (const planner of ['helper', 'host'] as const) {
+    for (const [programLayout, channels] of [['stereo', 2], ['surround', 6], ['mono', 0]] as const) {
+      const label = `${planner} ${programLayout}`;
+      const service = newService();
+      const live = await service.start({ kind: 'lan', port: 0, planner, programLayout });
+      assert.equal(live.programLayout, programLayout);
+      const speakers = await Promise.all([0, 1].map(() => speakerClient(live.joinUrls[0]!, live.sessionCode!)));
+      const hostId = hostOf(await waitFor(service, (s) => s.peers.length === 3));
+      // One either side of the stage's axis: each hears its own side's loudspeaker first.
+      speakers.forEach((speaker, index) => {
+        const [leftNanos, rightNanos] = index === 0 ? [20 * MS, 28 * MS] : [28 * MS, 20 * MS];
+        speaker.send({ ...reportHearing(hostId, speaker.peerId), hostSides: { leftNanos, rightNanos, sigmaNanos: 50_000 } });
+      });
+      const status = await waitFor(service, (s) => speakers.every(({ peerId }) => alignmentOf(s, peerId)?.state === 'aligned'
+        && (channels === 0 || alignmentOf(s, peerId)?.channelGain !== undefined)));
+      const gains = speakers.map(({ peerId }) => alignmentOf(status, peerId)!.channelGain);
+      if (channels === 0) assert.deepEqual(gains, [undefined, undefined], label);
+      else {
+        assert.ok(gains.every((mix) => mix!.length === channels), label);
+        if (programLayout === 'stereo') assert.ok(gains[0]![0]! > gains[0]![1]! && gains[1]![1]! > gains[1]![0]!, `${label}: ${JSON.stringify(gains)}`);
+        // The PA plays the front beside them; two phones alone carry the surrounds.
+        else assert.ok(gains.every((mix) => mix![4]! + mix![5]! > 0.3), `${label}: ${JSON.stringify(gains)}`);
+      }
+      const head = programLayout === 'mono' ? monoHead : opusHead;
+      assert.equal(service.announceProgramStream(hostId, '7', head), 1);
+      assert.deepEqual(await speakers[0]!.next('program.stream'), {
+        v: 0, type: 'program.stream', epoch: 1, firstSequence: '7', opusHead: head, ...(programLayout === 'surround' ? { layout: 'surround' } : {}),
+      });
+      for (const { socket } of speakers) socket.close();
+      await service.stop();
+    }
   }
 });
 

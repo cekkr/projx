@@ -7,6 +7,7 @@ class ProgramStream private constructor(
     val epoch: Long,
     val firstSequence: Long,
     val opusHead: String,
+    val layout: ProgramLayout,
 ) {
     /** The header's pre-skip in 48 kHz samples: the encoder's algorithmic delay (PROTOCOL §10.4). */
     val preSkip: Int
@@ -19,12 +20,16 @@ class ProgramStream private constructor(
     val codecDelayNanos: Long
         get() = (preSkip * 1_000_000_000L + 24_000) / 48_000
 
+    /** Codec delay plus the channel mixer's hold: how early a slot's output leaves the decode path (§11.4). */
+    internal val decodeLeadNanos: Long
+        get() = codecDelayNanos + layout.mixerLeadNanos
+
     /** Late joiners may start at a later slot of the same epoch. */
     fun makeBuffer(startingAt: Long): ProgramDatagramBuffer? =
         if (startingAt >= firstSequence) ProgramDatagramBuffer.start(epoch, startingAt) else null
 
     companion object {
-        private val OPUS_HEAD = Regex("4f707573486561640101[0-9a-f]{12}000000")
+        private val OPUS_HEAD = Regex("4f7075734865616401(01|02)[0-9a-f]{12}000000")
 
         internal fun parse(fields: Map<*, *>): ProgramStream? {
             val epoch = SpeakerPlan.jsonInteger(fields["epoch"]) ?: return null
@@ -35,12 +40,16 @@ class ProgramStream private constructor(
             if (firstSequence < 0 || firstSequence.toString() != wireSequence) return null
             val opusHead = fields["opusHead"] as? String ?: return null
             if (opusHead.length != 38 || !OPUS_HEAD.matches(opusHead)) return null
-            return ProgramStream(epoch, firstSequence, opusHead)
+            val coded = if (opusHead.startsWith("02", 18)) ProgramLayout.STEREO else ProgramLayout.MONO
+            if (!fields.containsKey("layout")) return ProgramStream(epoch, firstSequence, opusHead, coded)
+            // Three stereo packets per slot share one header (§11.1).
+            if (fields["layout"] != ProgramLayout.SURROUND.wireName || coded != ProgramLayout.STEREO) return null
+            return ProgramStream(epoch, firstSequence, opusHead, ProgramLayout.SURROUND)
         }
     }
 }
 
-/** One raw Opus frame and its two reference-clock positions (PROTOCOL §10.4). */
+/** One slot's raw Opus payload (§11.1) and its two reference-clock positions (PROTOCOL §10.4). */
 class ProgramDatagram private constructor(
     val epoch: Long,
     val sequence: Long,

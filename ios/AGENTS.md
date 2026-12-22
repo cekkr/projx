@@ -95,7 +95,7 @@ The debug clip uses a mono `AVAudioPCMBuffer` at 48 kHz, played by an `AVAudioPl
 
 ### [`ProjX/ProgramOpusDecoder.swift`](ProjX/ProgramOpusDecoder.swift)
 
-`ProgramOpusDecoder` drives a packetized `AVAudioConverter` on a serialized decode worker. It accounts for AudioToolbox discarding 120 samples at startup and retires a converter that returns an unexpected slot result. Use one instance per codec lifetime and pass its direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot. The live worker still needs to connect the decoder and output writer to the transport.
+`ProgramOpusDecoder` drives a packetized `AVAudioConverter` on a serialized decode worker. It accounts for AudioToolbox discarding 120 samples at startup and retires a converter that returns an unexpected slot result. A stereo or surround program uses one codec per stereo pair, and a failure in one retires them all. Use one instance per codec lifetime and pass its direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot. The live worker still needs to connect the decoder and output writer to the transport.
 
 ### [`ProjX/ProgramAudioOutput.swift`](ProjX/ProgramAudioOutput.swift)
 
@@ -228,7 +228,7 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramReceiver.swift)
 
-`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. The deadline is for the decoded frame, which starts the stream's codec delay before the slot's PA presentation instant. No deadline is given if that subtraction underflows. `minimumDelayNanos` reports the window minimum with the codec delay added to decoding. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock. A decoder configured with the `OpusHead` trims its first frame by the pre-skip, including after a late join. Place its samples after the deadline by that same amount.
+`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. The deadline is for the decoded frame, which starts the stream's codec delay before the slot's PA presentation instant. No deadline is given if that subtraction underflows. A stereo or surround program is also due the mixer's 20 ms lead earlier (§11.4). `minimumDelayNanos` reports the window minimum with the codec delay and that lead added to decoding. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock. A decoder configured with the `OpusHead` trims its first frame by the pre-skip, including after a late join. Place its samples after the deadline by that same amount.
 
 [`ProgramReceiverTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramReceiverTests.swift) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) with a zero pre-skip. It tests Chromium's 312-sample codec delay against the deadline and window minimum, as well as deadline boundaries, unmeasurable receipts, bounded catch-up, delivery reset and stale completions.
 
@@ -236,7 +236,7 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramPcmOutput.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramPcmOutput.swift)
 
-`finishDecodeForPcmOutput` takes a `ProgramPcmFrame` with the decoder's retained mono PCM16 and trimmed prefix for one 48 kHz slot. It prepares the write and fades outside the audio callback. Supply a verified appointment when concealing a missing packet with no received PA presentation instant. A queue-clear decision means the engine lost playback eligibility. The platform writer still owns route changes and its final writable-range check. The receiver suite uses the [shared PCM trace](../docs/program-pcm-output-vectors.tsv) and covers a fully trimmed slot and a retired decode.
+`finishDecodeForPcmOutput` takes a `ProgramPcmFrame` with the mixed mono PCM16 and trimmed prefix for one 48 kHz slot. It prepares the write and fades outside the audio callback. Supply a verified appointment when concealing a missing packet with no received PA presentation instant. A queue-clear decision means the engine lost playback eligibility. The platform writer still owns route changes and its final writable-range check. The receiver suite uses the [shared PCM trace](../docs/program-pcm-output-vectors.tsv) and covers a fully trimmed slot and a retired decode.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramPcmQueue.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramPcmQueue.swift)
 
@@ -244,7 +244,13 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramOpusDecoderState.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramOpusDecoderState.swift)
 
-`ProgramOpusDecoderState` validates the packet's mono 10 ms duration, tracks its last usable configuration for loss concealment, and applies the announced pre-skip after crediting any prefix discarded by the platform. [Opus state tests](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramOpusDecoderStateTests.swift) · [Framing vectors](../docs/program-opus-vectors.tsv)
+`ProgramOpusDecoderState` validates the packet's 10 ms duration and that its stereo flag matches the stream's channels, interleaves two channels, tracks its last usable configuration for loss concealment, and applies the announced pre-skip after crediting any prefix discarded by the platform. [Opus state tests](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramOpusDecoderStateTests.swift) · [Framing vectors](../docs/program-opus-vectors.tsv)
+
+### [`Packages/ProjXCore/Sources/ProjXCore/ChannelMix.swift`](Packages/ProjXCore/Sources/ProjXCore/ChannelMix.swift)
+
+Stereo and surround on the device ([PROTOCOL §11](../docs/PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned)). `ProgramLayout` gives the channels, codec streams and downmix of a program and splits a surround payload into its three packets. `ChannelMix` holds a plan's gains and offsets, `HostSides` the reported times from the host's two sides. `ChannelMixer` turns the decoded channels of each 480-frame slot into the one signal the loudspeaker plays. It holds the program 20 ms, moves offsets along §9.6's ramp and ramps gains over a second. Create one per decoded stream and call it on the decode worker, before `finishDecodeForPcmOutput`. The live worker does not call it yet.
+
+- **Tests:** [`ChannelMixTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ChannelMixTests.swift) runs the [mixes](../docs/channel-mix-vectors.tsv), the [surround payloads](../docs/surround-payload-vectors.tsv) and the [mixer trace](../docs/channel-mixer-vectors.tsv).
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRelayBuffer.swift)
 
@@ -265,7 +271,7 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-12-04: 17 suites, 87 tests pass)
+# Core tests on macOS (verified 2026-12-22: 21 suites, 109 tests pass)
 swift test --package-path ios/Packages/ProjXCore
 
 # Validate a hand-edited project file

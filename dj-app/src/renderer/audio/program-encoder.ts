@@ -1,3 +1,4 @@
+import { PROGRAM_FORMATS, type ProgramLayout } from '../../shared/program-layout.ts';
 import type { DjSetDelay } from './dj-set-delay.ts';
 import { PROGRAM_CLOCK_REFRESH_MS, type OutputClock, type ProgramOutputClock } from './output-clock.ts';
 import { createProgramBuffer, PROGRAM_FRAME_US, type OpusStreamConfig, type ProgramEncoderMessage } from './program-buffer.ts';
@@ -8,6 +9,7 @@ export interface ProgramPacket {
   referenceNanos: bigint;
   /** Position through the PA delay line, before acoustic latency. */
   outputReferenceNanos: bigint;
+  /** One 10 ms slot of the program, framed for its layout (PROTOCOL §11.1). */
   payload: Uint8Array<ArrayBuffer>;
   /** Present on the first packet and when a capture gap starts a new Opus stream. */
   decoderConfig?: OpusStreamConfig;
@@ -15,6 +17,7 @@ export interface ProgramPacket {
 
 export function tapProgram(
   mix: AudioNode,
+  layout: ProgramLayout,
   mutedSink: AudioNode,
   timing: DjSetDelay,
   clock: ProgramOutputClock,
@@ -23,11 +26,11 @@ export function tapProgram(
   onError: (error: Error) => void,
 ): () => void {
   const context = mix.context;
-  const buffer = createProgramBuffer(context.sampleRate);
+  const buffer = createProgramBuffer(context.sampleRate, PROGRAM_FORMATS[layout].channels);
   const packetsInFlight = new Int32Array(buffer.packetsInFlight);
   const tap = new AudioWorkletNode(context, 'projx-program-tap', {
     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
-    channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+    channelCount: buffer.channels, channelCountMode: 'explicit', channelInterpretation: 'speakers',
     processorOptions: buffer,
   });
   const worker = new Worker(new URL('./program-encoder-worker.js', import.meta.url), { type: 'module' });
@@ -91,7 +94,7 @@ export function tapProgram(
     mixConnected = true;
     tap.connect(mutedSink);
     context.addEventListener('statechange', checkContext);
-    worker.postMessage({ buffer, sampleRate: context.sampleRate });
+    worker.postMessage({ buffer, sampleRate: context.sampleRate, layout });
     refreshTimer = setInterval(refreshClock, PROGRAM_CLOCK_REFRESH_MS);
   } catch (error) {
     stop();

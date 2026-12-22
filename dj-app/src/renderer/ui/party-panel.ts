@@ -3,6 +3,7 @@
 // speaker's alignment, and the network setup that lives in a collapsed section.
 
 import { idleStatus, type DjApi, type PartyMode, type PartyStatus, type PlannerChoice, type SpeakerAlignment } from '../../shared/ipc.ts';
+import { isProgramLayout, type ProgramLayout } from '../../shared/program-layout.ts';
 import type { AudioEngine } from '../audio/engine.ts';
 import type { OutputClock } from '../audio/output-clock.ts';
 import { h } from './dom.ts';
@@ -19,6 +20,8 @@ const STATE_LABELS: Record<PartyStatus['state'], string> = {
 
 /** A second click within this window is needed to stop a live party (no accidental stops mid-set). */
 const STOP_CONFIRM_MS = 4_000;
+
+const LAYOUT_LABELS: Record<ProgramLayout, string> = { mono: 'Mono', stereo: 'Stereo', surround: 'Surround 5.1' };
 
 /** Tone of a speaker chip: colour is reserved for state (green live, amber busy, red error). */
 type ChipTone = 'live' | 'busy' | 'danger' | 'quiet';
@@ -112,6 +115,12 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
       .map(([value, label]) => h('option', { value: String(value) }, String(label))));
   const outputSelect = h('select', { id: 'dj-set-output' }, h('option', { value: '' }, 'System default'));
   const outputRow = h('label', { hidden: true }, 'PA output ', outputSelect);
+  // The party hears these channels (docs/PROTOCOL.md §11); the planner spreads them over the phones.
+  const layoutSelect = h('select', { 'aria-label': 'Music channels' },
+    h('option', { value: 'stereo', selected: true }, 'Stereo: left and right'),
+    h('option', { value: 'surround' }, 'Surround 5.1: needs a six-channel input'),
+    h('option', { value: 'mono' }, 'Mono: every phone plays the same'));
+  const layoutNote = h('p', { class: 'muted', hidden: true });
   const joinUrls = h('div');
   const timing = h('p', { class: 'muted', hidden: true });
   const outputTiming = h('p', { class: 'muted', hidden: true });
@@ -133,10 +142,15 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
       h('label', {}, lookaheadSelect),
       outputRow,
       h('span', { class: 'muted' }, 'Through projX: connect the mixer\'s master to an input above and this computer\'s output to the PA. Your headphones and booth out stay live; the PA waits only as long as the phones around it need.')),
+    h('div', { class: 'mode mode-group' },
+      h('span', { class: 'setup-label' }, 'Music channels'),
+      h('label', {}, layoutSelect),
+      h('span', { class: 'muted' }, 'Phones share out the channels by where they stand, so guests hear left and right around the party. A phone that doesn\'t know its place plays them all.')),
+    layoutNote,
     advanced,
     h('p', { class: 'muted' }, 'Setup is locked while the party is live.'),
     joinUrls, timing, outputTiming);
-  const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio, lookaheadSelect];
+  const inputs = [lanRadio, remoteRadio, portInput, urlInput, helperPlanRadio, hostPlanRadio, lookaheadSelect, layoutSelect];
 
   let status = idleStatus();
   let starting = false;
@@ -206,16 +220,18 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
   function selectedMode(): PartyMode {
     const planner: PlannerChoice = hostPlanRadio.checked ? 'host' : 'helper';
     const djSetLookaheadMs = Number(lookaheadSelect.value);
+    const programLayout = isProgramLayout(layoutSelect.value) ? layoutSelect.value : 'stereo';
     return remoteRadio.checked
-      ? { kind: 'remote', url: urlInput.value, planner, djSetLookaheadMs }
-      : { kind: 'lan', port: Number(portInput.value), planner, djSetLookaheadMs };
+      ? { kind: 'remote', url: urlInput.value, planner, djSetLookaheadMs, programLayout }
+      : { kind: 'lan', port: Number(portInput.value), planner, djSetLookaheadMs, programLayout };
   }
 
   /** `planner` is the effective one once live: an older helper leaves the planning to this computer. */
   function describeMode(mode: PartyMode, planner: PlannerChoice = mode.planner ?? 'helper'): string {
     const where = mode.kind === 'lan' ? 'This computer' : `Online helper · ${mode.url || 'no address yet'}`;
     const djSet = mode.djSetLookaheadMs ? ` · PA through projX, up to ${(mode.djSetLookaheadMs / 1000).toFixed(1)} s` : ' · PA from the mixer';
-    return planner === 'host' ? `${where} · aligned here${djSet}` : `${where}${djSet}`;
+    const channels = LAYOUT_LABELS[mode.programLayout ?? 'stereo'];
+    return `${where} · ${channels}${planner === 'host' ? ' · aligned here' : ''}${djSet}`;
   }
 
   function resetConfirm(): void {
@@ -274,6 +290,9 @@ export function renderParty(api: DjApi, audio: Pick<AudioEngine, 'listDjSetOutpu
     joinUrls.replaceChildren(...(next.joinUrls.length
       ? [h('div', { class: 'muted' }, 'Phones on this network reach the party at'), h('ul', { class: 'urls' }, next.joinUrls.map((url) => h('li', {}, url)))]
       : []));
+    const fallback = live && next.programLayout === 'mono' && (next.mode?.programLayout ?? 'stereo') !== 'mono';
+    layoutNote.textContent = fallback ? 'This helper is too old to share out channels, so every phone plays the same mono music.' : '';
+    layoutNote.hidden = !fallback;
     timing.textContent = live && next.mode?.kind === 'lan' ? 'This computer provides the party clock'
       : live && next.helperRoundTripNanos !== null ? `Helper round trip ${(next.helperRoundTripNanos / 1e6).toFixed(1)} ms` : '';
     timing.hidden = !timing.textContent;

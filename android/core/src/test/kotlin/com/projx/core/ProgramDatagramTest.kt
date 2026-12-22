@@ -89,8 +89,10 @@ class ProgramDatagramTest {
 
     @Test
     fun sharedProgramStreamVectors() {
-        for ((name, epoch, firstSequence, opusHead, expected) in vectors("program-stream-vectors.tsv")) {
-            val stream = ProgramStream.parse(mapOf("epoch" to epoch.toDouble(), "firstSequence" to firstSequence, "opusHead" to opusHead))
+        for (fields in vectors("program-stream-vectors.tsv")) {
+            val (name, epoch, firstSequence, opusHead, expected) = fields
+            val message = mapOf("epoch" to epoch.toDouble(), "firstSequence" to firstSequence, "opusHead" to opusHead)
+            val stream = ProgramStream.parse(if (fields[6] == "-") message else message + ("layout" to fields[6]))
             if (expected == "reject") {
                 assertNull(name, stream)
             } else {
@@ -98,6 +100,7 @@ class ProgramDatagramTest {
                 assertEquals(name, epoch.toLong(), accepted.epoch)
                 assertEquals(name, firstSequence.toLong(), accepted.firstSequence)
                 assertEquals(name, opusHead, accepted.opusHead)
+                assertEquals(name, fields[5], accepted.layout.wireName)
             }
         }
     }

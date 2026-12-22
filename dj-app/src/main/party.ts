@@ -32,6 +32,7 @@ import {
   type PartyStatus,
   type PlannerChoice,
 } from '../shared/ipc.ts';
+import { isProgramLayout, PROGRAM_FORMATS, type ProgramLayout } from '../shared/program-layout.ts';
 import { ClockSyncEstimator } from '../shared/clock-sync.ts';
 
 export interface PartyServiceOptions {
@@ -58,9 +59,10 @@ export const PA_REPORT: Readonly<AcousticReport> = {
 /**
  * The PA's report for a party: when the DJ set plays through this app it may wait up to its look-ahead
  * (docs/PROTOCOL.md §10.7), and the planner chooses how long from its nearest speakers' delivery.
+ * A stereo or surround layout asks for the channel field (§11.2).
  */
-export function paReport(lookaheadMs: number): AcousticReport {
-  return { ...PA_REPORT, delayWindow: { minNanos: 0, maxNanos: Math.round(lookaheadMs * 1e6) } };
+export function paReport(lookaheadMs: number, layout: ProgramLayout = 'mono'): AcousticReport {
+  return { ...PA_REPORT, ...(layout === 'mono' ? {} : { channelLayout: layout }), delayWindow: { minNanos: 0, maxNanos: Math.round(lookaheadMs * 1e6) } };
 }
 
 const clockOrigin = process.hrtime.bigint();
@@ -89,7 +91,7 @@ export function parsePartyMode(value: unknown): PartyMode {
     if (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65_535) {
       throw new Error('port must be an integer between 0 and 65535');
     }
-    return { kind: 'lan', port, planner: parsePlanner(mode.planner), djSetLookaheadMs: parseLookahead(mode.djSetLookaheadMs) };
+    return { kind: 'lan', port, planner: parsePlanner(mode.planner), djSetLookaheadMs: parseLookahead(mode.djSetLookaheadMs), programLayout: parseLayout(mode.programLayout) };
   }
   if (mode.kind === 'remote') {
     const url = typeof mode.url === 'string' ? mode.url.trim() : '';
@@ -102,7 +104,7 @@ export function parsePartyMode(value: unknown): PartyMode {
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
       throw new Error('helper URL must start with ws:// or wss://');
     }
-    return { kind: 'remote', url: parsed.toString(), planner: parsePlanner(mode.planner), djSetLookaheadMs: parseLookahead(mode.djSetLookaheadMs) };
+    return { kind: 'remote', url: parsed.toString(), planner: parsePlanner(mode.planner), djSetLookaheadMs: parseLookahead(mode.djSetLookaheadMs), programLayout: parseLayout(mode.programLayout) };
   }
   throw new Error('party mode kind must be "lan" or "remote"');
 }
@@ -115,6 +117,13 @@ function parseLookahead(value: unknown): number {
     throw new Error(`DJ set look-ahead must be an integer from 0 to ${MAX_DJ_SET_LOOKAHEAD_MS} ms`);
   }
   return value;
+}
+
+function parseLayout(value: unknown): ProgramLayout {
+  if (value === undefined || isProgramLayout(value)) {
+    return value ?? 'stereo';
+  }
+  throw new Error('program layout must be "mono", "stereo" or "surround"');
 }
 
 function parsePlanner(value: unknown): PlannerChoice {
@@ -177,8 +186,15 @@ export class PartyService {
     if (this.#status.state !== 'live' || !this.#selfId || hostPeerId !== this.#selfId || socket?.readyState !== WebSocket.OPEN) {
       throw new Error('The program announcement does not belong to the live party');
     }
-    const stream = parseProgramStream({ epoch: this.#programEpoch + 1, firstSequence, opusHead });
+    const layout = this.#status.programLayout ?? 'mono';
+    const stream = parseProgramStream({
+      epoch: this.#programEpoch + 1, firstSequence, opusHead, ...(layout === 'surround' ? { layout } : {}),
+    });
     if (!stream) throw new Error('Invalid program stream configuration or exhausted epochs');
+    // Byte 9 of the header is its channel count.
+    if (Number.parseInt(stream.opusHead.slice(18, 20), 16) !== PROGRAM_FORMATS[layout].channelsPerStream) {
+      throw new Error("The program stream does not match the party's channel layout");
+    }
     if (!this.#supportsProgramStream) return null;
     socket.send(encode({ type: 'program.stream', ...stream }));
     this.#programEpoch = stream.epoch;
@@ -195,7 +211,7 @@ export class PartyService {
     this.#startTask = Promise.resolve().then(() => this.#start(mode, controller.signal));
     const lookaheadMs = mode.djSetLookaheadMs ?? 0;
     this.#paReport = paReport(lookaheadMs);
-    this.#update({ ...idleStatus(), state: 'starting', mode, djSet: lookaheadMs > 0 ? { lookaheadMs, delayMs: null } : null });
+    this.#update({ ...idleStatus(), state: 'starting', mode, djSet: lookaheadMs > 0 ? { lookaheadMs, delayMs: null } : null, programLayout: 'mono' });
     try {
       await this.#startTask;
     } finally {
@@ -301,6 +317,11 @@ export class PartyService {
             sessionCode = message.sessionCode;
             this.#supportsProgramStream = message.programStream === true;
             cleanHandshake();
+            if (message.channelLayouts === true) {
+              const layout = this.#status.mode?.programLayout ?? 'stereo';
+              this.#paReport = paReport(this.#status.djSet?.lookaheadMs ?? 0, layout);
+              this.#update({ ...this.#status, programLayout: layout });
+            }
             // A helper that predates planning, or has it turned off, leaves the planning to the host.
             this.#startAlignment(socket, peerId, message.planner === 'helper' ? 'helper' : 'host', message.speakerState === true);
             resolve({ sessionCode, socket });

@@ -13,19 +13,24 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Owns one codec instance. Use on a serialized decode worker and close when retiring it. */
-internal class ProgramOpusDecoder private constructor(stream: ProgramStream, private var codec: MediaCodec?) : Closeable {
+/**
+ * Owns one codec instance per Opus packet of a slot (three for surround). Use on a serialized decode worker and
+ * close when retiring it.
+ */
+internal class ProgramOpusDecoder private constructor(stream: ProgramStream, private var codecs: List<MediaCodec>) : Closeable {
     private val state = ProgramOpusDecoderState(stream)
     private val outputInfo = MediaCodec.BufferInfo()
+    private val channels = stream.layout.channelsPerStream
     private var nextTimestampMicros = 0L
-    val isUsable get() = codec != null
+    val isUsable get() = codecs.isNotEmpty()
 
     fun decode(slot: ProgramDecodeSlot, timeoutMicros: Int): ProgramOpusDecode? {
         require(timeoutMicros >= 0)
-        val active = codec ?: return null
-        return state.decode(slot) { payload ->
+        if (!isUsable) return null
+        val deadline = System.nanoTime() + timeoutMicros * 1_000L
+        return state.decode(slot) { index, payload ->
             try {
-                decodeRaw(active, payload, timeoutMicros)
+                codecs.getOrNull(index)?.let { decodeRaw(it, payload, deadline) }
             } catch (_: IllegalStateException) {
                 close()
                 null
@@ -33,9 +38,8 @@ internal class ProgramOpusDecoder private constructor(stream: ProgramStream, pri
         }
     }
 
-    private fun decodeRaw(active: MediaCodec, payload: ByteArray, timeoutMicros: Int): ProgramPcmFrame? {
-        val began = System.nanoTime()
-        fun remainingMicros(): Long = (timeoutMicros - (System.nanoTime() - began) / 1_000).coerceAtLeast(0)
+    private fun decodeRaw(active: MediaCodec, payload: ByteArray, deadline: Long): ProgramPcmFrame? {
+        fun remainingMicros(): Long = ((deadline - System.nanoTime()) / 1_000).coerceAtLeast(0)
 
         val inputIndex = active.dequeueInputBuffer(remainingMicros())
         if (inputIndex < 0) return null
@@ -67,43 +71,59 @@ internal class ProgramOpusDecoder private constructor(stream: ProgramStream, pri
     }
 
     private fun readOutput(active: MediaCodec, index: Int, timestamp: Long): ProgramPcmFrame? {
-        val frames = ProgramPcmFrame.FRAMES_PER_SLOT
-        if (outputInfo.presentationTimeUs != timestamp || outputInfo.size != frames * Short.SIZE_BYTES) return null
+        val sampleCount = ProgramPcmFrame.FRAMES_PER_SLOT * channels
+        if (outputInfo.presentationTimeUs != timestamp || outputInfo.size != sampleCount * Short.SIZE_BYTES) return null
         val format = active.getOutputFormat(index)
         if (format.getInteger(MediaFormat.KEY_SAMPLE_RATE) != ProgramPcmFrame.SAMPLE_RATE ||
-            format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != 1 ||
+            format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != channels ||
             (format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                 format.getInteger(MediaFormat.KEY_PCM_ENCODING) != AudioFormat.ENCODING_PCM_16BIT)
         ) return null
         // MediaCodec sets the output buffer's position and limit to the valid data range.
         val output = active.getOutputBuffer(index) ?: return null
         if (output.remaining() != outputInfo.size) return null
-        val samples = ShortArray(frames)
+        val samples = ShortArray(sampleCount)
         output.order(ByteOrder.nativeOrder()).asShortBuffer().get(samples)
-        return ProgramPcmFrame.create(samples)
+        return ProgramPcmFrame.create(samples, channels = channels)
     }
 
     override fun close() {
-        val active = codec ?: return
-        codec = null
-        try {
-            active.release()
-        } catch (_: IllegalStateException) {
-            // The codec may already have failed while processing the last slot.
+        val active = codecs
+        codecs = emptyList()
+        for (codec in active) {
+            try {
+                codec.release()
+            } catch (_: IllegalStateException) {
+                // The codec may already have failed while processing the last slot.
+            }
         }
     }
 
     companion object {
         fun create(stream: ProgramStream): ProgramOpusDecoder? {
-            val active = try {
+            val codecs = mutableListOf<MediaCodec>()
+            repeat(stream.layout.streamCount) {
+                val codec = start(stream)
+                if (codec == null) {
+                    codecs.forEach(MediaCodec::release)
+                    return null
+                }
+                codecs.add(codec)
+            }
+            return ProgramOpusDecoder(stream, codecs)
+        }
+
+        private fun start(stream: ProgramStream): MediaCodec? {
+            val codec = try {
                 MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             } catch (_: IOException) {
                 return null
             } catch (_: IllegalArgumentException) {
                 return null
             }
-            val decoder = ProgramOpusDecoder(stream, active)
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, ProgramPcmFrame.SAMPLE_RATE, 1)
+            val format = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_OPUS, ProgramPcmFrame.SAMPLE_RATE, stream.layout.channelsPerStream,
+            )
             val header = stream.opusHead.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
             // Zero the platform's pre-skip. Both cores apply the original announcement in samples.
             header[10] = 0
@@ -112,16 +132,16 @@ internal class ProgramOpusDecoder private constructor(stream: ProgramStream, pri
             format.setByteBuffer("csd-1", zeroNanos())
             format.setByteBuffer("csd-2", zeroNanos())
             try {
-                active.configure(format, null, null, 0)
-                active.start()
+                codec.configure(format, null, null, 0)
+                codec.start()
             } catch (_: IllegalStateException) {
-                decoder.close()
+                codec.release()
                 return null
             } catch (_: IllegalArgumentException) {
-                decoder.close()
+                codec.release()
                 return null
             }
-            return decoder
+            return codec
         }
 
         private fun zeroNanos(): ByteBuffer = ByteBuffer.allocate(Long.SIZE_BYTES).order(ByteOrder.nativeOrder()).putLong(0, 0L)

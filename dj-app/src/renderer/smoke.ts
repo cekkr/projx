@@ -12,6 +12,7 @@ import { measureLag, OPUS_RATE, opusPreSkip, toneSum } from './audio/codec-delay
 import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
+import { PROGRAM_FORMATS, type ProgramLayout } from '../shared/program-layout.ts';
 import { encodeProgramDatagram, parseProgramDatagram } from '../shared/program-datagram.ts';
 import { renderPlayer } from 'projx-mobile-ui/www/js/views/player.js';
 import { renderParty } from './ui/party-panel.ts';
@@ -57,9 +58,11 @@ async function decodeProgramRms(packets: readonly ProgramPacket[], epoch: number
       // Measure after the first few packets, when the encoder and decoder have passed startup.
       if (decoded++ >= 3) {
         const pcm = new Float32Array(audio.numberOfFrames);
-        audio.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
-        for (const value of pcm) sumSquares += value * value;
-        samples += pcm.length;
+        for (let planeIndex = 0; planeIndex < audio.numberOfChannels; planeIndex++) {
+          audio.copyTo(pcm, { planeIndex, format: 'f32-planar' });
+          for (const value of pcm) sumSquares += value * value;
+          samples += pcm.length;
+        }
       }
       audio.close();
     },
@@ -129,18 +132,42 @@ async function announceProgramStream(api: DjApi, hostPeerId: string, packet: Pic
   return epoch;
 }
 
+interface CodecCheck {
+  announced: number;
+  /** Another channel's tones correlate near 0. Dense independent tones cost a 64 kbit/s pair some of its own. */
+  leastCorrelation: number;
+  /** Lags over every channel, each against its own signal, without and with the announced header. */
+  bareLags: number[];
+  alignedLags: number[];
+  largestPayload: number;
+}
+
+/** The Opus packets of one slot's payload (PROTOCOL §11.1). */
+function splitPayload(payload: Uint8Array<ArrayBuffer>, layout: ProgramLayout): Uint8Array<ArrayBuffer>[] {
+  const packets: Uint8Array<ArrayBuffer>[] = [];
+  let at = 0;
+  for (let i = 1; i < PROGRAM_FORMATS[layout].bitrates.length; i++) {
+    const length = (payload[at]! << 8) | payload[at + 1]!;
+    packets.push(payload.slice(at + 2, at + 2 + length));
+    at += 2 + length;
+  }
+  return [...packets, payload.slice(at)];
+}
+
 /**
- * The encoder worker at `sampleRate` announces its whole delay (PROTOCOL §10.2): a signal other than its own
- * test tone, decoded without the header, lags by the announced pre-skip, and with the header comes out aligned.
+ * The encoder worker at `sampleRate` announces its whole delay (PROTOCOL §10.2) and keeps every channel in
+ * its place (§11.1): signals other than its own test tone, one per channel, decoded without the header, lag by
+ * the announced pre-skip, and with the header come out aligned.
  */
-async function verifyCodecDelay(sampleRate: number): Promise<{ announced: number; bareLag: number; alignedLag: number }> {
-  const buffer = createProgramBuffer(sampleRate);
+async function verifyCodec(sampleRate: number, layout: ProgramLayout): Promise<CodecCheck> {
+  const { channels, channelsPerStream, bitrates } = PROGRAM_FORMATS[layout];
+  const buffer = createProgramBuffer(sampleRate, channels);
   const writer = new ProgramBufferWriter(buffer);
   const size = buffer.framesPerPacket;
   const packetsInFlight = new Int32Array(buffer.packetsInFlight);
   const frames = 40;
-  const signal = (rate: number, length: number) => toneSum(rate, length, 0, 230, 1.15, 0.414_213_562);
-  const input = signal(sampleRate, frames * size);
+  const signal = (channel: number, rate: number, length: number) => toneSum(rate, length, 0, 230 + 17 * channel, 1.15, 0.414_213_562 + 0.05 * channel);
+  const input = Array.from({ length: channels }, (_, channel) => signal(channel, sampleRate, frames * size));
   const worker = new Worker(new URL('./program-encoder-worker.js', import.meta.url), { type: 'module' });
   type Packet = Extract<ProgramEncoderMessage, { type: 'packet' }>;
   const packets: Packet[] = [];
@@ -154,47 +181,66 @@ async function verifyCodecDelay(sampleRate: number): Promise<{ announced: number
   };
   worker.onerror = (event) => { error = event.message; };
   try {
-    worker.postMessage({ buffer, sampleRate });
+    worker.postMessage({ buffer, sampleRate, layout });
     for (let k = 0; k < frames; k += 4) {
       // Four frames at a time, after the encoder has caught up, so the bounded buffer never drops one.
       if (!await waitFor(() => packets.length >= k - 3 || error !== undefined) || error) throw new Error(error ?? `The Opus encoder stalled at frame ${k}`);
-      for (let i = k; i < k + 4; i++) writer.write(input.subarray(i * size, (i + 1) * size), (i + 1) * size, size);
+      for (let i = k; i < k + 4; i++) writer.write(input.map((plane) => plane.subarray(i * size, (i + 1) * size)), (i + 1) * size, size);
     }
     if (!await waitFor(() => packets.length >= frames - 4 || error !== undefined) || error) throw new Error(error ?? 'Too few Opus packets');
     if (packets.some((packet, i) => packet.sequence !== i + 1)) throw new Error('The Opus stream skipped a frame');
     const config = packets[0]?.decoderConfig;
-    if (!config || config.sampleRate !== OPUS_RATE) throw new Error('No 48 kHz Opus decoder configuration');
-    const decode = async (description?: Uint8Array<ArrayBuffer>) => {
-      const out: Float32Array[] = [];
+    if (!config || config.sampleRate !== OPUS_RATE || config.layout !== layout || config.numberOfChannels !== channelsPerStream) {
+      throw new Error(`No 48 kHz Opus decoder configuration for ${layout}`);
+    }
+    const decode = async (stream: number, description?: Uint8Array<ArrayBuffer>) => {
+      const planes: Float32Array[][] = Array.from({ length: channelsPerStream }, () => []);
       const decoder = new AudioDecoder({
         error: (failure) => { error = failure.message; },
         output: (audio) => {
-          const pcm = new Float32Array(audio.numberOfFrames);
-          audio.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' });
-          out.push(pcm);
+          planes.forEach((plane, planeIndex) => {
+            const pcm = new Float32Array(audio.numberOfFrames);
+            audio.copyTo(pcm, { planeIndex, format: 'f32-planar' });
+            plane.push(pcm);
+          });
           audio.close();
         },
       });
-      decoder.configure({ codec: 'opus', sampleRate: OPUS_RATE, numberOfChannels: 1, ...(description ? { description } : {}) });
+      decoder.configure({ codec: 'opus', sampleRate: OPUS_RATE, numberOfChannels: channelsPerStream, ...(description ? { description } : {}) });
       for (const packet of packets) {
-        decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: (packet.sequence - 1) * PROGRAM_FRAME_US, duration: PROGRAM_FRAME_US, data: packet.payload }));
+        decoder.decode(new EncodedAudioChunk({
+          type: 'key', timestamp: (packet.sequence - 1) * PROGRAM_FRAME_US, duration: PROGRAM_FRAME_US, data: splitPayload(packet.payload, layout)[stream]!,
+        }));
       }
       await decoder.flush();
       decoder.close();
-      const joined = new Float32Array(out.reduce((n, pcm) => n + pcm.length, 0));
-      out.reduce((offset, pcm) => { joined.set(pcm, offset); return offset + pcm.length; }, 0);
-      return joined;
+      return planes.map((plane) => {
+        const joined = new Float32Array(plane.reduce((n, pcm) => n + pcm.length, 0));
+        plane.reduce((offset, pcm) => { joined.set(pcm, offset); return offset + pcm.length; }, 0);
+        return joined;
+      });
     };
-    const reference = signal(OPUS_RATE, frames * 480);
-    const bare = measureLag(await decode(), reference);
-    // With the header the decoder discards the announced pre-skip, so the program lines up with its input.
-    // 100 samples of padding keep a lag near zero inside the search, so an early output would show.
-    const aligned = await decode(config.description);
-    const padded = new Float32Array(aligned.length + 100);
-    padded.set(aligned, 100);
-    const withHeader = measureLag(padded, reference);
+    const result: CodecCheck = {
+      announced: opusPreSkip(config.description), bareLags: [], alignedLags: [], leastCorrelation: 1,
+      largestPayload: Math.max(...packets.map(({ payload }) => payload.byteLength)),
+    };
+    for (let stream = 0; stream < bitrates.length; stream++) {
+      const bare = await decode(stream);
+      // With the header the decoder discards the announced pre-skip, so the program lines up with its input.
+      const aligned = await decode(stream, config.description);
+      for (let plane = 0; plane < channelsPerStream; plane++) {
+        const reference = signal(stream * channelsPerStream + plane, OPUS_RATE, frames * 480);
+        const withoutHeader = measureLag(bare[plane]!, reference);
+        // 100 samples of padding keep a lag near zero inside the search, so an early output would show.
+        const padded = new Float32Array(aligned[plane]!.length + 100);
+        padded.set(aligned[plane]!, 100);
+        result.bareLags.push(withoutHeader.lagSamples);
+        result.alignedLags.push(measureLag(padded, reference).lagSamples - 100);
+        result.leastCorrelation = Math.min(result.leastCorrelation, withoutHeader.correlation);
+      }
+    }
     if (error) throw new Error(error);
-    return { announced: opusPreSkip(config.description), bareLag: bare.lagSamples, alignedLag: withHeader.lagSamples - 100 };
+    return result;
   } finally {
     worker.terminate();
   }
@@ -202,7 +248,7 @@ async function verifyCodecDelay(sampleRate: number): Promise<{ announced: number
 
 async function verifyProgramGap(api: DjApi, hostPeerId: string): Promise<boolean> {
   const sampleRate = 44_100;
-  const buffer = createProgramBuffer(sampleRate);
+  const buffer = createProgramBuffer(sampleRate, 2);
   const writer = new ProgramBufferWriter(buffer);
   const packetsInFlight = new Int32Array(buffer.packetsInFlight);
   const worker = new Worker(new URL('./program-encoder-worker.js', import.meta.url), { type: 'module' });
@@ -219,10 +265,10 @@ async function verifyProgramGap(api: DjApi, hostPeerId: string): Promise<boolean
   worker.onerror = (event) => { error = event.message; };
   const feed = (sequence: number) => {
     const pcm = new Float32Array(buffer.framesPerPacket);
-    for (let i = 0; i < 4; i++) writer.write(pcm, (sequence + i) * pcm.length, pcm.length);
+    for (let i = 0; i < 4; i++) writer.write([pcm, pcm], (sequence + i) * pcm.length, pcm.length);
   };
   try {
-    worker.postMessage({ buffer, sampleRate });
+    worker.postMessage({ buffer, sampleRate, layout: 'stereo' });
     feed(5);
     if (!await waitFor(() => packets.length >= 2 || error !== undefined) || error) {
       throw new Error(error ?? 'No packets from the first Opus stream');
@@ -332,6 +378,14 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
     picker.dispatchEvent(new Event('change'));
     check(view.connections.querySelector('.network-detail')!.textContent!.includes('120–300 Hz: -3.0 dB') &&
       view.connections.querySelector('.network-detail')!.textContent!.includes('800 Hz–2 kHz: muted'), 'inspector shows the last planned gains and muted bands');
+    current.alignment!.speakers[0]!.channelGain = [0.75, 0.25];
+    push(current);
+    check(view.connections.querySelector('.network-detail')!.textContent!.includes('Left: 75%\nRight: 25%'), 'inspector shows which channels a speaker leans to');
+    push({ ...current, mode: { kind: 'remote', url: 'wss://helper.example/ws', programLayout: 'surround' }, programLayout: 'mono' });
+    const monoNoted = view.network.textContent!.includes('too old to share out channels');
+    push({ ...current, mode: { kind: 'lan', port: 8787, programLayout: 'surround' }, programLayout: 'surround' });
+    check(monoNoted && !view.network.textContent!.includes('too old to share out channels') && view.networkSummary.textContent!.includes('Surround 5.1'),
+      'Setup names the party\'s channels and says when the helper only supports mono');
     current.alignment!.speakers[0]!.ackedVersion = 0;
     push(current);
     check(!view.speakers.querySelector('.speaker-overview')!.textContent!.includes('Ready · equalized') &&
@@ -573,10 +627,12 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       `hardware output timestamp is on the LAN clock${clock ? `, IPC half-RTT ${(Number(clock.ipcUncertaintyNanos) / 1e6).toFixed(2)} ms` : ''}`);
     const hostPeerId = (await api.party.status()).peers.find((peer) => peer.role === 'host')?.peerId;
     if (!hostPeerId) throw new Error('The live party has no host peer');
-    for (const rate of [48_000, 44_100]) {
-      const delay = await verifyCodecDelay(rate);
-      check(Math.abs(delay.bareLag - delay.announced) <= 0.6 && delay.announced >= 312 && Math.abs(delay.alignedLag) <= 0.6,
-        `Opus at ${rate / 1000} kHz announces its measured delay: pre-skip ${delay.announced}, decoded lag ${delay.bareLag.toFixed(2)} without the header, ${delay.alignedLag.toFixed(2)} with it`);
+    for (const [rate, layout] of [[48_000, 'mono'], [44_100, 'mono'], [48_000, 'stereo'], [44_100, 'stereo'], [48_000, 'surround'], [44_100, 'surround']] as const) {
+      const codec = await verifyCodec(rate, layout);
+      const list = (lags: number[]) => lags.map((lag) => lag.toFixed(2)).join(' ');
+      check(codec.bareLags.every((lag) => Math.abs(lag - codec.announced) <= 0.6) && codec.announced >= 312
+        && codec.alignedLags.every((lag) => Math.abs(lag) <= 0.6) && codec.leastCorrelation > 0.8 && codec.largestPayload <= 992,
+      `${layout} Opus at ${rate / 1000} kHz keeps its channels and announces its measured delay: pre-skip ${codec.announced}, decoded lags ${list(codec.bareLags)} without the header, ${list(codec.alignedLags)} with it, correlation ≥ ${codec.leastCorrelation.toFixed(3)}, slots ≤ ${codec.largestPayload} bytes`);
     }
     check(await verifyProgramGap(api, hostPeerId),
       '44.1 kHz input encodes to 48 kHz and announces a new epoch at the original sequence after a gap');
@@ -623,6 +679,8 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       const realizedDelay = last.outputReferenceNanos - last.referenceNanos;
       check(refreshed && encoderClockProbes >= 25 && continuous,
         `PA clock stayed continuous past its initial anchor horizon (${packets.length} packets, ${encoderClockProbes} IPC probes)`);
+      check(batch[0]!.decoderConfig?.layout === 'stereo' && (await api.party.status()).programLayout === 'stereo',
+        'the PA mix is encoded in the party\'s stereo layout');
       check(batch[0]!.outputReferenceNanos - batch[0]!.referenceNanos < 10_000n
         && realizedDelay >= 3_996_000n && realizedDelay <= 4_004_000n,
       `live Opus packets tracked the PA's look-ahead ramp to ${(Number(realizedDelay) / 1e6).toFixed(3)} ms`);

@@ -20,7 +20,8 @@ export type PlanRejection =
   | 'out_of_window'
   | 'unsupported_band'
   | 'unsafe_gain'
-  | 'band_delay';
+  | 'band_delay'
+  | 'channel_mix';
 
 export interface BandControls {
   /** `null` mutes the band. */

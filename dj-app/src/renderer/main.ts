@@ -66,7 +66,7 @@ api.party.onStatus((status) => {
   clockSession = status.state === 'live' && status.djSet && status.mode?.kind === 'lan' ? status.sessionCode : null;
   if (clockSession !== previous) party.showOutputClock(null);
   if (status.state === 'live' && status.djSet) {
-    void engine.setDjSet(status.djSet.lookaheadMs / 1000).then(() => {
+    void engine.setDjSet(status.djSet.lookaheadMs / 1000, status.programLayout ?? 'mono').then(() => {
       if (update !== djSetUpdate) return;
       if (status.djSet?.delayMs != null) engine.rampDjSet(status.djSet.delayMs / 1000);
       if (clockSession !== previous) void measureOutputClock();
