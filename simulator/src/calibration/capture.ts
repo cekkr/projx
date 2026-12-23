@@ -176,6 +176,9 @@ export class ProgramCapture {
   readonly #pcm: Float32Array;
   readonly #rms: number;
   readonly #kernels: Float32Array[];
+  /** What a device plays instead of the program, and the RMS its level refers to (PROTOCOL §11.2). */
+  readonly #channels: ReadonlyMap<string, Float32Array>;
+  readonly #channelRms: number;
   /** Per loudspeaker drive: the distorted program split into the six bands, unit RMS overall. */
   readonly #bands = new Map<string, Float32Array[]>();
   readonly #quiet: Scene;
@@ -185,7 +188,7 @@ export class ProgramCapture {
   #antiAlias: Float32Array | undefined;
   #lowRateReference: Float32Array | undefined;
 
-  constructor(scene: Scene, dsp: Dsp, pcm: Float32Array, options: { phat?: boolean } = {}) {
+  constructor(scene: Scene, dsp: Dsp, pcm: Float32Array, options: { phat?: boolean; channels?: ReadonlyMap<string, Float32Array> } = {}) {
     if (scene.sampleRate !== 48_000 || pcm.length < 4 * XCORR_SIZE || !pcm.every(Number.isFinite)) {
       throw new RangeError('program must be finite mono PCM at 48 kHz, at least 0.7 s long');
     }
@@ -199,25 +202,35 @@ export class ProgramCapture {
     // Noise without the PA's music: the music is rendered, not modelled as noise.
     this.#quiet = { ...scene, musicDuringCalibration: false };
     this.#phat = options.phat ?? true;
+    // A stereo program's sides keep their balance: both levels refer to the sides' mean power.
+    this.#channels = options.channels ?? new Map();
+    let power = 0;
+    for (const channel of this.#channels.values()) {
+      if (channel.length !== pcm.length || !channel.every(Number.isFinite)) throw new RangeError('a channel must be finite PCM as long as the program');
+      power += dsp.analyzeLevel(channel).sumSquares / pcm.length / this.#channels.size;
+    }
+    this.#channelRms = Math.sqrt(power) || rms;
   }
 
   get durationS(): number {
     return this.#pcm.length / this.#scene.sampleRate;
   }
 
-  /** The program through a loudspeaker of `drive`, in bands (looped at its ends). */
-  #bandsOf(drive: number): Float32Array[] {
-    const key = drive.toFixed(1);
+  /** What `deviceId` plays through a loudspeaker of `drive`, in bands (looped at its ends). */
+  #bandsOf(drive: number, deviceId: string): Float32Array[] {
+    const channel = this.#channels.get(deviceId);
+    const rms = channel ? this.#channelRms : this.#rms;
+    const key = `${drive.toFixed(1)}${channel ? `:${deviceId}` : ''}`;
     const cached = this.#bands.get(key);
     if (cached) return cached;
     const n = this.#pcm.length;
-    const dry = renderSpeakerPcm(this.#dsp, this.#pcm, Number(key));
+    const dry = renderSpeakerPcm(this.#dsp, channel ?? this.#pcm, Number(drive.toFixed(1)));
     // Circular filtering: pad with the loop's other end so the bands loop cleanly too.
     const padded = new Float32Array(n + 2 * HALF);
     for (let i = 0; i < padded.length; i++) padded[i] = dry[(i - HALF + n) % n]!;
     const bands = this.#kernels.map((kernel) => {
       const filtered = this.#dsp.convolve(padded, kernel);
-      return filtered.slice(2 * HALF, 2 * HALF + n).map((value) => value / this.#rms);
+      return filtered.slice(2 * HALF, 2 * HALF + n).map((value) => value / rms);
     });
     this.#bands.set(key, bands);
     return bands;
@@ -265,7 +278,7 @@ export class ProgramCapture {
     // Sample k is heard at true time startS + k/fs + the phone's clock-sync residual.
     const trueStart = startS + receiver.syncErrorS;
     for (const copy of copies) {
-      const signal = this.#bandsOf(copy.drive)[copy.band]!;
+      const signal = this.#bandsOf(copy.drive, copy.deviceId)[copy.band]!;
       const position = (trueStart - copy.timeS) * fs;
       const whole = Math.floor(position);
       const frac = position - whole;

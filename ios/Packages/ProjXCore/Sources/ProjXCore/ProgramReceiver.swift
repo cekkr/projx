@@ -43,6 +43,9 @@ public struct ProgramReceiver: Sendable {
     }
 
     public let stream: ProgramStream
+    /// How long before its slot's PA presentation instant a decoded frame is due: the codec delay, the channel
+    /// mixer's hold, and the latency of what the engine renders it through (§9.7).
+    let leadNanos: Int64
     private var playback: ProgramDatagramBuffer
     private var receipts: ProgramFrameBuffer<DeliveryReceipt>
     private var estimator = DeliveryWindowEstimator()
@@ -52,23 +55,33 @@ public struct ProgramReceiver: Sendable {
 
     public var nextDeliverySequence: Int64? { receipts.nextSequence }
 
-    private init(stream: ProgramStream, playback: ProgramDatagramBuffer, receipts: ProgramFrameBuffer<DeliveryReceipt>) {
+    private init(
+        stream: ProgramStream, leadNanos: Int64, playback: ProgramDatagramBuffer, receipts: ProgramFrameBuffer<DeliveryReceipt>
+    ) {
         self.stream = stream
+        self.leadNanos = leadNanos
         self.playback = playback
         self.receipts = receipts
     }
 
-    public static func start(stream: ProgramStream, firstSequence: Int64) -> Self? {
-        guard let playback = stream.makeBuffer(startingAt: firstSequence),
+    /// `renderLatencyNanos` is the engine's own latency between a decoded frame and its output frame.
+    public static func start(stream: ProgramStream, firstSequence: Int64, renderLatencyNanos: Int64 = 0) -> Self? {
+        guard (0...DeliveryWindowEstimator.maxDelayNanos).contains(renderLatencyNanos),
+              let playback = stream.makeBuffer(startingAt: firstSequence),
               let receipts = ProgramFrameBuffer<DeliveryReceipt>.start(firstSequence: firstSequence)
         else { return nil }
-        return Self(stream: stream, playback: playback, receipts: receipts)
+        return Self(stream: stream, leadNanos: stream.decodeLeadNanos + renderLatencyNanos, playback: playback, receipts: receipts)
     }
 
     /// Admits a datagram to either window. Only a measurable copy can replace an unmeasured receipt.
     @discardableResult
     public mutating func offer(_ datagram: Data, arrivalLocalNanos: Int64, clockAtReceipt: ClockEstimate?) -> Bool {
-        guard let packet = ProgramDatagram.parse(datagram), packet.epoch == stream.epoch else { return false }
+        guard let packet = ProgramDatagram.parse(datagram) else { return false }
+        return offer(packet, arrivalLocalNanos: arrivalLocalNanos, clockAtReceipt: clockAtReceipt)
+    }
+
+    mutating func offer(_ packet: ProgramDatagram, arrivalLocalNanos: Int64, clockAtReceipt: ClockEstimate?) -> Bool {
+        guard packet.epoch == stream.epoch else { return false }
         let buffered = playback.offer(packet)
         let previous = receipts.packet(at: packet.sequence)
         if previous?.measurement != nil { return buffered }
@@ -130,13 +143,24 @@ public struct ProgramReceiver: Sendable {
 
     public func deliveryBound() -> DeliveryBound { estimator.estimate() }
 
-    /// The window minimum to report (§10.2), with the codec delay and the channel mixer's hold counted as decoding time.
+    /// The window minimum to report (§10.2), with the frames' lead counted as decoding time.
     public func minimumDelayNanos(outputLatencyNanos: Int64, decodeNanos: Int64, paOutputLatencyNanos: Int64) -> Int64 {
         guard decodeNanos >= 0 else { return DeliveryWindowEstimator.maxDelayNanos }
-        let (decode, overflow) = decodeNanos.addingReportingOverflow(stream.decodeLeadNanos)
+        let (decode, overflow) = decodeNanos.addingReportingOverflow(leadNanos)
         return overflow ? DeliveryWindowEstimator.maxDelayNanos : deliveryBound().minimumDelayNanos(
             outputLatencyNanos: outputLatencyNanos, decodeNanos: decode, paOutputLatencyNanos: paOutputLatencyNanos
         )
+    }
+
+    /// The next slot to decode, and its packet once one arrived.
+    var nextPlayback: (sequence: Int64, packet: ProgramDatagram?)? {
+        guard pendingDecode == nil else { return nil }
+        return playback.nextSequence.map { ($0, playback.peekNext()) }
+    }
+
+    /// Retires slots that will not be decoded. What follows starts from silence.
+    mutating func skipPlayback(to sequence: Int64) {
+        if playback.advance(to: sequence) { resetPlayback() }
     }
 
     public mutating func beginDecode() -> ProgramDecodeSlot? {
@@ -233,7 +257,6 @@ public struct ProgramReceiver: Sendable {
             gaps = PlaybackGapTracker()
             return DecodeDecision(action: .silence, clearQueuedAudio: true)
         }
-        // The frame starts the codec delay, and the channel mixer's hold, before its slot's PA presentation instant.
         let position = decoded ? slot.packet.flatMap { project($0.presentationReferenceNanos) } : nil
         let action = gaps.advance(frameReady: position != nil)
         let gapPosition = action == .conceal || action == .fadeOut
@@ -241,7 +264,7 @@ public struct ProgramReceiver: Sendable {
         return DecodeDecision(action: action, position: position, gapPosition: gapPosition)
 
         func project(_ presentation: Int64) -> Int64? {
-            let (start, overflow) = presentation.subtractingReportingOverflow(stream.decodeLeadNanos)
+            let (start, overflow) = presentation.subtractingReportingOverflow(leadNanos)
             return overflow ? nil : schedule(start, clock, delay)
         }
     }

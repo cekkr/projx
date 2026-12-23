@@ -8,12 +8,12 @@ const MIN_LOG2: i32 = 8;
 const MAX_LOG2: i32 = 13; // 8192 points
 
 // Byte sizes are literals because memory.data needs compile-time constants (8192 × 4 bytes).
-const input = memory.data(32768, 16); // f32[n]   caller-written samples (reference or recording block)
+export const input = memory.data(32768, 16); // f32[n]   caller-written samples (reference or recording block)
 const refRe = memory.data(32768, 16); // f32[n]   reference spectrum
 const refIm = memory.data(32768, 16); // f32[n]
-const re = memory.data(32768, 16); // f32[n]      working buffers
-const im = memory.data(32768, 16); // f32[n]
-const output = memory.data(32768, 16); // f32[n]  correlation by lag
+export const re = memory.data(32768, 16); // f32[n]      working buffers
+export const im = memory.data(32768, 16); // f32[n]
+export const output = memory.data(32768, 16); // f32[n]  correlation by lag
 const bitReversed = memory.data(32768, 16); // i32[n]
 const cosTable = memory.data(16384, 16); // f32[n/2]
 const sinTable = memory.data(16384, 16); // f32[n/2]
@@ -35,11 +35,11 @@ let referenceEnergy: f64 = 0;
 let peakValue: f64 = 0;
 let blockEnergy: f64 = 0;
 
-@inline function f32At(base: usize, index: i32): f32 {
+@inline export function f32At(base: usize, index: i32): f32 {
   return load<f32>(base + (<usize>index << 2));
 }
 
-@inline function setF32(base: usize, index: i32, value: f32): void {
+@inline export function setF32(base: usize, index: i32, value: f32): void {
   store<f32>(base + (<usize>index << 2), value);
 }
 
@@ -98,7 +98,7 @@ export function xcorrInit(log2: i32): bool {
 }
 
 /** Loads the real input into re/im in bit-reversed order. */
-function loadInput(): void {
+export function loadInput(): void {
   for (let i = 0; i < size; i++) {
     const target = load<i32>(bitReversed + (<usize>i << 2));
     setF32(re, target, f32At(input, i));
@@ -107,7 +107,7 @@ function loadInput(): void {
 }
 
 /** Swaps re/im into bit-reversed order in place. */
-function bitReverseInPlace(): void {
+export function bitReverseInPlace(): void {
   for (let i = 0; i < size; i++) {
     const j = load<i32>(bitReversed + (<usize>i << 2));
     if (i < j) {
@@ -122,7 +122,7 @@ function bitReverseInPlace(): void {
 }
 
 /** Radix-2 butterflies on bit-reversed re/im. Forward uses e^(−iθ), inverse e^(+iθ) (unscaled). */
-function butterflies(inverse: bool): void {
+export function butterflies(inverse: bool): void {
   const n = size;
   const sign: f32 = inverse ? -1 : 1;
   for (let length = 2; length <= n; length <<= 1) {

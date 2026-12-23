@@ -19,6 +19,7 @@ internal class ProgramAudioOutput private constructor(
     private var underruns = 0
     private var routeId: Int? = null
     private var lastAnchor: OutputClockAnchor? = null
+    private var playedFrames = 0L
 
     val isRunning get() = activeTrack() != null
 
@@ -57,13 +58,18 @@ internal class ProgramAudioOutput private constructor(
     val firstWritableFrame: Long?
         get() = if (activeTrack() != null) queue.firstWritableFrame else null
 
+    /** The first frame the track can still take. Frames already handed to it are final. */
+    val earliestWritableFrame: Long?
+        get() = if (activeTrack() != null) queue.nextOutputFrame else null
+
     fun apply(decision: ProgramPcmDecision): Boolean {
         if (decision.clearQueuedAudio) {
             close()
             return true
         }
         activeTrack() ?: return false
-        return decision.write?.let(queue::offer) ?: true
+        // What is left of a slot that took too long to decode still plays on time.
+        return decision.write?.remaining(queue.nextOutputFrame)?.let(queue::offer) ?: true
     }
 
     /** Submits the next contiguous chunk without blocking. Short writes leave their suffix queued. */
@@ -78,6 +84,21 @@ internal class ProgramAudioOutput private constructor(
         } catch (_: IllegalStateException) {
             close()
             null
+        }
+    }
+
+    /**
+     * Hands over the queued audio, as far as the track has room. A streaming track that runs dry loses its timeline,
+     * so silence follows once less than half its buffer is left.
+     */
+    fun keepFilled(): Boolean {
+        val active = activeTrack() ?: return false
+        // The head position is an unsigned 32-bit counter that wraps after a day.
+        playedFrames += (active.playbackHeadPosition - playedFrames.toInt()).toLong() and 0xffff_ffffL
+        val end = maxOf(queue.firstWritableFrame, playedFrames + active.bufferSizeInFrames / 2)
+        while (true) {
+            val accepted = pump(untilFrame = end) ?: return false
+            if (accepted == 0) return true
         }
     }
 

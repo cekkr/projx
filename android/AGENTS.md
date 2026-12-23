@@ -121,11 +121,15 @@ WebView configuration and the bridge endpoint.
 
 ### [`app/src/main/java/com/projx/app/ProgramOpusDecoder.kt`](app/src/main/java/com/projx/app/ProgramOpusDecoder.kt)
 
-`ProgramOpusDecoder` drives PCM16 `MediaCodec` instances on a serialized decode worker: one, or one per channel pair of a surround program, which share the caller's budget and retire together. It sets zero platform pre-skip and lets the core apply the announcement. It bounds codec waits to the caller's budget, checks the output timestamp against the submitted packet, and releases a codec after an abandoned submission. Pass direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot, and close the decoder on retirement. The live worker still needs to connect the decoder and output writer to the transport.
+`ProgramOpusDecoder` drives PCM16 `MediaCodec` instances on a serialized decode worker: one, or one per channel pair of a surround program, which share the caller's budget and retire together. It sets zero platform pre-skip and lets the core apply the announcement. It bounds codec waits to the caller's budget, checks the output timestamp against the submitted packet, and releases a codec after an abandoned submission. Pass direct or concealed PCM to `finishDecodeForPcmOutput` with the original slot, and close the decoder on retirement. `ProgramPlaybackWorker` drives it.
 
 ### [`app/src/main/java/com/projx/app/ProgramAudioOutput.kt`](app/src/main/java/com/projx/app/ProgramAudioOutput.kt)
 
-`ProgramAudioOutput` primes a 48 kHz streaming `AudioTrack` with silence, reads its presentation timestamps and pumps the frame queue with nonblocking writes. A partial write retains the unaccepted suffix. An underrun, route change, counter regression or queue-clear decision flushes and releases the track. Create a fresh writer and reset receiver playback after retirement.
+`ProgramAudioOutput` primes a 48 kHz streaming `AudioTrack` with silence, reads its presentation timestamps and pumps the frame queue with nonblocking writes. A partial write retains the unaccepted suffix. `keepFilled` tops the track up with silence, up to half its buffer, before it runs dry. A write whose first frames have elapsed loses only those. An underrun, route change, counter regression or queue-clear decision flushes and releases the track. Create a fresh writer and reset receiver playback after retirement.
+
+### [`app/src/main/java/com/projx/app/ProgramPlaybackWorker.kt`](app/src/main/java/com/projx/app/ProgramPlaybackWorker.kt)
+
+`ProgramPlaybackWorker` plays one announced epoch on its own thread. It mirrors the iOS worker: it connects `ProgramPlayer`, `ProgramOpusDecoder` and `ProgramAudioOutput`, and starts a new writer after a route change, an underrun or a queue clear. Its wake-ups only decide when to do work: every frame is placed on the hardware clock. It calls `keepFilled` after every slot, because several can be due at once and the track must not run dry while they decode. Use `offer`, `follow`, `finalizeDueDeliverySlots` and `status`, and close it when the epoch or the party ends. Nothing in the app starts it yet, because there is no transport. It ran in a temporary activity on an emulator ([playback experiment](../simulator/PLAYBACK_EXPERIMENTS.md#an-android-emulator)).
 
 ### [`app/src/main/java/com/projx/app/SimulatorAudition.kt`](app/src/main/java/com/projx/app/SimulatorAudition.kt)
 
@@ -233,7 +237,9 @@ The debug-only venue simulator link validates launch settings and bridge message
 
 ### [`core/src/main/kotlin/com/projx/core/OutputClock.kt`](core/src/main/kotlin/com/projx/core/OutputClock.kt)
 
-`OutputClock` projects from two advancing hardware timestamps to the first output frame at or after a target. Supply a bounded horizon and discard the mapping on route changes or discontinuities. The audio shell still needs to read and deliver `AudioTimestamp` observations.
+`OutputClock` projects from two advancing hardware timestamps to the first output frame at or after a target. Supply a bounded horizon and discard the mapping on route changes or discontinuities.
+
+`OutputClockTracker` turns one writer's timestamps into that mapping ([PROTOCOL §4](../docs/PROTOCOL.md#4-playback-scheduling)). It measures the rate over the last 8 s, ignores a repeated position, drops an anchor more than 0.5 % off nominal, and returns false when the counter goes backwards. Use a new tracker with each writer.
 
 ### [`core/src/main/kotlin/com/projx/core/PlaybackSchedule.kt`](core/src/main/kotlin/com/projx/core/PlaybackSchedule.kt)
 
@@ -268,7 +274,7 @@ The debug-only venue simulator link validates launch settings and bridge message
 
 ### [`core/src/main/kotlin/com/projx/core/ProgramReceiver.kt`](core/src/main/kotlin/com/projx/core/ProgramReceiver.kt)
 
-`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. The deadline is for the decoded frame, which starts the stream's codec delay before the slot's PA presentation instant. No deadline is given if that subtraction underflows. A stereo or surround program is also due the mixer's 20 ms lead earlier (§11.4). `minimumDelayNanos` reports the window minimum with the codec delay and that lead added to decoding. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock. A decoder configured with the `OpusHead` trims its first frame by the pre-skip, including after a late join. Place its samples after the deadline by that same amount.
+`ProgramReceiver.start` anchors both cursors to an intended sequence of the announced stream. `offer` admits packets independently for decode and receipt-time measurement. `finalizeDueDeliverySlots` closes up to 300 consecutive slots per call using local repair deadlines supplied by the transport. It uses receipt timestamps to exclude copies received after their cutoff, even during catch-up. `restartDelivery` discards receipts and measurements after a clock reset. `beginDecode` and `finishDecode` pair the pending slot with its decoder completion. The deadline is for the decoded frame, which starts the stream's codec delay before the slot's PA presentation instant. No deadline is given if that subtraction underflows. A stereo or surround program is also due the mixer's 20 ms lead earlier (§11.4). `renderLatencyNanos` at the start adds what the engine holds back, such as the band filter's latency. `skipPlayback` retires slots that will not be decoded. `minimumDelayNanos` reports the window minimum with the codec delay and that lead added to decoding. Pass the current clock and realized delay only when the speaker is eligible. Schedule ready frames and gap actions on the hardware clock. A decoder configured with the `OpusHead` trims its first frame by the pre-skip, including after a late join. Place its samples after the deadline by that same amount.
 
 [`ProgramReceiverTest.kt`](core/src/test/kotlin/com/projx/core/ProgramReceiverTest.kt) runs the [shared receiver trace](../docs/program-receiver-vectors.tsv) with a zero pre-skip. It tests Chromium's 312-sample codec delay against the deadline and window minimum, as well as deadline boundaries, unmeasurable receipts, bounded catch-up, delivery reset and stale completions.
 
@@ -288,9 +294,23 @@ The debug-only venue simulator link validates launch settings and bridge message
 
 ### [`core/src/main/kotlin/com/projx/core/ChannelMix.kt`](core/src/main/kotlin/com/projx/core/ChannelMix.kt)
 
-Stereo and surround on the device ([PROTOCOL §11](../docs/PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned)). `ProgramLayout` gives the channels, codec streams and downmix of a program and splits a surround payload into its three packets. `ChannelMix` holds a plan's gains and offsets, `HostSides` the reported times from the host's two sides. `ChannelMixer` turns the decoded channels of each 480-frame slot into the one signal the loudspeaker plays. It holds the program 20 ms, moves offsets along §9.6's ramp and ramps gains over a second. Create one per decoded stream and call it on the decode worker, before `finishDecodeForPcmOutput`. The live worker does not call it yet.
+Stereo and surround on the device ([PROTOCOL §11](../docs/PROTOCOL.md#11-stereo-and-surround--implemented-planner-wire-cores-live-playback-planned)). `ProgramLayout` gives the channels, codec streams and downmix of a program and splits a surround payload into its three packets. `ChannelMix` holds a plan's gains and offsets, `HostSides` the reported times from the host's two sides. `ChannelMixer` turns the decoded channels of each 480-frame slot into the one signal the loudspeaker plays. It holds the program 20 ms, moves offsets along §9.6's ramp and ramps gains over a second. Create one per decoded stream and call it on the decode worker, before `finishDecodeForPcmOutput`. `ProgramPlayer` calls it.
 
 - **Tests:** [`ChannelMixTest.kt`](core/src/test/kotlin/com/projx/core/ChannelMixTest.kt) runs the [mixes](../docs/channel-mix-vectors.tsv), the [surround payloads](../docs/surround-payload-vectors.tsv) and the [mixer trace](../docs/channel-mixer-vectors.tsv).
+
+### [`core/src/main/kotlin/com/projx/core/BandEqualizer.kt`](core/src/main/kotlin/com/projx/core/BandEqualizer.kt)
+
+`BandEqualizer` applies a plan's band gains and corrections to 480-frame slots ([PROTOCOL §9.7](../docs/PROTOCOL.md#97-the-band-filter)). The six linear-phase bands add back to the program, so neutral controls only delay it by `LATENCY_FRAMES` (784). New controls cross-fade over a second, and a plan that arrives meanwhile waits. Pass it controls that plan acceptance has verified. The `dsp` kernel `bank` is the reference, through [shared vectors](../docs/band-equalizer-vectors.tsv).
+
+### [`core/src/main/kotlin/com/projx/core/ProgramRenderer.kt`](core/src/main/kotlin/com/projx/core/ProgramRenderer.kt)
+
+`ProgramRenderer` plays consecutive slots on the output's frame counter without a seam ([PROTOCOL §4.1](../docs/PROTOCOL.md#41-continuous-playback)). One fractional cursor reads the content through `SincReader`, the `dsp` `resample` kernel's interpolator. Its rate follows each slot's output frame through drift, clock corrections and delay changes. An error over 240 frames fades out and starts again. Its constants are design values.
+
+### [`core/src/main/kotlin/com/projx/core/ProgramPlayer.kt`](core/src/main/kotlin/com/projx/core/ProgramPlayer.kt)
+
+`ProgramPlayer` is one speaker's playback of one stream epoch. It owns `ProgramReceiver`, `ChannelMixer`, `BandEqualizer`, `ProgramRenderer` and the plan's `DelayTrajectory`. Call `offer` for each datagram, `follow` for each playable plan, `nextSlot` to learn what to decode now, and `finish` with the decoded slot to get the PCM write. `ProgramOutputState` carries the writer's clock, its first writable frame and the acoustic latency. After a queue-clear decision, start a new writer and call `resetOutput`. Serialize every call on the decode worker. `minimumDelayNanos` is the window minimum to report.
+
+- **Tests:** [`ProgramRendererTest.kt`](core/src/test/kotlin/com/projx/core/ProgramRendererTest.kt) and [`ProgramPlayerTest.kt`](core/src/test/kotlin/com/projx/core/ProgramPlayerTest.kt) mirror the Swift suites on the same vectors. [`PlaybackTrialTest.kt`](core/src/test/kotlin/com/projx/core/PlaybackTrialTest.kt) replays the simulator's [playback experiment](../simulator/PLAYBACK_EXPERIMENTS.md) and compares every frame with the Swift core. It is skipped unless `PROJX_PLAYBACK_TRIAL` names the traces.
 
 ### [`core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt`](core/src/main/kotlin/com/projx/core/ProgramRelayBuffer.kt)
 
@@ -311,7 +331,7 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio writes it. Use a Gradle JDK of 17 or newer; from a terminal, `JAVA_HOME` can point at Android Studio's bundled runtime (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
 
 ```sh
-./gradlew :core:test          # JVM unit tests (verified 2026-09-27)
+./gradlew :core:test          # JVM unit tests (verified 2026-12-23: 134 tests, the playback trial skipped)
 ./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-27; release also assembles)
 ./gradlew :app:installDebug   # needs a device or emulator (verified 2026-09-26 on the Pixel_10_Pro AVD, Android 17)
 ./gradlew :app:lintDebug      # Android lint (first run 2026-09-26: 11 warnings, no errors)
@@ -352,8 +372,8 @@ Lint's first run (2026-09-26), 11 warnings: `OldTargetApi` (targetSdk 36), `Requ
 Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); each contract change goes first to `docs/`, with the Swift twin in the same change.
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
-2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Execute `playablePlan` with `DelayTrajectory` and a six-band filter bank that reconstructs the program at 0 dB (P2P §18). Change gains smoothly, mute `null` bands, and stay at or below the user's set level.
-3. **Playback and the delivery bound.** Create `ProgramReceiver` from `SpeakerSession.programStream`, feed it network packets, and supply local repair deadlines to `finalizeDueDeliverySlots`. Connect `ProgramOpusDecoder` and `ProgramAudioOutput` through the worker, refresh the output mapping and recreate the writer on reset. Add continuous rate correction for drift and delay transitions, and report the resulting window minimum (§10.2).
+2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Pass `playablePlan` to the playback worker (step 3), which executes it.
+3. **Transport for playback.** Start `ProgramPlaybackWorker` from `SpeakerSession.programStream`. Feed it datagrams, the session's playable plan and clock estimate, and local repair deadlines. Report its window minimum (§10.2). Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate BLE L2CAP connection-oriented channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) when the feature starts, and measure relay lifetime with a foreground service. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Dedicated acoustic test signals stay offline.

@@ -7,11 +7,12 @@ Distributed Destroying of Sound
 
 projX turns a DJ's computer and the guests' phones into one distributed sound system. The DJ app creates the party and transmits the music, and every phone joins as a speaker. Timing is synchronized, the room is calibrated acoustically and automatically, and levels are aligned.
 
-> **Status:** early scaffold, version 0.1.0, nothing released. Music transmission, phone playback, and automatic calibration in the apps are **not implemented yet**. What exists is listed below:
+> **Status:** early scaffold, version 0.1.0, nothing released. Music transmission and automatic calibration in the apps are **not implemented yet**, so no phone plays a party's music. What exists is listed below:
 > - the timing and acoustics math;
 > - the helper server and its planner;
 > - the DSP kernels;
 > - the DJ app's party control and analysis;
+> - the phones' playback code, from received packets to the loudspeaker, tried on a computer and an emulator ([measured](simulator/PLAYBACK_EXPERIMENTS.md));
 > - a venue simulator that runs the whole alignment loop on simulated phones.
 >
 > All the figures on this page come from that simulator.
@@ -184,7 +185,7 @@ Every map, with the exact figures it shows, is indexed in [`docs/graph/README.md
 ## Repository
 
 - [`dj-app/`](dj-app): DJ desktop app (Electron). Party control, multi-input capture, and analysis.
-- [`dsp/`](dsp): signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps. They cover FFT, metering, probe correlation, resampling, and FAFT (with SIMD and WebGPU) and its jointly fitted tones, plus the experimental SinWhisky interpolator, the SWC codec, a component equalizer, and the SWL2 lossless codec ([measured](simulator/EQ_CODEC_EXPERIMENTS.md)).
+- [`dsp/`](dsp): signal-processing kernels (AssemblyScript → WebAssembly), shared by all apps. They cover FFT, metering, probe correlation, the six-band filter, resampling, and FAFT (with SIMD and WebGPU) and its jointly fitted tones, plus the experimental SinWhisky interpolator, the SWC codec, a component equalizer, and the SWL2 lossless codec ([measured](simulator/EQ_CODEC_EXPERIMENTS.md)).
 - [`node/`](node): helper server for sessions, peer signaling, audio relay, and the alignment planner (embedded on the LAN or in the cloud).
 - [`mobile-ui/`](mobile-ui): the shared HTML/CSS/JS interface shown by both phone apps.
 - [`ios/`](ios): the iOS speaker app (Swift, WKWebView) and the `ProjXCore` Swift package.

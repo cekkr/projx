@@ -100,3 +100,34 @@ async function delay(job) {
   };
 }
 </script>
+<script>
+// The playback experiment (PLAYBACK_EXPERIMENTS.md): the DJ app's stereo program as 10 ms packets in hex, one a
+// line, with the header the encoder announces. Input is 48 kHz float32, left then right.
+async function packets(job) {
+  const pcm = new Float32Array(readFileSync(job.input).buffer.slice(0));
+  const frames = pcm.length / 2, frame = 480;
+  const lines = [];
+  let opusHead;
+  const encoder = new AudioEncoder({
+    output: (chunk, metadata) => {
+      const d = metadata?.decoderConfig?.description;
+      if (d && !opusHead) opusHead = hex(ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d));
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      lines.push(hex(data));
+    },
+    error: (error) => { throw error; },
+  });
+  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: job.kbps * 1000, opus: { format: 'opus', frameDuration: 10000 } });
+  for (let i = 0; i + frame <= frames; i += frame) {
+    const data = new Float32Array(2 * frame);
+    data.set(pcm.subarray(i, i + frame));
+    data.set(pcm.subarray(frames + i, frames + i + frame), frame);
+    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: frame, numberOfChannels: 2, timestamp: Math.round(i * 1e6 / 48000), data }));
+  }
+  await encoder.flush();
+  encoder.close();
+  writeFileSync(job.output, lines.join('\n'));
+  return { kind: 'packets', opusHead, packets: lines.length };
+}
+</script>

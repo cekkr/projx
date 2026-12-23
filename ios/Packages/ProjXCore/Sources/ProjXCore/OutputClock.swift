@@ -43,3 +43,48 @@ public struct OutputClock: Sendable {
         return !overflow && (0...maxExtrapolationNanos).contains(elapsed) ? elapsed : nil
     }
 }
+
+/// Turns one route's hardware timestamps into the current `OutputClock` (`docs/PROTOCOL.md` §4). Use a new
+/// tracker with each writer.
+public struct OutputClockTracker: Sendable {
+    /// The rate is measured over the last 8 s, from the first 100 ms on.
+    static let maxBaselineNanos: Int64 = 8_000_000_000
+    static let minBaselineNanos: Int64 = 100_000_000
+    static let maxExtrapolationNanos: Int64 = 2_000_000_000
+    /// No converter runs this far from its nominal rate. A timestamp that says so is wrong, as a route's first ones can be.
+    static let maxRateDeviation = 0.005
+    private static let spacingNanos: Int64 = 250_000_000
+
+    private var anchors: [OutputClockAnchor] = []
+    private var latest: OutputClockAnchor?
+
+    public init() {}
+
+    /// Records a timestamp. False when the counter or its time went backwards: the route changed, and the writer must
+    /// be replaced. A counter that stands still says nothing about the rate, even where the system revises its time.
+    public mutating func observe(_ anchor: OutputClockAnchor) -> Bool {
+        if let latest {
+            guard anchor.framePosition != latest.framePosition, anchor.localNanos != latest.localNanos else { return true }
+            guard anchor.framePosition > latest.framePosition, anchor.localNanos > latest.localNanos else { return false }
+        }
+        latest = anchor
+        if anchors.last.map({ anchor.localNanos - $0.localNanos >= Self.spacingNanos }) ?? true { anchors.append(anchor) }
+        while anchors.count > 1, anchor.localNanos - anchors[1].localNanos >= Self.maxBaselineNanos { anchors.removeFirst() }
+        while let first = anchors.first, anchor.localNanos - first.localNanos >= Self.minBaselineNanos, !Self.isPlausible(first, anchor) {
+            anchors.removeFirst()
+        }
+        if anchors.isEmpty { anchors.append(anchor) }
+        return true
+    }
+
+    private static func isPlausible(_ earlier: OutputClockAnchor, _ later: OutputClockAnchor) -> Bool {
+        let seconds = Double(later.localNanos - earlier.localNanos) / 1e9
+        let rate = Double(later.framePosition - earlier.framePosition) / seconds
+        return abs(rate / Double(ProgramPcmFrame.sampleRate) - 1) <= maxRateDeviation
+    }
+
+    public var clock: OutputClock? {
+        guard let first = anchors.first, let latest, latest.localNanos - first.localNanos >= Self.minBaselineNanos else { return nil }
+        return OutputClock(earlier: first, latest: latest, maxExtrapolationNanos: Self.maxExtrapolationNanos)
+    }
+}

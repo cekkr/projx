@@ -94,6 +94,10 @@ class ProgramDatagramBuffer private constructor(
 
     fun takeNext(): ProgramDatagram? = frames.takeNext()
 
+    internal fun peekNext(): ProgramDatagram? = frames.peekNext()
+
+    internal fun advance(to: Long): Boolean = frames.advance(to)
+
     companion object {
         fun start(epoch: Long, firstSequence: Long): ProgramDatagramBuffer? {
             if (epoch !in 1..ProgramDatagram.MAX_EPOCH) return null

@@ -102,4 +102,8 @@ public struct ProgramDatagramBuffer: Sendable {
     }
 
     public mutating func takeNext() -> ProgramDatagram? { frames.takeNext() }
+
+    func peekNext() -> ProgramDatagram? { frames.peekNext() }
+
+    mutating func advance(to sequence: Int64) -> Bool { frames.advance(to: sequence) }
 }

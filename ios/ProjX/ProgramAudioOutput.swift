@@ -1,13 +1,14 @@
 import AVFAudio
 import Darwin
+import os
 import ProjXCore
 
-/// Writes on the hardware-paced player timeline. Use a new instance after a route reset.
-@MainActor
+/// Writes on the hardware-paced player timeline. Confine it to one serialized worker, and use a new instance
+/// after a route reset.
 final class ProgramAudioOutput {
     private static let rate = Double(ProgramPcmFrame.sampleRate)
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
     private let format: AVAudioFormat
     private var queue: ProgramPcmQueue
     private var scratch = [Int16](repeating: 0, count: ProgramPcmFrame.framesPerSlot)
@@ -15,6 +16,8 @@ final class ProgramAudioOutput {
     private var lastRenderAnchor: OutputClockAnchor?
     private var pendingAnchor: OutputClockAnchor?
     private var retired = false
+    /// Set by the engine's notification on any thread. The worker retires the writer when it sees it.
+    private let reconfigured = OSAllocatedUnfairLock(initialState: false)
 
     init?() {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Self.rate, channels: 1),
@@ -25,7 +28,14 @@ final class ProgramAudioOutput {
         engine.connect(player, to: engine.mainMixerNode, format: format)
     }
 
-    var isRunning: Bool { !retired && engine.isRunning && player.isPlaying }
+    var isRunning: Bool { !retired && !reconfigured.withLock { $0 } && engine.isRunning && player.isPlaying }
+
+    /// From the player's timeline to the loudspeaker, as the system reports it for this route. Read once, at the start:
+    /// asking the audio system can block, and a new route brings a new writer.
+    private(set) var presentationLatencyNanos: Int64 = 0
+
+    /// The first frame a render can still take, whatever is queued for it.
+    var earliestWritableFrame: Int64? { minimumWritableFrame() }
 
     func start() -> Bool {
         guard !retired, !engine.isRunning else { return false }
@@ -36,10 +46,9 @@ final class ProgramAudioOutput {
             return false
         }
         configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.stop() }
-        }
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [reconfigured] _ in reconfigured.withLock { $0 = true } }
+        presentationLatencyNanos = Int64((engine.outputNode.presentationLatency * 1e9).rounded())
         player.play()
         if !isRunning { stop() }
         return isRunning
@@ -62,10 +71,13 @@ final class ProgramAudioOutput {
         guard isRunning, let time = player.lastRenderTime, time.isSampleTimeValid,
               let mapped = player.playerTime(forNodeTime: time), mapped.isSampleTimeValid, mapped.sampleRate == Self.rate,
               let anchor = time.outputClockAnchor(framePosition: mapped.sampleTime) else { return nil }
-        if let previous = lastRenderAnchor,
-           anchor.framePosition < previous.framePosition || anchor.localNanos < previous.localNanos {
-            stop()
-            return nil
+        if let previous = lastRenderAnchor {
+            // Core Audio can revise the host time of a render it already reported.
+            if anchor.framePosition == previous.framePosition { return previous }
+            if anchor.framePosition < previous.framePosition || anchor.localNanos < previous.localNanos {
+                stop()
+                return nil
+            }
         }
         lastRenderAnchor = anchor
         return anchor
@@ -83,7 +95,9 @@ final class ProgramAudioOutput {
         guard let write = decision.write else { return isRunning }
         guard let floor = minimumWritableFrame() else { return false }
         queue.discard(beforeFrame: floor)
-        return queue.offer(write)
+        // Renders went on while the slot was decoded. What is left of it still plays on time.
+        guard let rest = write.remaining(from: queue.nextOutputFrame) else { return true }
+        return queue.offer(rest)
     }
 
     /// Ask for another bounded write when the worker wakes. The player schedules by frame number.

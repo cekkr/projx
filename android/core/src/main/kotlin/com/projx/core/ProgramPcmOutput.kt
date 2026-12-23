@@ -18,7 +18,16 @@ class ProgramPcmFrame private constructor(
     }
 }
 
-class ProgramPcmWrite internal constructor(val startFrame: Long, val samples: ShortArray)
+class ProgramPcmWrite internal constructor(val startFrame: Long, val samples: ShortArray) {
+    /** What is left of it from [frame] on. Null when the hardware has passed all of it. */
+    fun remaining(frame: Long): ProgramPcmWrite? {
+        if (frame <= startFrame) return this
+        val elapsed = frame - startFrame
+        // A difference that overflows is negative.
+        if (elapsed < 0 || elapsed >= samples.size) return null
+        return ProgramPcmWrite(frame, samples.copyOfRange(elapsed.toInt(), samples.size))
+    }
+}
 
 class ProgramPcmDecision internal constructor(val write: ProgramPcmWrite?, val clearQueuedAudio: Boolean)
 

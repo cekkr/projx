@@ -86,7 +86,21 @@ export interface DspExports {
   eqToneSlotPtr(): number;
   eqUseToneSlot(on: number): void;
   eqWindowSeeds(): number;
+  bankDelaysPtr(): number;
+  bankGainsPtr(): number;
+  bankInputPtr(): number;
+  bankLatency(): number;
+  bankMaxCorrection(): number;
+  bankOutputPtr(): number;
+  bankProcess(): void;
+  bankReset(): void;
+  bankRetarget(): number;
+  bankSlotFrames(): number;
   meterAnalyze(frames: number): void;
+  sidesAdd(signal: number): void;
+  sidesInit(low: number, high: number): number;
+  sidesSigma(value: number): number;
+  sidesSolve(side: number): number;
   meterBlockPtr(): number;
   meterMaxFrames(): number;
   meterPeak(): number;
@@ -645,6 +659,72 @@ export class Dsp {
   xcorrFirstPeak(from: number, to: number, threshold: number): CorrelationPeak | null {
     const lag = this.#exports.xcorrFirstPeak(from, to, threshold);
     return lag < 0 ? null : { lag, value: this.#exports.xcorrPeakValue() };
+  }
+
+  /**
+   * Starts timing a stereo program's two sides over bins lowBin..highBin of the configured cross-correlation
+   * (PROTOCOL §11.2; at most 1,024 bins).
+   */
+  sidesReset(lowBin: number, highBin: number): void {
+    if (!this.#exports.sidesInit(lowBin, highBin)) throw new RangeError('invalid band for the configured cross-correlation size');
+  }
+
+  /** Adds one block: what the left and right loudspeakers play, and the recording from when they are expected. */
+  sidesAdd(left: Float32Array, right: Float32Array, capture: Float32Array): void {
+    const size = this.#exports.xcorrSize();
+    if (left.length !== size || right.length !== size || capture.length !== size) throw new RangeError(`a block has ${size} samples`);
+    const input = new Float32Array(this.#exports.memory.buffer, this.#exports.xcorrInputPtr(), size);
+    [left, right, capture].forEach((samples, signal) => {
+      input.set(samples);
+      this.#exports.sidesAdd(signal);
+    });
+  }
+
+  /**
+   * Writes one side's arrivals to the cross-correlation output: lag 0 at half its size, and one clean arrival
+   * peaks at 1. False when nothing in the band tells this side from the other.
+   */
+  sidesSolve(side: 'left' | 'right'): boolean {
+    return Boolean(this.#exports.sidesSolve(side === 'left' ? 0 : 1));
+  }
+
+  /** Standard deviation, in samples, of an arrival of this peak value on the side solved last. */
+  sidesSigma(value: number): number {
+    return this.#exports.sidesSigma(value);
+  }
+
+  /**
+   * The speaker's six-band filter (PROTOCOL §9.7): its fixed one-slot `input` and `output` views at 48 kHz and
+   * its latency in frames. One stream per instance. `reset` starts it from silence.
+   */
+  get bandBank(): { input: Float32Array; output: Float32Array; latencyFrames: number } {
+    const buffer = this.#exports.memory.buffer, slot = this.#exports.bankSlotFrames();
+    return {
+      input: new Float32Array(buffer, this.#exports.bankInputPtr(), slot),
+      output: new Float32Array(buffer, this.#exports.bankOutputPtr(), slot),
+      latencyFrames: this.#exports.bankLatency(),
+    };
+  }
+
+  bandBankReset(): void {
+    this.#exports.bankReset();
+  }
+
+  /**
+   * Moves the filter to a plan's gains (dB at most 0, or null to mute) and band corrections: at once before any
+   * slot, else over 48,000 frames, after a ramp under way. Throws RangeError on controls no plan may carry.
+   */
+  bandBankRetarget(gainsDb: readonly (number | null)[], delaysNanos: readonly number[] = [0, 0, 0, 0, 0, 0]): void {
+    if (gainsDb.length !== 6 || delaysNanos.length !== 6) throw new RangeError('one gain and one correction per band');
+    const buffer = this.#exports.memory.buffer;
+    new Float64Array(buffer, this.#exports.bankGainsPtr(), 6).set(gainsDb.map((gain) => (gain === null ? 0 : 10 ** (gain / 20))));
+    new Int32Array(buffer, this.#exports.bankDelaysPtr(), 6).set(delaysNanos.map((nanos) => Math.round((nanos * 48) / 1e6)));
+    if (!this.#exports.bankRetarget()) throw new RangeError('band controls must attenuate and lag at most 3 ms');
+  }
+
+  /** Filters the input slot into the output slot. Does not allocate. */
+  bandBankProcess(): void {
+    this.#exports.bankProcess();
   }
 
   /**

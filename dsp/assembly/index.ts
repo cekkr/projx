@@ -1,5 +1,17 @@
 // WebAssembly export surface of projx-dsp. Every export is wrapped by src/index.ts; keep both in sync.
 
+export {
+  bankDelaysPtr,
+  bankGainsPtr,
+  bankInputPtr,
+  bankLatency,
+  bankMaxCorrection,
+  bankOutputPtr,
+  bankProcess,
+  bankReset,
+  bankRetarget,
+  bankSlotFrames,
+} from './bank';
 export { linearToDb } from './db';
 export {
   eqBands,
@@ -96,6 +108,7 @@ export {
   resampleOutputPtr,
   resampleRun,
 } from './resample';
+export { sidesAdd, sidesInit, sidesSigma, sidesSolve } from './sides';
 export { swCircleNext, swInputPtr, swMaxInput, swMaxOutput, swOutputPtr, swRead } from './sinwhisky';
 export {
   swcConceal,

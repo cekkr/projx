@@ -24,12 +24,26 @@ export function argument(name: string, fallback?: string): string | undefined {
 
 /** `seconds` of `file` from `offsetS`, decoded and mono at the file's own sample rate. */
 export async function localExcerpt(file: string, offsetS: number, seconds: number): Promise<{ pcm: Float32Array; rate: number }> {
+  return decode(file, offsetS, seconds, []);
+}
+
+/** `seconds` of `file` from `offsetS`: its left and right channels at 48 kHz. */
+export async function localStereo(dsp: Dsp, file: string, offsetS: number, seconds: number): Promise<{ left: Float32Array; right: Float32Array }> {
+  const { pcm, rate } = await decode(file, offsetS, seconds, ['stereo']);
+  const channel = (at: number) => {
+    const own = Float32Array.from({ length: pcm.length / 2 }, (_, i) => pcm[2 * i + at]!);
+    return rate === 48_000 ? own : dsp.warp(own, rate / 48_000);
+  };
+  return { left: channel(0), right: channel(1) };
+}
+
+async function decode(file: string, offsetS: number, seconds: number, options: string[]): Promise<{ pcm: Float32Array; rate: number }> {
   if (process.platform !== 'darwin') throw new Error('decoding a local track needs macOS (decode-macos.swift)');
   if (!(offsetS >= 0) || !(seconds > 0 && seconds <= 120)) throw new RangeError('offset must be ≥ 0 and the excerpt 0–120 s');
   const directory = await mkdtemp(join(tmpdir(), 'projx-track-'));
   try {
     const out = join(directory, 'excerpt.f32');
-    const { stdout } = await run('swift', ['-module-cache-path', join(directory, 'cache'), DECODER, resolve(file), out, String(offsetS), String(seconds)], { maxBuffer: 1 << 20 });
+    const { stdout } = await run('swift', ['-module-cache-path', join(directory, 'cache'), DECODER, resolve(file), out, String(offsetS), String(seconds), ...options], { maxBuffer: 1 << 20 });
     const rate = Number(stdout.split(' ')[0]);
     if (!(rate >= 24_000 && rate <= 50_400)) throw new RangeError(`unsupported sample rate ${rate}`);
     const data = await readFile(out);

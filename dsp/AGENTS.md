@@ -19,6 +19,8 @@ This is the project's "write generic code, compile it for speed" layer.
   - `fftSpectrumDb` (radix-2 FFT, Hann window, dBFS magnitude).
   - The block level meter.
   - Band-limited cross-correlation for calibration probes (`xcorr*`: GCC-PHAT or matched filter, analytic envelope, first-peak search), with a bank of references for coded announces (`xcorrBank*`).
+  - The six-band filter (`bank*`) that applies a plan's band gains and corrections ([`PROTOCOL.md` §9.7](../docs/PROTOCOL.md#97-the-band-filter)). Both phone cores run it natively; this is their reference.
+  - The two-sided estimator (`sides*`) that times a stereo program's left and right sources in one recording ([`PROTOCOL.md` §11.2](../docs/PROTOCOL.md#112-the-hosts-two-sides)).
   - Band-limited fractional resampling (`resample*`): reading a block at `start + n·step`, for Doppler- and drift-matched detection (P2P model §53.3) and, later, the §9.6 playback resampler.
   - SinWhisky (`sw*`, **experimental**): R. Cecchini's 2014 circle interpolation, faithful to the recovered original, at any rate, and its circle continued one step as a predictor.
   - SWC (`swc*`, **experimental**): a low-latency program codec built on SinWhisky. [`simulator/CODEC_EXPERIMENTS.md`](../simulator/CODEC_EXPERIMENTS.md) measures it against Opus: Opus needs fewer bits, and SWC is faster with 1 ms-class delay.
@@ -99,7 +101,7 @@ Editor typing for AssemblyScript sources (extends `assemblyscript/std/assembly.j
 
 ### [`assembly/index.ts`](assembly/index.ts)
 
-The export surface: `linearToDb`, the `eq*` functions (the component equalizer), the `fft*` functions, the `faft*` functions (FAFT, and from `tones.ts` the joint tone fit), the `meter*` functions, the `resample*` functions, the `sw*` (SinWhisky), `swc*` (SWC codec) and `swl2*` (SWL2) functions, and the `xcorr*` functions.
+The export surface: `linearToDb`, the `eq*` functions (the component equalizer), the `fft*` functions, the `faft*` functions (FAFT, and from `tones.ts` the joint tone fit), the `meter*` functions, the `bank*` functions (the band filter), the `sides*` functions, the `resample*` functions, the `sw*` (SinWhisky), `swc*` (SWC codec) and `swl2*` (SWL2) functions, and the `xcorr*` functions.
 
 ### [`assembly/fft.ts`](assembly/fft.ts)
 
@@ -156,6 +158,24 @@ Band-limited circular cross-correlation of a recording block against a probe, fo
   - Thresholding the raw correlation instead of the envelope: a narrow-band probe's carrier makes an early cycle look like the arrival.
   - Using PHAT at low SNR. Whitening discards the time-bandwidth gain, so outdoors use the matched filter with a threshold on `xcorrMean`.
   - With PHAT, using a first-arrival threshold above about 0.2 × the strongest peak: whitening compresses a weaker direct path.
+
+### [`assembly/sides.ts`](assembly/sides.ts)
+
+Times the left and right sources of a stereo program in one recording. It shares `xcorr.ts`'s transform, input and output, so `configureXcorr` first and read the arrivals with the `xcorr` peak functions afterwards.
+
+- **Method:** add Hann-windowed blocks of left, right and recording. Per frequency, take out of the recording and of one channel what the other channel explains. The phase of the rest, weighted by its coherence less the bias of the block count, gives the envelope of that side's arrivals. Lag 0 is at n/2, and one clean arrival peaks at 1.
+- **Key symbols:** `sidesInit(low, high)` (at most 1,024 bins), `sidesAdd(signal)` (0 left, 1 right, 2 recording, from the shared input), `sidesSolve(side)` (0 left, 1 right; false where the channels are the same), and `sidesSigma(value)`, the arrival's standard deviation in samples from its peak height.
+- **Static memory:** 120 KB.
+- **Tests:** [`test/sides.test.ts`](test/sides.test.ts): both sides timed when the channels share most of their sound; the reported deviation against the errors made, loud and faint; nothing from a mono program or silence; refused bands and blocks.
+- **Common mistakes:** weighting by the maximum-likelihood C²/(1 − C²). A few held notes then dominate, and their sidelobes pass for arrivals milliseconds off.
+
+### [`assembly/bank.ts`](assembly/bank.ts)
+
+The band filter of [`PROTOCOL.md` §9.7](../docs/PROTOCOL.md#97-the-band-filter), one 480-frame slot at a time by overlap-save. The bands add back to the input exactly, no control amplifies any frequency, and the latency is 784 frames.
+
+- **Key symbols:** `bankReset`, `bankRetarget` (reads `bankGainsPtr` and `bankDelaysPtr`; false for controls no plan may carry), `bankProcess`, and the fixed `bankInputPtr` and `bankOutputPtr`.
+- **Static memory:** about 230 KB.
+- **Tests:** [`test/bank.test.ts`](test/bank.test.ts): against a direct convolution, the neutral plan bit for bit, no amplification, mutes, corrections, the one-second ramp and the plan that waits for it. It also checks the [shared vectors](../docs/band-equalizer-vectors.tsv) both cores run, and the first slot of the [renderer trace](../docs/program-renderer-vectors.tsv) against the `resample` kernel.
 
 ### [`assembly/resample.ts`](assembly/resample.ts)
 
@@ -325,6 +345,8 @@ Wrapper class `Dsp`.
   - `setXcorrReference(length, lowBin, highBin)`: returns the probe energy, and throws `RangeError` for an invalid band.
   - `computeXcorr(phat)`, `xcorrMax`, `xcorrMean`, `xcorrFirstPeak` (`CorrelationPeak | null`), and `minXcorrSize`/`maxXcorrSize`.
   - `setXcorrBand`, `addXcorrBankReference` (`{ slot, energy }`), `xcorrBankCount`, `xcorrBankLimits`, `transformXcorrBlock`, and `computeXcorrBank(slot, phat)`; each throws `RangeError` on invalid use.
+  - `sidesReset(lowBin, highBin)`, `sidesAdd(left, right, capture)`, `sidesSolve('left' | 'right')` and `sidesSigma(value)`: the two-sided estimator, after `configureXcorr`.
+  - `bandBank` (the fixed `{ input, output, latencyFrames }` views), `bandBankReset`, `bandBankRetarget(gainsDb, delaysNanos?)` and `bandBankProcess`; `RangeError` for controls no plan may carry.
   - `resampler` (the fixed `{ input, output, halfTaps }` views), `resample(length, count, start, step)` (no allocation; returns the output view; `RangeError` on invalid use), and `warp(signal, step, start?, count?)`, which resamples a whole signal chunk by chunk and allocates its result (not for the audio thread).
   - SinWhisky:
     - `sinWhisky` (the fixed `{ input, output }` views) and `swRead(length, count, start, step, q = 1/step)` (no allocation).
@@ -347,9 +369,9 @@ Wrapper class `Dsp`.
 
 FAFT on WebGPU (compute tier 3): `FAFT_WGSL` (one invocation per frequency over every interval's two arcs in endpoint form, the moment form within |ω ∓ rate| < 0.25 with E₀'s series under |δ| < 0.25, the support phase from ω/2π split on the CPU into a part with at most 11 significant bits, whose product with the interval index is exact in f32, and a small rest) and `FaftGpu`: `create(gpu?)` (null without WebGPU or an adapter), `rect(atoms, stride, omegas)` (unnormalized (re, im) pairs, f32; at most 4096 intervals), `batchEvaluator()` (a `FaftBatchEvaluator` for `Dsp.equalizeBatch`: the batch's f32 rotations uploaded once, each round's frequencies of every window in one dispatch, each with its window's offset (`bases`); `destroy()` frees the upload), `scan(atoms, stride, lower, step, count, density)` (normalized magnitudes as `Dsp.faftScan`, the Hann combination on the CPU), and `destroy()`. f32 on the GPU, sums Kahan-compensated (about 1e-6 of the strongest): for dense scans, seeds and the equalizer's batched fits, not Newton peaks. WebGPU's usage flags are local constants (TypeScript's DOM types declare none). Node has no WebGPU; the DJ app's smoke test checks parity and times it (see the measurements above).
 
-### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts), [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts), [`test/swc.test.ts`](test/swc.test.ts), [`test/faft.test.ts`](test/faft.test.ts), [`test/tones.test.ts`](test/tones.test.ts), [`test/eq.test.ts`](test/eq.test.ts), [`test/swl2.test.ts`](test/swl2.test.ts)
+### [`test/dsp.test.ts`](test/dsp.test.ts), [`test/xcorr.test.ts`](test/xcorr.test.ts), [`test/resample.test.ts`](test/resample.test.ts), [`test/sinwhisky.test.ts`](test/sinwhisky.test.ts), [`test/swc.test.ts`](test/swc.test.ts), [`test/faft.test.ts`](test/faft.test.ts), [`test/tones.test.ts`](test/tones.test.ts), [`test/eq.test.ts`](test/eq.test.ts), [`test/swl2.test.ts`](test/swl2.test.ts), [`test/bank.test.ts`](test/bank.test.ts), [`test/sides.test.ts`](test/sides.test.ts)
 
-`node:test` suites that load `build/projx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, SWC, FAFT, the tone fit, the equalizer, and SWL2. [`test/curve-reference.ts`](test/curve-reference.ts) (not a suite) is the independent reference curve, its Gauss–Legendre quadrature, and the deterministic test signal they share.
+`node:test` suites that load `build/projx-dsp.wasm` from disk: FFT and meter, cross-correlation, resampling, SinWhisky, SWC, FAFT, the tone fit, the equalizer, SWL2, the band filter, and the two-sided estimator. [`test/curve-reference.ts`](test/curve-reference.ts) (not a suite) is the independent reference curve, its Gauss–Legendre quadrature, and the deterministic test signal they share.
 
 ### [`test/fixtures/swl2/`](test/fixtures/swl2)
 

@@ -19,6 +19,14 @@ public struct ProgramPcmFrame: Sendable {
 public struct ProgramPcmWrite: Sendable {
     public let startFrame: Int64
     public let samples: [Int16]
+
+    /// What is left of it from `frame` on. Nil when the hardware has passed all of it.
+    public func remaining(from frame: Int64) -> ProgramPcmWrite? {
+        guard frame > startFrame else { return self }
+        let (elapsed, overflow) = frame.subtractingReportingOverflow(startFrame)
+        guard !overflow, elapsed < Int64(samples.count) else { return nil }
+        return ProgramPcmWrite(startFrame: frame, samples: Array(samples.dropFirst(Int(elapsed))))
+    }
 }
 
 public struct ProgramPcmDecision: Sendable {

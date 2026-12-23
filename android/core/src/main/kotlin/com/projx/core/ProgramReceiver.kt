@@ -18,6 +18,11 @@ class ProgramOutputDecision internal constructor(
 /** Transport-neutral receiver for one announced epoch. Drive it from a serialized control or decode path. */
 class ProgramReceiver private constructor(
     val stream: ProgramStream,
+    /**
+     * How long before its slot's PA presentation instant a decoded frame is due: the codec delay, the channel
+     * mixer's hold, and the latency of what the engine renders it through (§9.7).
+     */
+    internal val leadNanos: Long,
     private val playback: ProgramDatagramBuffer,
     private var receipts: ProgramFrameBuffer<DeliveryReceipt>,
 ) {
@@ -40,6 +45,10 @@ class ProgramReceiver private constructor(
     /** Admits a datagram to either window. Only a measurable copy can replace an unmeasured receipt. */
     fun offer(datagram: ByteArray, arrivalLocalNanos: Long, clockAtReceipt: ClockEstimate?): Boolean {
         val packet = ProgramDatagram.parse(datagram) ?: return false
+        return offer(packet, arrivalLocalNanos, clockAtReceipt)
+    }
+
+    internal fun offer(packet: ProgramDatagram, arrivalLocalNanos: Long, clockAtReceipt: ClockEstimate?): Boolean {
         if (packet.epoch != stream.epoch) return false
         val buffered = playback.offer(packet)
         val previous = receipts.packet(at = packet.sequence)
@@ -98,13 +107,22 @@ class ProgramReceiver private constructor(
 
     fun deliveryBound(): DeliveryBound = estimator.estimate()
 
-    /** The window minimum to report (§10.2), with the codec delay and the channel mixer's hold counted as decoding time. */
+    /** The window minimum to report (§10.2), with the frames' lead counted as decoding time. */
     fun minimumDelayNanos(outputLatencyNanos: Long, decodeNanos: Long, paOutputLatencyNanos: Long): Long {
-        if (decodeNanos < 0 || decodeNanos > Long.MAX_VALUE - stream.decodeLeadNanos) return DeliveryWindowEstimator.MAX_DELAY_NANOS
+        if (decodeNanos < 0 || decodeNanos > Long.MAX_VALUE - leadNanos) return DeliveryWindowEstimator.MAX_DELAY_NANOS
         return deliveryBound().minimumDelayNanos(
-            outputLatencyNanos = outputLatencyNanos, decodeNanos = decodeNanos + stream.decodeLeadNanos,
+            outputLatencyNanos = outputLatencyNanos, decodeNanos = decodeNanos + leadNanos,
             paOutputLatencyNanos = paOutputLatencyNanos,
         )
+    }
+
+    /** The next slot to decode, unless one is with the decoder, and its packet once one arrived. */
+    internal val nextPlaybackSequence: Long? get() = if (pendingDecode == null) playback.nextSequence else null
+    internal val nextPlaybackPacket: ProgramDatagram? get() = playback.peekNext()
+
+    /** Retires slots that will not be decoded. What follows starts from silence. */
+    internal fun skipPlayback(to: Long) {
+        if (playback.advance(to)) resetPlayback()
     }
 
     fun beginDecode(): ProgramDecodeSlot? {
@@ -193,11 +211,9 @@ class ProgramReceiver private constructor(
             gaps = PlaybackGapTracker()
             return DecodeDecision(PlaybackGapAction.SILENCE, clearQueuedAudio = true)
         }
-        // The frame starts the codec delay, and the channel mixer's hold, before its slot's PA presentation instant.
-        val lead = stream.decodeLeadNanos
         fun project(presentation: Long): Long? {
-            if (presentation < Long.MIN_VALUE + lead) return null
-            return schedule(presentation - lead, clock, playableDelayNanos)
+            if (presentation < Long.MIN_VALUE + leadNanos) return null
+            return schedule(presentation - leadNanos, clock, playableDelayNanos)
         }
 
         val position = if (decoded) slot.packet?.presentationReferenceNanos?.let(::project) else null
@@ -209,10 +225,12 @@ class ProgramReceiver private constructor(
     }
 
     companion object {
-        fun start(stream: ProgramStream, firstSequence: Long): ProgramReceiver? {
+        /** [renderLatencyNanos] is the engine's own latency between a decoded frame and its output frame. */
+        fun start(stream: ProgramStream, firstSequence: Long, renderLatencyNanos: Long = 0): ProgramReceiver? {
+            if (renderLatencyNanos !in 0..DeliveryWindowEstimator.MAX_DELAY_NANOS) return null
             val playback = stream.makeBuffer(startingAt = firstSequence) ?: return null
             val receipts = ProgramFrameBuffer.start<DeliveryReceipt>(firstSequence) ?: return null
-            return ProgramReceiver(stream, playback, receipts)
+            return ProgramReceiver(stream, stream.decodeLeadNanos + renderLatencyNanos, playback, receipts)
         }
     }
 }
