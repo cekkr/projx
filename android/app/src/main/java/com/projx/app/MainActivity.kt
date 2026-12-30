@@ -4,6 +4,7 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -12,6 +13,7 @@ import androidx.core.graphics.toColorInt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.projx.core.HelperLink
 import com.projx.core.SimulatorLink
 
 /** Single activity: a full-screen WebView showing the shared web UI. */
@@ -23,7 +25,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         webView = WebView(this)
-        host = WebAppHost(this, simulatorLink())
+        val helper = helperLink()
+        // A speaker is left alone on its stand.
+        if (helper != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        host = WebAppHost(this, simulatorLink(), helper)
         host.attach(webView)
         // The page's own background (`--bg` in mobile-ui/www/css/app.css) fills the system bars' area.
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -77,6 +82,18 @@ class MainActivity : ComponentActivity() {
         val url = intent.getStringExtra(WebAppHost.EXTRA_SIMULATOR_URL) ?: return null
         val link = SimulatorLink.parse(url, intent.getStringExtra(WebAppHost.EXTRA_SIMULATOR_DEVICE))
         if (link == null) Log.w("MainActivity", "Ignoring an invalid venue simulator link")
+        return link
+    }
+
+    /**
+     * Debug builds only: `--es projx.helper.url ws://192.168.1.20:8787/ws --es projx.helper.code ABC234
+     * --es projx.helper.stageMs 35` joins a DJ app's party directly (`docs/BRIDGE.md` §6). The last two are optional.
+     */
+    private fun helperLink(): HelperLink? {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
+        val url = intent.getStringExtra(WebAppHost.EXTRA_HELPER_URL) ?: return null
+        val link = HelperLink.parse(url, intent.getStringExtra(WebAppHost.EXTRA_HELPER_CODE), intent.getStringExtra(WebAppHost.EXTRA_HELPER_STAGE_MS))
+        if (link == null) Log.w("MainActivity", "Ignoring an invalid helper link")
         return link
     }
 

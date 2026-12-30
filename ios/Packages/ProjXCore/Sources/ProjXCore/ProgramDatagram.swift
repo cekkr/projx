@@ -6,6 +6,8 @@ public struct ProgramStream: Sendable, Equatable {
     public let firstSequence: Int64
     public let opusHead: String
     public let layout: ProgramLayout
+    /// From capture to the PA's sound without its look-ahead (§10.8), counted in the window minimum (§10.2).
+    public let paLatencyNanos: Int64
 
     static func parse(_ fields: [String: Any]) -> Self? {
         guard let wireEpoch = SpeakerPlan.integer(fields["epoch"]),
@@ -15,13 +17,18 @@ public struct ProgramStream: Sendable, Equatable {
               let opusHead = fields["opusHead"] as? String, opusHead.utf8.count == 38,
               opusHead.wholeMatch(of: /4f7075734865616401(01|02)[0-9a-f]{12}000000/) != nil
         else { return nil }
+        var paLatency: Int64 = 0
+        if let wireLatency = fields["paLatencyNanos"] {
+            guard let latency = SpeakerPlan.integer(wireLatency), (0...1_000_000_000).contains(latency) else { return nil }
+            paLatency = latency
+        }
         let coded: ProgramLayout = opusHead.dropFirst(18).hasPrefix("02") ? .stereo : .mono
         guard let wireLayout = fields["layout"] else {
-            return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead, layout: coded)
+            return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead, layout: coded, paLatencyNanos: paLatency)
         }
         // Three stereo packets per slot share one header (§11.1).
         guard wireLayout as? String == ProgramLayout.surround.rawValue, coded == .stereo else { return nil }
-        return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead, layout: .surround)
+        return Self(epoch: epoch, firstSequence: firstSequence, opusHead: opusHead, layout: .surround, paLatencyNanos: paLatency)
     }
 
     /// The header's pre-skip in 48 kHz samples: the encoder's algorithmic delay (PROTOCOL §10.4).

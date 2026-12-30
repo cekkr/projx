@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ProjXCore
 
@@ -255,6 +256,29 @@ struct SpeakerSessionTests {
         #expect(session.programStream?.epoch == 8)
         session.receive(["v": 0, "type": "session.closed", "sessionCode": "ABC234", "reason": "host_left"], atNanos: 0)
         #expect(session.programStream == nil)
+    }
+
+    @Test func takesTheDatagramPathItsClockAndTheSpeakerCount() throws {
+        var session = try #require(SpeakerSession(sessionCode: "ABC234", usesLanReference: true))
+        let sample = ClockSample(clientSend: 0, hostReceive: 1_100, hostSend: 1_150, clientReceive: 250)
+        session.receive(welcome, atNanos: 0)
+        let early = session.addClockSample(sample)
+        #expect(!early)
+        session.receive(changing(joined, "datagrams", to: ["port": 9_000, "token": String(repeating: "0a", count: 16)]), atNanos: 0)
+        #expect(session.datagramOffer == DatagramOffer(port: 9_000, token: Data(repeating: 10, count: 16)))
+        let peers = [["peerId": "host", "role": "host"], ["peerId": "speaker", "role": "speaker"], ["peerId": "b", "role": "speaker"]]
+        session.receive(["type": "session.peers", "v": 0, "sessionCode": "ABC234", "peers": peers], atNanos: 0)
+        #expect(session.speakerCount == 2)
+        let accepted = session.addClockSample(sample)
+        #expect(accepted)
+        #expect(session.clockEstimate(atNanos: 300) == ClockEstimate(offsetNanos: 1_000, uncertaintyNanos: 100))
+        #expect(session.helperRoundTripNanos(atNanos: 300) == 200)
+        session.disconnect()
+        #expect(session.datagramOffer == nil)
+        #expect(session.speakerCount == 0)
+        let late = session.addClockSample(sample)
+        #expect(!late)
+        #expect(try joinedSession().datagramOffer == nil)
     }
 
     private func planningState(_ state: String, _ version: Int64) -> [String: Any] {

@@ -7,12 +7,13 @@ Distributed Destroying of Sound
 
 projX turns a DJ's computer and the guests' phones into one distributed sound system. The DJ app creates the party and transmits the music, and every phone joins as a speaker. Timing is synchronized, the room is calibrated acoustically and automatically, and levels are aligned.
 
-> **Status:** early scaffold, version 0.1.0, nothing released. Music transmission and automatic calibration in the apps are **not implemented yet**, so no phone plays a party's music. What exists is listed below:
+> **Status:** early scaffold, version 0.1.0, nothing released. Finding a party and automatic calibration in the phone apps are **not implemented yet**, and no real phone has played a party's music. What exists is listed below:
 > - the timing and acoustics math;
 > - the helper server and its planner;
 > - the DSP kernels;
 > - the DJ app's party control and analysis;
 > - the phones' playback code, from received packets to the loudspeaker, tried on a computer and an emulator ([measured](simulator/PLAYBACK_EXPERIMENTS.md));
+> - the music's way from the DJ app to the speakers over the local network, tried with both apps' development builds on simulated phones ([measured](simulator/TRANSPORT_EXPERIMENTS.md));
 > - a venue simulator that runs the whole alignment loop on simulated phones.
 >
 > All the figures on this page come from that simulator.

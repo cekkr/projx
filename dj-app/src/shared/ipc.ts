@@ -11,7 +11,9 @@ export const IPC = {
   partyStatus: 'party:status',
   partyStatusChanged: 'party:status-changed',
   programStream: 'program:stream',
+  programFrame: 'program:frame',
   smokeReport: 'smoke:report',
+  smokeListen: 'smoke:listen',
 } as const;
 
 /** Who plans spatial alignment (docs/PROTOCOL.md §9.1): the helper (default) or this app (`host`). */
@@ -116,6 +118,13 @@ export interface DjClockReply {
   hostSend: bigint;
 }
 
+export interface SmokeListening {
+  stream: { epoch: number; firstSequence: string; opusHead: string; paLatencyNanos?: number };
+  /** Program datagrams that came by UDP, and how many came over the control connection before the path was live. */
+  datagrams: Uint8Array<ArrayBuffer>[];
+  overControl: number;
+}
+
 export interface SmokeReport {
   ok: boolean;
   details: string[];
@@ -138,10 +147,14 @@ export interface DjApi {
   };
   program: {
     /** Announces a stream in the live party's layout. Returns the assigned epoch, or null when the helper predates stream announcements. */
-    announceStream(hostPeerId: string, firstSequence: string, opusHead: string): Promise<number | null>;
+    announceStream(hostPeerId: string, firstSequence: string, opusHead: string, paLatencyNanos?: number): Promise<number | null>;
+    /** Sends one program datagram of the announced epoch to the party (docs/PROTOCOL.md §10.8). */
+    send(hostPeerId: string, datagram: Uint8Array): void;
   };
   smoke: {
     report(report: SmokeReport): void;
+    /** Smoke test only: joins the live party as a speaker in the main process and returns what it received. */
+    listen(frames: number): Promise<SmokeListening>;
   };
 }
 

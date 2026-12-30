@@ -66,6 +66,10 @@ class DeliveryWindowEstimator {
         return finalizeFrame(sequence, availability)
     }
 
+    /** Whether at most 5 % of the window's frames were missing or came later than this. */
+    fun isReliable(withinNanos: Long): Boolean =
+        frameCount > 0 && (0 until frameCount).count { frames[it] !in 0..withinNanos } * 20 <= frameCount
+
     /** Queries the current window. Call when preparing reports, outside the audio callback. */
     fun estimate(): DeliveryBound {
         val availabilityNanos = if (frameCount > 0 && missingFrameCount * 20 <= frameCount) {

@@ -15,6 +15,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.projx.core.BridgeResponse
 import com.projx.core.BridgeRouter
+import com.projx.core.HelperLink
 import com.projx.core.SimulatorLink
 import org.json.JSONException
 import org.json.JSONObject
@@ -33,7 +34,12 @@ class WebAppHost(
     private val context: Context,
     /** Debug builds only: answers `party.*` from the venue simulator (`docs/BRIDGE.md` §5). */
     private val simulator: SimulatorLink? = null,
+    /** Debug builds only: answers `party.*` from a live connection to a DJ app's helper (`docs/BRIDGE.md` §6). */
+    helper: HelperLink? = null,
 ) {
+    private val party = helper?.let(::PartyConnection)?.also { party ->
+        helper.sessionCode?.let { code -> party.join(code) {} }
+    }
     private val router = BridgeRouter(platform = "android", appVersion = appVersion(context))
 
     private val io = Executors.newSingleThreadExecutor()
@@ -80,6 +86,7 @@ class WebAppHost(
             JsonMaps.toJson(envelope).toString()
         }
         val method = request.opt("method") as? String
+        if (party != null && answer(party, method, request) { response -> main.post { if (!closed) reply(encode(response)) } }) return
         val link = simulator
         if (link != null && method == "simulator.stopListening") {
             stopSimulatorAudio()
@@ -109,6 +116,22 @@ class WebAppHost(
         }
     }
 
+    /** Answers the planned `party.*` methods from the live connection. False for any other method. */
+    private fun answer(party: PartyConnection, method: String?, request: JSONObject, reply: (BridgeResponse) -> Unit): Boolean {
+        when (method) {
+            "party.nearby" -> party.nearby { reply(BridgeResponse.Success(it)) }
+            "party.join" -> party.join(request.optJSONObject("params")?.optString("sessionCode").orEmpty()) { error ->
+                reply(if (error == null) BridgeResponse.Success(emptyMap()) else BridgeResponse.Failure(error, "Could not join this party."))
+            }
+            "party.leave" -> {
+                party.leave()
+                reply(BridgeResponse.Success(emptyMap()))
+            }
+            else -> return false
+        }
+        return true
+    }
+
     fun stopSimulatorAudio() {
         auditionRequest++
         audition?.release()
@@ -117,6 +140,7 @@ class WebAppHost(
 
     fun close() {
         closed = true
+        party?.close()
         stopSimulatorAudio()
         io.shutdownNow()
     }
@@ -173,6 +197,11 @@ class WebAppHost(
         /** Intent extras that point a debug build at the venue simulator (`docs/BRIDGE.md` §5). */
         const val EXTRA_SIMULATOR_URL = "projx.simulator.url"
         const val EXTRA_SIMULATOR_DEVICE = "projx.simulator.device"
+
+        /** Intent extras that connect a debug build to a DJ app's helper (`docs/BRIDGE.md` §6). */
+        const val EXTRA_HELPER_URL = "projx.helper.url"
+        const val EXTRA_HELPER_CODE = "projx.helper.code"
+        const val EXTRA_HELPER_STAGE_MS = "projx.helper.stageMs"
 
         private fun appVersion(context: Context): String =
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"

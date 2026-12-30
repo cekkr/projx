@@ -13,17 +13,17 @@ It provides:
 - peer signaling and a control-message relay between the DJ and speakers;
 - host-authorized Opus configuration and stream-epoch announcements, with a snapshot for late joiners;
 - a clock-probe responder;
-- fan-out of the DJ's binary audio frames to speakers;
+- fan-out of the DJ's binary audio frames to speakers, by UDP datagram where a speaker's path is open, with repair of lost frames ([`PROTOCOL.md` §10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds));
 - spatial-alignment planning ([`PROTOCOL.md` §9](../docs/PROTOCOL.md#9-spatial-alignment-plans--implemented-first-slice)): by default it collects members' reports, solves their common delays and band gains (masking, the relay guard, lowering, and level regulation), and sends each member its plan. In host-planner sessions it only forwards.
 
 It speaks helper protocol v0 ([`PROTOCOL.md` §6](../docs/PROTOCOL.md#6-helper-protocol-v0--implemented-in-node)).
 
 **Status:**
 
-- Implemented and tested end to end with WebSocket clients.
+- Implemented and tested end to end with WebSocket and UDP clients.
 - The DJ desktop app ([`dj-app/`](../dj-app)) uses it in two ways: it **embeds** it in LAN mode (via `createHelperServer`), and it connects to it as host in both modes.
 - The [simulator](../simulator/AGENTS.md) embeds it too. The DJ app connects to it in remote mode, and simulated phones join as speakers.
-- The phone apps do not talk to it yet, so no speaker sends alignment reports outside tests.
+- The phone apps connect to it in debug builds only ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)). Their reports carry a placement given at launch, not measured.
 - Not hardened for public exposure: there is no authentication, rate limiting, or TLS (see [Known gaps](#known-gaps)).
 
 The helper is **not** a music source, a user-account system, or a timing authority for direct sessions. Its plans propose delays and carry no clock instant. It stores nothing on disk.
@@ -36,7 +36,8 @@ The helper is **not** a music source, a user-account system, or a timing authori
   - Type-only imports use `import type` / `type` (`verbatimModuleSyntax`).
 - **I/O-free core:**
   - [`protocol.ts`](src/protocol.ts), [`sessions.ts`](src/sessions.ts), and [`src/spatial/`](src/spatial) never touch sockets, timers, or the process. The planner takes the clock as an argument.
-  - [`signaling.ts`](src/signaling.ts) does socket I/O and the planners' solve timers.
+  - [`datagrams.ts`](src/datagrams.ts) and [`planning.ts`](src/planning.ts) take the send function, the clock and the worker from their caller.
+  - [`signaling.ts`](src/signaling.ts) does socket I/O and runs the planners' solve timers through `planning.ts`.
   - [`app.ts`](src/app.ts) wires components and has no process-level side effects.
   - [`server.ts`](src/server.ts) is the only file that reads `process.env`, handles signals, or logs startup.
 - **Never trust frames:**
@@ -59,6 +60,7 @@ Environment variables, read by `loadConfig` in [`config.ts`](src/config.ts). All
 | `PROJX_PORT` | `8787` | 0–65535 | HTTP and WebSocket port (0 picks a free port). |
 | `PROJX_MAX_SESSIONS` | `1000` | 1–100000 | Concurrent sessions. |
 | `PROJX_MAX_PEERS_PER_SESSION` | `256` | 2–1000 | Host plus speakers. A festival party passes 100 (see the simulator's festival scene). |
+| `PROJX_DATAGRAMS` | `on` | `on`, `off` | Offer speakers a UDP path for the program and clock probes, on the port of the same number (or a free one). |
 | `PROJX_PLANNER` | `on` | `on`, `off` | Plan alignment for sessions that ask for the helper (the default). `off` makes every host its own planner. |
 
 Fixed in `DEFAULT_CONFIG` (not environment-configurable):
@@ -66,13 +68,14 @@ Fixed in `DEFAULT_CONFIG` (not environment-configurable):
 - `maxMessageBytes`: 64 KiB.
 - `heartbeatIntervalMs`: 30 s. A peer that misses a pong is terminated.
 - `maxBufferedBytes`: 1 MiB per speaker, after which audio frames are dropped for that speaker.
+- `plannerWorker` (optional): the planner worker's script. `server.ts` and the DJ app set it. Without it plans are solved on the caller's thread, as in most tests and the simulator.
 - `plannerOptions` (optional, for embedding programs and tests): overrides of the §9.4 planner defaults, such as `debounceNanos: 0`.
 
 ## Linked File Reference
 
 ### [`package.json`](package.json)
 
-`projx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, and `./spatial`, pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
+`projx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, `./spatial`, and `./planner-worker` (the worker's script), pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
 
 - **Scripts:** `start`, `dev` (`--watch`), `test`, `typecheck` (`tsc --noEmit`, TypeScript 7), and `check` (typecheck + test).
 - **Dependencies:** `ws`. **Dev dependencies:** `typescript`, `@types/node@24`, `@types/ws`.
@@ -106,9 +109,10 @@ Process entry.
 
 - **Key subparts:**
   - `SessionRegistry` instance.
-  - HTTP handler: `GET /health` returns JSON with `status`, `name`, `version`, `protocolVersion`, `sessions`, `peers`, `droppedAudioFrames`, and `uptimeSeconds`. Every other path is a JSON 404.
+  - HTTP handler: `GET /health` returns JSON with `status`, `name`, `version`, `protocolVersion`, `sessions`, `peers`, `droppedAudioFrames`, `datagramPeers` (speakers with an open path), `repairedFrames`, and `uptimeSeconds`. Every other path is a JSON 404.
   - `WebSocketServer` on `WEBSOCKET_PATH = '/ws'` with `maxPayload`.
   - `attachSignaling(...)`.
+  - The UDP socket, bound after the HTTP server. A failed bind leaves the offer out and the WebSocket path in place.
   - `close()` terminates clients, then closes the WebSocket server and the HTTP server.
 - **Common mistakes:** Adding HTTP routes that expose session codes or peer lists. `/health` MUST stay aggregate-only.
 
@@ -119,17 +123,31 @@ Process entry.
 - **Key symbols:**
   - Connection handler: assigns a `randomUUID()` peer id, sends `welcome`, and stamps `receivedAt = now()` **before** parsing (this becomes `t1` for clock probes).
   - `handleMessage`: covers `session.create` (the effective planner is `helper` only when asked for and `planner` is on), `session.join`, `session.leave`, `clock.probe` (replies with `t1 = receivedAt`, `t2 = now()` at send time), `relay`, and the `acoustic.*` messages.
-  - `planning`: one `AcousticPlanner` per helper-planner session, kept in step with joins and leaves. `schedulePlanning` arms a timer for `dueAt()`. The solve sends each changed `acoustic.plan` first, then `sendPlanningStatus` pushes the host snapshot and each changed private `acoustic.state`. `sendSpeakerState` deduplicates per recipient and leave clears that cache.
+  - Planning: one planner per helper-planner session, behind [`planning.ts`](src/planning.ts), kept in step with joins and leaves. A timer runs the solve when it is due. The result sends each changed `acoustic.plan` first, then `sendPlanningStatus` pushes the host snapshot and each changed private `acoustic.state`. `sendSpeakerState` deduplicates per recipient and leave clears that cache.
   - `acousticFromMember`: reports and acks go to the session's planner, or are forwarded to the host with `from` when the host plans (the host itself gets `forbidden`).
   - `alignmentFromHost`: only the host of a host-planner session may send `acoustic.plan` or `acoustic.state`. The helper advertises state forwarding as `session.created.speakerState`, checks the target is a speaker in the session, and sends only the validated fields to that recipient.
   - `relay`: a speaker may address only `"host"` or the host id. The host may address `"all"` or a speaker id; otherwise `unknown_peer`.
   - `program.stream` requires the host and a strictly increasing epoch in either planner mode. It publishes the current configuration to speakers and replays it immediately after `session.joined`.
-  - `fanOutAudio`: binary frames from the host only, skipping speakers above `maxBufferedBytes` (counted in `droppedFrames`).
+  - `fanOutAudio`: binary frames from the host only. A frame of the announced program goes by datagram to every speaker with an open path. The others get it over their connection, skipping speakers above `maxBufferedBytes` (counted in `droppedFrames`).
+  - `program.fallback`: closes the sender's path and sends it the held frames over its connection.
   - `leave`: when the host leaves, remaining members get `session.closed`. Otherwise `session.peers` is re-broadcast.
   - Heartbeat interval: ping/pong liveness; `unref()`'d and cleared on WebSocket server close.
 - **Common mistakes:**
   - Taking `t1` after parsing, which adds parse time to the probe error.
   - Sending to sockets that are not `OPEN`; use `send()`.
+
+### [`src/datagrams.ts`](src/datagrams.ts)
+
+The datagram path of [`PROTOCOL.md` §10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds). No sockets: `app.ts` passes datagrams in and a send function.
+
+- `DatagramRelay`: tokens, cookies (an HMAC of token and address, keyed per process), open paths, clock-probe replies, and repairs within each speaker's budget.
+- `HeldFrames`: the last 300 frames of the announced epoch.
+- **Common mistakes:** answering a datagram whose token is unknown, or sending the program to an address that has not returned its cookie. Either lets a stranger aim traffic at someone else.
+- **Tests:** [`test/datagrams.test.ts`](test/datagrams.test.ts) runs the [shared wire vectors](../docs/datagram-path-vectors.tsv) and the path end to end: opening, moving, expiry, fallback, repair and its budget, and the planner worker with a crash and replacement.
+
+### [`src/planning.ts`](src/planning.ts) and [`src/planner-worker.ts`](src/planner-worker.ts)
+
+Runs the sessions' `AcousticPlanner`s, on this thread or on a worker with the same commands. A solve blocks its thread for up to seconds, which would hold up the program's frames. When a worker fails, a new one starts with the sessions' members, whose next reports refill it. Speakers keep their plans meanwhile.
 
 ### [`src/sessions.ts`](src/sessions.ts)
 
@@ -234,7 +252,7 @@ Run from the repository root. Requires Node ≥ 24.
 
 ```sh
 npm ci                                            # all workspaces, from the root lockfile
-npm run check -w projx-node-helper                 # typecheck + all tests (verified 2026-12-22: 104 tests)
+npm run check -w projx-node-helper                 # typecheck + all tests (verified 2026-12-30: 117 tests)
 npm start -w projx-node-helper                     # 127.0.0.1:8787
 PROJX_HOST=0.0.0.0 npm start -w projx-node-helper   # serve the LAN
 curl http://127.0.0.1:8787/health
@@ -247,7 +265,7 @@ Cloud deployment (not yet verified): install production dependencies for this wo
 - No authentication or session secrets: anyone who knows a session code can join. Add tokens before any public deployment.
 - No rate limiting or connection caps per IP address.
 - No TLS in-process (use a proxy). No mDNS/Bonjour advertisement for LAN mode.
-- The legacy WebSocket fan-out treats binary frames as opaque. The [program datagram format](../docs/PROTOCOL.md#program-datagram-v1) and reliable stream announcements are defined. A media transport for those datagrams remains planned.
+- The program's datagrams are not encrypted, and every speaker gets its own copy ([`PROTOCOL.md` §10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)). A cloud helper needs an encrypted transport. Nothing was measured on real Wi-Fi.
 - Embedded LAN sessions use the DJ clock. Cloud timing authority and scheduling plan activation remain open ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)).
 - The planner's cost grows with members and observations (at most 32 per report). The simulator's countryside (400 members, about 2 400 microphone points) solves in about 4 s over about 300 passes, after three changes made for it: microphone points eliminated before the windows are enforced (the cold solver needed over ten minutes: thousands of cold conjugate-gradient solves of 1 800 unknowns, one per pinned speaker), warm starts, and separate conflicts lowered in parallel. The simulator's plain (502 members within 1 km) takes about 10 s per plan; level regulation adds well under a second (with and without it the countryside plans in about 4 s). There is no per-session CPU budget yet.
 - Sessions do not survive a helper restart, and there is no horizontal scaling: one process holds all sessions.

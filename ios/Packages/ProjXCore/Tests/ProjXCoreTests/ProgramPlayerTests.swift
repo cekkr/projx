@@ -17,6 +17,19 @@ struct ProgramPlayerTests {
         }
     }
 
+    /// 1,294 ppm is a Mac's converter. A clock step used to hold the loop at its limit, below the rate it needed.
+    @Test func staysInStepOnAFarOffConverterWhenTheClockMoves() throws {
+        for drift in [-1_900e-6, 1_294e-6] {
+            var rig = try Rig(drift: drift)
+            rig.player.follow(plan(delay: 80_000_000))
+            try rig.run(slots: 50)
+            rig.clockErrorNanos = drift < 0 ? 800_000 : -800_000
+            try rig.run(slots: 1_150)
+            #expect(rig.seams == 0)
+            #expect(rig.worstErrorMicros(from: 9, to: 11.5, delay: { _ in drift < 0 ? 80.8 : 79.2 }) < 20)
+        }
+    }
+
     @Test func movesToANewDelayAlongTheRamp() throws {
         var rig = try Rig(drift: 40e-6)
         rig.player.follow(plan(delay: 80_000_000))
@@ -111,6 +124,33 @@ struct ProgramPlayerTests {
             .minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: 1_000_000, paOutputLatencyNanos: 0)
         #expect(own == min(DeliveryWindowEstimator.maxDelayNanos, receiver + BandEqualizer.latencyNanos + ProgramRenderer.reachNanos))
         #expect(rig.player.minimumDelayNanos(outputLatencyNanos: 0, decodeNanos: .max, paOutputLatencyNanos: 0) == 3_000_000_000)
+    }
+
+    @Test func keepsAPlanThatNearlyAllFramesStillMeet() throws {
+        var rig = try Rig(drift: 0)
+        try rig.run(slots: 100)
+        _ = rig.player.finalizeDueDeliverySlots(nowLocalNanos: .max) { $0 < 90 ? .max : nil }
+        let minimum = rig.player.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: 1_000_000, paOutputLatencyNanos: 0)
+        // The minimum holds 20 ms of margin, so a plan just under it is still met. One far under it is not.
+        for (delay, reported) in [(minimum - 15_000_000, minimum - 15_000_000), (0, minimum), (minimum + 5_000_000, minimum)] {
+            rig.player.follow(plan(delay: delay))
+            #expect(rig.player.minimumDelayNanos(outputLatencyNanos: 10_000_000, decodeNanos: 1_000_000, paOutputLatencyNanos: 0) == reported)
+        }
+    }
+
+    @Test func leavesTheFirstSecondOutOfTheDeliveryWindow() throws {
+        var rig = try Rig(drift: 0)
+        // An app that is still starting reads its first frames late.
+        rig.stallNanos = 300_000_000
+        try rig.run(slots: 250)
+        for judged: Int64 in [60, 120, 180] {
+            _ = rig.player.finalizeDueDeliverySlots(nowLocalNanos: .max) { $0 < judged ? .max : nil }
+            #expect(rig.player.measuredDelivery == nil)
+        }
+        _ = rig.player.finalizeDueDeliverySlots(nowLocalNanos: .max) { $0 < 240 ? .max : nil }
+        let delivery = try #require(rig.player.measuredDelivery)
+        #expect(delivery.missingFrameCount == 0)
+        #expect(try #require(delivery.availabilityNanos) <= 30_000_000)
     }
 
     @Test func measuresTheOutputLatencyFromTheWritableFrame() throws {

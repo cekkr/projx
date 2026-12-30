@@ -85,7 +85,7 @@ Declares the exported launcher `MainActivity`, `allowBackup="false"`, and `Theme
 
 ### [`app/src/debug/AndroidManifest.xml`](app/src/debug/AndroidManifest.xml) and [`app/src/debug/res/xml/simulator_link_network.xml`](app/src/debug/res/xml/simulator_link_network.xml)
 
-Debug builds only: `INTERNET` and a network security config allowing cleartext to `10.0.2.2`, `127.0.0.1`, and `localhost`, for the venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)). The release APK has no network permission (checked with `aapt2 dump permissions`).
+Debug builds only: `INTERNET` and a network security config allowing cleartext to `10.0.2.2`, `127.0.0.1`, and `localhost`, for the venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)). The live helper link ([§6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) opens plain sockets, which that config does not govern. The release APK has no network permission (checked with `aapt2 dump permissions`).
 
 ### [`app/src/main/java/com/projx/app/MainActivity.kt`](app/src/main/java/com/projx/app/MainActivity.kt)
 
@@ -126,6 +126,10 @@ WebView configuration and the bridge endpoint.
 ### [`app/src/main/java/com/projx/app/ProgramAudioOutput.kt`](app/src/main/java/com/projx/app/ProgramAudioOutput.kt)
 
 `ProgramAudioOutput` primes a 48 kHz streaming `AudioTrack` with silence, reads its presentation timestamps and pumps the frame queue with nonblocking writes. A partial write retains the unaccepted suffix. `keepFilled` tops the track up with silence, up to half its buffer, before it runs dry. A write whose first frames have elapsed loses only those. An underrun, route change, counter regression or queue-clear decision flushes and releases the track. Create a fresh writer and reset receiver playback after retirement.
+
+### [`app/src/main/java/com/projx/app/PartyConnection.kt`](app/src/main/java/com/projx/app/PartyConnection.kt)
+
+`PartyConnection` connects a debug build to a party's LAN helper ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) and plays its program. `PartyLink` decides what to send. This class owns the two sockets and the playback worker: one thread for decisions, and one reading thread per socket that also dates what arrives. It joins again 2 s after losing the connection. No automated tests. The iOS file also runs in the simulator's [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
 
 ### [`app/src/main/java/com/projx/app/ProgramPlaybackWorker.kt`](app/src/main/java/com/projx/app/ProgramPlaybackWorker.kt)
 
@@ -184,6 +188,26 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 - **Tests:** [`SpeakerSessionTest.kt`](core/src/test/kotlin/com/projx/core/SpeakerSessionTest.kt), mirrored in Swift.
 
+### [`core/src/main/kotlin/com/projx/core/ClockDriftEstimator.kt`](core/src/main/kotlin/com/projx/core/ClockDriftEstimator.kt)
+
+`ClockDriftEstimator` is a speaker session's clock (`PROTOCOL.md` §2). It takes the fastest trip each way in every 5 s and fits a line through 60 s of them. [`ClockDriftEstimatorTest.kt`](core/src/test/kotlin/com/projx/core/ClockDriftEstimatorTest.kt) runs the [shared vectors](../docs/clock-drift-vectors.tsv).
+
+### [`core/src/main/kotlin/com/projx/core/ProgramTransport.kt`](core/src/main/kotlin/com/projx/core/ProgramTransport.kt) and [`core/src/main/kotlin/com/projx/core/ProgramRepair.kt`](core/src/main/kotlin/com/projx/core/ProgramRepair.kt)
+
+`ProgramTransport` is the speaker's side of the datagram path ([§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)): probes, cookies, whether the path is open, the fallback after half a second of silence, and the repair requests of `ProgramRepair`, which also gives each slot's repair deadline. No sockets: it takes and returns bytes. [`ProgramTransportTest.kt`](core/src/test/kotlin/com/projx/core/ProgramTransportTest.kt) runs the [wire](../docs/datagram-path-vectors.tsv) and [repair](../docs/program-repair-vectors.tsv) vectors.
+
+### [`core/src/main/kotlin/com/projx/core/PartyLink.kt`](core/src/main/kotlin/com/projx/core/PartyLink.kt)
+
+`PartyLink` joins `SpeakerSession`, `ProgramTransport` and the delivery reports of §10.2 into one party connection. Give it what arrives and call `tick` every few milliseconds, then perform the effects it returns: send a control message, open datagrams, send a datagram, play a frame. `snapshot` builds the bridge's `joined` object. Tests: [`PartyLinkTest.kt`](core/src/test/kotlin/com/projx/core/PartyLinkTest.kt).
+
+### [`core/src/main/kotlin/com/projx/core/HelperLink.kt`](core/src/main/kotlin/com/projx/core/HelperLink.kt)
+
+The debug-only launch settings of [`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only): validates the address, the party code and the stage time. Tested with `PartyLink`.
+
+### [`core/src/main/kotlin/com/projx/core/HelperSocket.kt`](core/src/main/kotlin/com/projx/core/HelperSocket.kt)
+
+`HelperSocket` is a small WebSocket client (RFC 6455) for the helper, because Android has none and adding one needs approval. Plain `ws://` only, which `HelperLink` limits to private addresses. It answers pings, joins fragments and refuses frames over 64 KiB. [`HelperSocketTest.kt`](core/src/test/kotlin/com/projx/core/HelperSocketTest.kt) runs it against a socket.
+
 ### [`core/src/main/kotlin/com/projx/core/SpeakerPlanningState.kt`](core/src/main/kotlin/com/projx/core/SpeakerPlanningState.kt)
 
 `SpeakerPlanningState` validates the recipient's private `acoustic.state` snapshot. `SpeakerSession.playablePlan` gates the accepted plan by the state's version and whether it plays. Silence suppresses playback without erasing the accepted plan. The session tests cover same-version recovery, stale or invalid state, disconnect, and accepted-plan behavior with older helpers.
@@ -239,7 +263,7 @@ The debug-only venue simulator link validates launch settings and bridge message
 
 `OutputClock` projects from two advancing hardware timestamps to the first output frame at or after a target. Supply a bounded horizon and discard the mapping on route changes or discontinuities.
 
-`OutputClockTracker` turns one writer's timestamps into that mapping ([PROTOCOL §4](../docs/PROTOCOL.md#4-playback-scheduling)). It measures the rate over the last 8 s, ignores a repeated position, drops an anchor more than 0.5 % off nominal, and returns false when the counter goes backwards. Use a new tracker with each writer.
+`OutputClockTracker` turns one writer's timestamps into that mapping ([PROTOCOL §4](../docs/PROTOCOL.md#4-playback-scheduling)). It measures the rate over the last 8 s, ignores a repeated position, drops an anchor more than 0.5 % off nominal, and returns false when the counter goes backwards. Use a new tracker with each writer. `frameDuration` gives the converter's measured rate to the renderer.
 
 ### [`core/src/main/kotlin/com/projx/core/PlaybackSchedule.kt`](core/src/main/kotlin/com/projx/core/PlaybackSchedule.kt)
 
@@ -249,7 +273,7 @@ The debug-only venue simulator link validates launch settings and bridge message
 
 ### [`core/src/main/kotlin/com/projx/core/DeliveryWindowEstimator.kt`](core/src/main/kotlin/com/projx/core/DeliveryWindowEstimator.kt)
 
-`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `finalizeReceivedFrame` accepts the capture reference time and local arrival with the receipt's clock estimate. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset.
+`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `finalizeReceivedFrame` accepts the capture reference time and local arrival with the receipt's clock estimate. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset. `isReliable` says whether 95 % of the window came within a time, which lets a speaker keep its plan through a short outage.
 
 - **Tests:** [`DeliveryWindowEstimatorTest.kt`](core/src/test/kotlin/com/projx/core/DeliveryWindowEstimatorTest.kt) uses the [shared delivery vectors](../docs/delivery-window-vectors.tsv) and [arrival-clock vectors](../docs/frame-availability-vectors.tsv), and checks rollover and invalid slots.
 
@@ -304,11 +328,11 @@ Stereo and surround on the device ([PROTOCOL §11](../docs/PROTOCOL.md#11-stereo
 
 ### [`core/src/main/kotlin/com/projx/core/ProgramRenderer.kt`](core/src/main/kotlin/com/projx/core/ProgramRenderer.kt)
 
-`ProgramRenderer` plays consecutive slots on the output's frame counter without a seam ([PROTOCOL §4.1](../docs/PROTOCOL.md#41-continuous-playback)). One fractional cursor reads the content through `SincReader`, the `dsp` `resample` kernel's interpolator. Its rate follows each slot's output frame through drift, clock corrections and delay changes. An error over 240 frames fades out and starts again. Its constants are design values.
+`ProgramRenderer` plays consecutive slots on the output's frame counter without a seam ([PROTOCOL §4.1](../docs/PROTOCOL.md#41-continuous-playback)). One fractional cursor reads the content through `SincReader`, the `dsp` `resample` kernel's interpolator. Its rate starts from the output clock's measured rate and follows each slot's output frame through drift, clock corrections and delay changes. An error over 240 frames fades out and starts again. Its constants are design values.
 
 ### [`core/src/main/kotlin/com/projx/core/ProgramPlayer.kt`](core/src/main/kotlin/com/projx/core/ProgramPlayer.kt)
 
-`ProgramPlayer` is one speaker's playback of one stream epoch. It owns `ProgramReceiver`, `ChannelMixer`, `BandEqualizer`, `ProgramRenderer` and the plan's `DelayTrajectory`. Call `offer` for each datagram, `follow` for each playable plan, `nextSlot` to learn what to decode now, and `finish` with the decoded slot to get the PCM write. `ProgramOutputState` carries the writer's clock, its first writable frame and the acoustic latency. After a queue-clear decision, start a new writer and call `resetOutput`. Serialize every call on the decode worker. `minimumDelayNanos` is the window minimum to report.
+`ProgramPlayer` is one speaker's playback of one stream epoch. It owns `ProgramReceiver`, `ChannelMixer`, `BandEqualizer`, `ProgramRenderer` and the plan's `DelayTrajectory`. Call `offer` for each datagram, `follow` for each playable plan, `nextSlot` to learn what to decode now, and `finish` with the decoded slot to get the PCM write. `ProgramOutputState` carries the writer's clock, its first writable frame and the acoustic latency. After a queue-clear decision, start a new writer and call `resetOutput`. Serialize every call on the decode worker. `minimumDelayNanos` is the window minimum to report. `measuredDelivery` leaves out the first 100 slots, and `minimumDelayNanos` keeps the plan's delay while it is reliable (§10.2).
 
 - **Tests:** [`ProgramRendererTest.kt`](core/src/test/kotlin/com/projx/core/ProgramRendererTest.kt) and [`ProgramPlayerTest.kt`](core/src/test/kotlin/com/projx/core/ProgramPlayerTest.kt) mirror the Swift suites on the same vectors. [`PlaybackTrialTest.kt`](core/src/test/kotlin/com/projx/core/PlaybackTrialTest.kt) replays the simulator's [playback experiment](../simulator/PLAYBACK_EXPERIMENTS.md) and compares every frame with the Swift core. It is skipped unless `PROJX_PLAYBACK_TRIAL` names the traces.
 
@@ -331,9 +355,9 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio writes it. Use a Gradle JDK of 17 or newer; from a terminal, `JAVA_HOME` can point at Android Studio's bundled runtime (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
 
 ```sh
-./gradlew :core:test          # JVM unit tests (verified 2026-12-23: 134 tests, the playback trial skipped)
+./gradlew :core:test          # JVM unit tests (verified 2026-12-30: 151 tests, the playback trial skipped)
 ./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-27; release also assembles)
-./gradlew :app:installDebug   # needs a device or emulator (verified 2026-09-26 on the Pixel_10_Pro AVD, Android 17)
+./gradlew :app:installDebug   # needs a device or emulator (verified 2026-12-30 on the Pixel_10_Pro AVD, Android 17)
 ./gradlew :app:lintDebug      # Android lint (first run 2026-09-26: 11 warnings, no errors)
 ```
 
@@ -343,6 +367,12 @@ Driving a simulated phone of the venue simulator from a debug build on the emula
 
 ```sh
 adb shell am start -n com.projx.app/.MainActivity --es projx.simulator.url http://10.0.2.2:8790 --es projx.simulator.device f40
+```
+
+Joining a live party ([BRIDGE §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only); verified 2026-12-30 on the emulator):
+
+```sh
+adb shell am start -S -n com.projx.app/.MainActivity --es projx.helper.url ws://10.0.2.2:8787/ws --es projx.helper.code ABC234 --es projx.helper.stageMs 400
 ```
 
 The extras are read only in `onCreate`. After `installDebug` or `adb install -r` the system restarts the app a moment later without them, and an `am start` that reaches that running instance is dropped ("intent has been delivered to currently running top-most instance"), so the screen shows "Coming soon". Wait a few seconds, `adb shell am force-stop com.projx.app`, then start it. Scene phones are `p1`–`p10` (hill), `f1`–`f130` (festival), and `g1`–`g10` (garden). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, settings and system back, and the party-code form with the keyboard up. Verified again 2026-09-27 on the garden's `g6` (the excluded PA top: then "Tuning in to the room…"; since 2026-10-03 excluded phones read "Standing by") and leave; verified 2026-10-03 on the festival's `f37` (excluded: "Standing by" and the Sound check without playback or dropouts); `adb install -r`, a few seconds, `am force-stop`, then `am start` delivered the extras. `adb shell input tap`, `input text`, and `exec-out screencap` drive it reliably; `uiautomator dump` sees nothing inside the WebView.
@@ -364,7 +394,7 @@ Lint's first run (2026-09-26), 11 warnings: `OldTargetApi` (targetSdk 36), `Requ
 
 ### Network permissions (Planned work)
 
-- **Rule:** The helper client needs `INTERNET`. LAN discovery on API 33+ needs `NEARBY_WIFI_DEVICES` (`usesPermissionFlags="neverForLocation"`) and a `WifiManager.MulticastLock`.
+- **Rule:** The helper client needs `INTERNET`, which only debug builds declare. LAN discovery on API 33+ needs `NEARBY_WIFI_DEVICES` (`usesPermissionFlags="neverForLocation"`) and a `WifiManager.MulticastLock`.
 - **Status:** Planned.
 
 ## Next steps
@@ -372,9 +402,9 @@ Lint's first run (2026-09-26), 11 warnings: `OldTargetApi` (targetSdk 36), `Requ
 Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); each contract change goes first to `docs/`, with the Swift twin in the same change.
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
-2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Pass `playablePlan` to the playback worker (step 3), which executes it.
-3. **Transport for playback.** Start `ProgramPlaybackWorker` from `SpeakerSession.programStream`. Feed it datagrams, the session's playable plan and clock estimate, and local repair deadlines. Report its window minimum (§10.2). Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
-4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
+2. **The helper client.** `PartyConnection` does it in debug builds ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)). Release builds need discovery (step 1), the network permissions and the app lifecycle: reset the clock on wake, and keep playing in the background.
+3. **Playback on phones.** The program arrives and plays through [§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds) on this Mac, the iOS Simulator and the Android emulator. Run it on phones over real Wi-Fi. Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
+4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); on the LAN they are UDP (§10.8). The transport over the internet is an open decision (root Known Gaps), and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate BLE L2CAP connection-oriented channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) when the feature starts, and measure relay lifetime with a foreground service. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** Espresso or UI Automator tests that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the insets fixed by hand: the page below the status bar and the code field above the keyboard.

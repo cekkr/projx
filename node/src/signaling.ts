@@ -1,13 +1,16 @@
 // WebSocket peer handling: connects sockets to the session registry, relays control messages between
 // the host and its speakers, answers clock probes, fans host audio frames out to speakers, and runs or
-// forwards spatial-alignment planning (docs/PROTOCOL.md §9).
+// forwards spatial-alignment planning (docs/PROTOCOL.md §9). Speakers with a datagram path (§10.8) receive the
+// program there instead.
 
 import { randomUUID } from 'node:crypto';
 import type { RawData, WebSocket, WebSocketServer } from 'ws';
 import { encode, parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
+import { DatagramRelay, HeldFrames, programFrame, type DatagramAddress } from './datagrams.ts';
+import { inlinePlanners, workerPlanners, type PlannerCommand, type PlannerRunner, type PlannerUpdate } from './planning.ts';
 import {
-  AcousticPlanner, sameSpeakerPlanningState, speakerPlanningState,
+  sameSpeakerPlanningState, speakerPlanningState,
   type AcousticStatus, type PlannerOptions, type SpeakerPlanningState,
 } from './spatial/index.ts';
 
@@ -20,6 +23,10 @@ export interface SignalingOptions {
   /** Plan alignment for sessions that ask the helper to; otherwise the host plans. */
   planner: boolean;
   plannerOptions?: Partial<PlannerOptions>;
+  /** Script of the planner thread; without it sessions are planned on this one. */
+  plannerWorker?: URL | string;
+  /** The datagram socket, or null while there is none. */
+  datagrams: () => { port: number; send: (bytes: Uint8Array, to: DatagramAddress) => void } | null;
 }
 
 export interface SignalingStats {
@@ -28,17 +35,26 @@ export interface SignalingStats {
   readonly droppedFrames: number;
   /** The last `acoustic.status` the helper planner sent a session's host, or null (in-process only). */
   plannerStatus(code: string): AcousticStatus | null;
+  /** Speakers the program currently reaches by datagram, and frames sent again on request. */
+  readonly datagramPeers: number;
+  readonly repairedFrames: number;
+  receiveDatagram(bytes: Uint8Array, from: DatagramAddress): void;
+  /** Ends the planner thread. */
+  close(): Promise<void>;
 }
 
 interface PeerSocket {
   socket: WebSocket;
   alive: boolean;
   lastPlanningState?: SpeakerPlanningState;
+  /** The planner command that added it to its session. */
+  plannedFrom: number;
 }
 
 /** Helper-side planning state of one helper-planner session. */
 interface Planning {
-  planner: AcousticPlanner;
+  /** Commands given to its planner so far. */
+  commands: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   /** Last `acoustic.status` sent to the host, to skip unchanged ones. */
   sentStatus: string;
@@ -49,7 +65,37 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
   const { registry, now } = options;
   const peers = new Map<string, PeerSocket>();
   const planning = new Map<string, Planning>();
+  /** Recent program frames by session code. */
+  const heldFrames = new Map<string, HeldFrames>();
   let droppedFrames = 0;
+
+  const relayed = new DatagramRelay({
+    now,
+    send: (bytes, to) => options.datagrams()?.send(bytes, to),
+    heldFor: (peerId) => {
+      const session = registry.sessionOf(peerId);
+      return session && heldFrames.get(session.code);
+    },
+  });
+
+  let planners: PlannerRunner = startPlanners();
+
+  function startPlanners(): PlannerRunner {
+    if (!options.plannerWorker) return inlinePlanners(options.plannerOptions, applyPlanning);
+    return workerPlanners(options.plannerWorker, options.plannerOptions, applyPlanning, () => {
+      // Members keep playing their plans. Their next reports refill the new planner.
+      planners = startPlanners();
+      for (const code of planning.keys()) {
+        plan(code, { kind: 'open' });
+        for (const { peerId, role } of registry.session(code)?.members.values() ?? []) plan(code, { kind: 'add', peerId, role });
+      }
+    });
+  }
+
+  function plan(code: string, command: PlannerCommand): void {
+    const state = planning.get(code);
+    if (state) planners.run(code, ++state.commands, command);
+  }
 
   function send(peerId: string, message: ServerMessage): void {
     const peer = peers.get(peerId);
@@ -72,62 +118,54 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     }
     const peer = peers.get(peerId);
     if (peer) delete peer.lastPlanningState;
-    const plan = planning.get(outcome.session.code);
+    relayed.unregister(peerId);
     if (outcome.closed) {
-      clearTimeout(plan?.timer);
+      clearTimeout(planning.get(outcome.session.code)?.timer);
+      plan(outcome.session.code, { kind: 'close' });
       planning.delete(outcome.session.code);
+      heldFrames.delete(outcome.session.code);
       for (const memberId of outcome.session.members.keys()) {
         if (memberId !== peerId) {
           const member = peers.get(memberId);
           if (member) delete member.lastPlanningState;
+          relayed.unregister(memberId);
           send(memberId, { type: 'session.closed', sessionCode: outcome.session.code, reason: 'host_left' });
         }
       }
     } else {
       broadcastPeers(outcome.session);
-      plan?.planner.removeMember(peerId, now());
-      schedulePlanning(outcome.session);
-      sendPlanningStatus(outcome.session);
+      plan(outcome.session.code, { kind: 'remove', peerId, at: now() });
     }
   }
 
-  /** Arms the session's solve timer for the planner's next due time. */
-  function schedulePlanning(session: Session): void {
-    const plan = planning.get(session.code);
-    if (!plan) {
-      return;
-    }
-    clearTimeout(plan.timer);
-    const due = plan.planner.dueAt();
-    if (due === undefined) {
-      plan.timer = undefined;
-      return;
-    }
-    plan.timer = setTimeout(() => {
-      plan.timer = undefined;
-      for (const [memberId, entry] of plan.planner.solve(now())) {
-        send(memberId, { type: 'acoustic.plan', ...entry });
-      }
-      sendPlanningStatus(session);
-    }, Math.max(0, (due - now()) / 1e6));
-    plan.timer.unref();
+  function addToPlan(code: string, peerId: string, role: 'host' | 'speaker'): void {
+    peers.get(peerId)!.plannedFrom = (planning.get(code)?.commands ?? 0) + 1;
+    plan(code, { kind: 'add', peerId, role });
   }
 
-  function sendPlanningStatus(session: Session): void {
-    const plan = planning.get(session.code);
-    if (!plan) {
-      return;
+  /** Sends what a planner decided, and arms the session's timer for its next solve. */
+  function applyPlanning({ session: code, through, plans, status, due }: PlannerUpdate): void {
+    const state = planning.get(code), session = registry.session(code);
+    if (!state || !session) return;
+    // A planner thread can still be answering for a member that has left, or left and joined again.
+    const isCurrent = (peerId: string) => registry.sessionOf(peerId)?.code === code && peers.get(peerId)!.plannedFrom <= through;
+    for (const [memberId, entry] of plans) {
+      if (isCurrent(memberId)) send(memberId, { type: 'acoustic.plan', ...entry });
     }
-    const status = plan.planner.status();
-    const text = JSON.stringify(status);
-    if (text !== plan.sentStatus) {
-      plan.sentStatus = text;
-      plan.status = status;
-      send(session.hostPeerId, { type: 'acoustic.status', ...status });
-      for (const entry of status.speakers) {
-        if (entry.peerId !== session.hostPeerId) sendSpeakerState(entry.peerId, speakerPlanningState(entry));
+    const text = status && JSON.stringify(status);
+    if (text && text !== state.sentStatus) {
+      state.sentStatus = text;
+      state.status = status;
+      send(session.hostPeerId, { type: 'acoustic.status', ...status! });
+      for (const entry of status!.speakers) {
+        if (entry.peerId !== session.hostPeerId && isCurrent(entry.peerId)) sendSpeakerState(entry.peerId, speakerPlanningState(entry));
       }
     }
+    clearTimeout(state.timer);
+    state.timer = due === null ? undefined : setTimeout(() => {
+      state.timer = undefined;
+      plan(code, { kind: 'solve', at: now() });
+    }, Math.max(0, (due - now()) / 1e6)).unref();
   }
 
   function sendSpeakerState(peerId: string, state: SpeakerPlanningState): void {
@@ -147,12 +185,12 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           return;
         }
         if (planner === 'helper') {
-          const acousticPlanner = new AcousticPlanner(options.plannerOptions);
-          acousticPlanner.addMember(peerId, 'host');
-          planning.set(result.session.code, { planner: acousticPlanner, timer: undefined, sentStatus: '', status: null });
+          planning.set(result.session.code, { commands: 0, timer: undefined, sentStatus: '', status: null });
         }
         send(peerId, { type: 'session.created', sessionCode: result.session.code, peerId, planner, speakerState: true, programStream: true, channelLayouts: true });
         broadcastPeers(result.session);
+        plan(result.session.code, { kind: 'open' });
+        addToPlan(result.session.code, peerId, 'host');
         return;
       }
       case 'session.join': {
@@ -161,16 +199,17 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           send(peerId, { type: 'error', code: result.code, message: result.message });
           return;
         }
+        const datagrams = options.datagrams();
         send(peerId, {
           type: 'session.joined',
           sessionCode: result.session.code,
           peerId,
           hostPeerId: result.session.hostPeerId,
+          ...(datagrams ? { datagrams: { port: datagrams.port, token: relayed.register(peerId) } } : {}),
         });
         if (result.session.programStream) send(peerId, { type: 'program.stream', ...result.session.programStream });
         broadcastPeers(result.session);
-        planning.get(result.session.code)?.planner.addMember(peerId, 'speaker');
-        sendPlanningStatus(result.session);
+        addToPlan(result.session.code, peerId, 'speaker');
         return;
       }
       case 'session.leave': {
@@ -201,9 +240,17 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
         }
         const { type: _type, ...stream } = message;
         session.programStream = stream;
+        heldFrames.set(session.code, new HeldFrames(stream.epoch));
         for (const memberId of session.members.keys()) {
           if (memberId !== peerId) send(memberId, message);
         }
+        return;
+      }
+      case 'program.fallback': {
+        // Only a live path has anything to resume, so repeating this message costs nothing.
+        const session = registry.sessionOf(peerId);
+        if (!session || !relayed.close(peerId) || message.from === undefined) return;
+        for (const frame of heldFrames.get(session.code)?.from(BigInt(message.from)) ?? []) sendAudio(peerId, frame);
         return;
       }
       case 'acoustic.report':
@@ -227,8 +274,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
       send(peerId, { type: 'error', code: 'not_in_session', message: 'join or create a session first' });
       return;
     }
-    const plan = planning.get(session.code);
-    if (!plan) {
+    if (!planning.has(session.code)) {
       if (peerId === session.hostPeerId) {
         send(peerId, { type: 'error', code: 'forbidden', message: 'the host plans this session itself' });
         return;
@@ -238,12 +284,10 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     }
     if (message.type === 'acoustic.report') {
       const { type: _type, ...report } = message;
-      plan.planner.report(peerId, report, now());
-      schedulePlanning(session);
+      plan(session.code, { kind: 'report', peerId, report, at: now() });
     } else {
       const { type: _type, ...ack } = message;
-      plan.planner.ack(peerId, ack);
-      sendPlanningStatus(session);
+      plan(session.code, { kind: 'ack', peerId, ack });
     }
   }
 
@@ -301,29 +345,44 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     send(to, forwarded);
   }
 
-  /** Binary frames are audio from the host; they are forwarded unchanged to every speaker. */
+  /**
+   * Binary frames are audio from the host, forwarded unchanged to every speaker. A frame of the announced program
+   * goes by datagram to the speakers that have a live path, and is kept for their repairs.
+   */
   function fanOutAudio(fromPeerId: string, data: RawData): void {
     const session = registry.sessionOf(fromPeerId);
     if (!session || session.hostPeerId !== fromPeerId) {
       send(fromPeerId, { type: 'error', code: 'forbidden', message: 'only a session host may send audio frames' });
       return;
     }
+    const bytes = toBytes(data);
+    const frame = programFrame(bytes), held = heldFrames.get(session.code);
+    const isProgram = frame !== undefined && frame.epoch === held?.epoch;
+    if (isProgram) held!.hold(frame.sequence, bytes);
+    const datagrams = isProgram ? options.datagrams() : null;
     for (const memberId of session.members.keys()) {
-      const peer = peers.get(memberId);
-      if (memberId === fromPeerId || !peer || peer.socket.readyState !== peer.socket.OPEN) {
+      const path = datagrams && relayed.pathOf(memberId);
+      if (path) {
+        datagrams!.send(bytes, path);
         continue;
       }
-      if (peer.socket.bufferedAmount > options.maxBufferedBytes) {
-        droppedFrames++;
-        continue;
-      }
-      peer.socket.send(data, { binary: true });
+      if (memberId !== fromPeerId) sendAudio(memberId, bytes);
     }
+  }
+
+  function sendAudio(peerId: string, bytes: Uint8Array): void {
+    const peer = peers.get(peerId);
+    if (!peer || peer.socket.readyState !== peer.socket.OPEN) return;
+    if (peer.socket.bufferedAmount > options.maxBufferedBytes) {
+      droppedFrames++;
+      return;
+    }
+    peer.socket.send(bytes, { binary: true });
   }
 
   wss.on('connection', (socket) => {
     const peerId = randomUUID();
-    const peer: PeerSocket = { socket, alive: true };
+    const peer: PeerSocket = { socket, alive: true, plannedFrom: 0 };
     peers.set(peerId, peer);
 
     socket.on('pong', () => {
@@ -354,8 +413,8 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
   });
 
   wss.on('close', () => {
-    for (const plan of planning.values()) {
-      clearTimeout(plan.timer);
+    for (const { timer } of planning.values()) {
+      clearTimeout(timer);
     }
     planning.clear();
   });
@@ -383,5 +442,18 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     plannerStatus(code) {
       return planning.get(code)?.status ?? null;
     },
+    get datagramPeers() {
+      return relayed.activePaths;
+    },
+    get repairedFrames() {
+      return relayed.repairedFrames;
+    },
+    receiveDatagram: (bytes, from) => relayed.receive(bytes, from, now()),
+    close: () => planners.close(),
   };
+}
+
+/** One message's own bytes, whichever way the socket delivered them. */
+function toBytes(data: RawData): Uint8Array {
+  return Array.isArray(data) ? Buffer.concat(data) : new Uint8Array(Buffer.isBuffer(data) ? data : Buffer.from(data));
 }

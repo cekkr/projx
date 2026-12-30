@@ -37,7 +37,7 @@ Project definition: one application target, `ProjX`.
 - **Object IDs:** hand-assigned `AA000000000000000000000N`; the target is `…06`. New objects need unique 24-hex-digit IDs.
 - **Common mistakes:**
   - Turning `www` into a synchronized group or a regular group. Resources would then be flattened, and `js/views/*.js` would lose their paths.
-  - Editing only one of the Debug and Release configurations.
+  - Editing only one of the Debug and Release configurations. `INFOPLIST_KEY_NSLocalNetworkUsageDescription` is in Debug alone on purpose, until a release build uses the network.
 
 ### [`ProjX.xcodeproj/xcshareddata/xcschemes/ProjX.xcscheme`](ProjX.xcodeproj/xcshareddata/xcschemes/ProjX.xcscheme)
 
@@ -66,6 +66,7 @@ Standard embedded workspace. Do not edit it.
   - `Coordinator`, which implements `WKScriptMessageHandlerWithReply` and `WKNavigationDelegate`:
     - `userContentController(_:didReceive:) async -> (Any?, String?)` checks the main frame and the `projx://app` security origin, then returns `router.handle(message.body).envelope`. With a simulator link (debug builds only), the simulator methods are forwarded instead (`forward`, `URLSession`, 5 s).
     - `simulator.listen` validates and decodes the canonical WAV through `SimulatorLink.auditionPCM`, then starts `SimulatorAudition`. `simulator.stopListening`, joining, leaving, and WebView teardown invalidate outstanding audition requests and stop the clip.
+  - `helperLink()`: in `#if DEBUG` only, `HelperLink.parse` of the `ProjXHelperURL`, `ProjXPartyCode` and `ProjXStageMs` launch arguments (BRIDGE §6). With it, `party.*` is answered by `PartyConnection`.
   - `simulatorLink()`: in `#if DEBUG` only, `SimulatorLink.parse` of the `ProjXSimulatorURL` and `ProjXSimulatorDevice` user defaults (launch arguments `-ProjXSimulatorURL … -ProjXSimulatorDevice …`), BRIDGE §5.
     - `webView(_:decidePolicyFor:)` allows only the `projx` scheme.
     - `router` is a `BridgeRouter(platform: "ios", appVersion: CFBundleShortVersionString)`.
@@ -100,6 +101,10 @@ The debug clip uses a mono `AVAudioPCMBuffer` at 48 kHz, played by an `AVAudioPl
 ### [`ProjX/ProgramAudioOutput.swift`](ProjX/ProgramAudioOutput.swift)
 
 `ProgramAudioOutput` combines the `AVAudioPlayerNode` render clock with explicit scheduling in 48 kHz player frames. `ProgramPlaybackWorker` pumps its queue and gives its anchors to `OutputClockTracker`. Future-dated render observations become anchors when their uptimes pass, and the first uptime given for a frame counts, because Core Audio may revise it. A write whose first frames have elapsed loses only those. Pumping drops elapsed positions, keeps a render quantum of lead and checks writability again before scheduling. Engine reconfiguration, counter regression and a queue-clear decision retire the writer. Create a fresh writer and reset receiver playback after retirement. The output clock conversion is also used by the simulator audition.
+
+### [`ProjX/PartyConnection.swift`](ProjX/PartyConnection.swift)
+
+`PartyConnection` connects a debug build to a party's LAN helper ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) and plays its program. `PartyLink` decides what to send. This class owns the two sockets and the playback worker: Network framework, on one serial queue. The helper's pings arrive as messages without data. Treating them as a lost connection made the app rejoin every 30 s. It joins again 2 s after losing the connection. No automated tests. The iOS file also runs in the simulator's [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
 
 ### [`ProjX/ProgramPlaybackWorker.swift`](ProjX/ProgramPlaybackWorker.swift)
 
@@ -143,6 +148,22 @@ Bridge method dispatcher ([`docs/BRIDGE.md`](../docs/BRIDGE.md) §3).
 While joined it accepts a validated `program.stream` descriptor when its epoch is newer than the current one. The descriptor is cleared on disconnect and survives a clock reset on the same connection.
 
 - **Tests:** [`SpeakerSessionTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/SpeakerSessionTests.swift), mirrored in Kotlin.
+
+### [`Packages/ProjXCore/Sources/ProjXCore/ClockDriftEstimator.swift`](Packages/ProjXCore/Sources/ProjXCore/ClockDriftEstimator.swift)
+
+`ClockDriftEstimator` is a speaker session's clock (`PROTOCOL.md` §2). It takes the fastest trip each way in every 5 s and fits a line through 60 s of them. [`ClockDriftEstimatorTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ClockDriftEstimatorTests.swift) runs the [shared vectors](../docs/clock-drift-vectors.tsv).
+
+### [`Packages/ProjXCore/Sources/ProjXCore/ProgramTransport.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramTransport.swift) and [`Packages/ProjXCore/Sources/ProjXCore/ProgramRepair.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRepair.swift)
+
+`ProgramTransport` is the speaker's side of the datagram path ([§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)): probes, cookies, whether the path is open, the fallback after half a second of silence, and the repair requests of `ProgramRepair`, which also gives each slot's repair deadline. No sockets: it takes and returns bytes. [`ProgramTransportTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramTransportTests.swift) runs the [wire](../docs/datagram-path-vectors.tsv) and [repair](../docs/program-repair-vectors.tsv) vectors.
+
+### [`Packages/ProjXCore/Sources/ProjXCore/PartyLink.swift`](Packages/ProjXCore/Sources/ProjXCore/PartyLink.swift)
+
+`PartyLink` joins `SpeakerSession`, `ProgramTransport` and the delivery reports of §10.2 into one party connection. Give it what arrives and call `tick` every few milliseconds, then perform the effects it returns: send a control message, open datagrams, send a datagram, play a frame. `snapshot` builds the bridge's `joined` object. Tests: [`PartyLinkTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PartyLinkTests.swift).
+
+### [`Packages/ProjXCore/Sources/ProjXCore/HelperLink.swift`](Packages/ProjXCore/Sources/ProjXCore/HelperLink.swift)
+
+The debug-only launch settings of [`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only): validates the address, the party code and the stage time. Tested with `PartyLink`.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/SpeakerPlanningState.swift`](Packages/ProjXCore/Sources/ProjXCore/SpeakerPlanningState.swift)
 
@@ -199,7 +220,7 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 `OutputClock` projects from two advancing hardware timestamps to the first output frame at or after a target. Supply a bounded horizon and discard the mapping on route changes or discontinuities.
 
-`OutputClockTracker` turns one writer's timestamps into that mapping ([PROTOCOL §4](../docs/PROTOCOL.md#4-playback-scheduling)). It measures the rate over the last 8 s, ignores a repeated position, drops an anchor more than 0.5 % off nominal, and returns false when the counter goes backwards. Use a new tracker with each writer.
+`OutputClockTracker` turns one writer's timestamps into that mapping ([PROTOCOL §4](../docs/PROTOCOL.md#4-playback-scheduling)). It measures the rate over the last 8 s, ignores a repeated position, drops an anchor more than 0.5 % off nominal, and returns false when the counter goes backwards. Use a new tracker with each writer. `frameDuration` gives the converter's measured rate to the renderer.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/PlaybackSchedule.swift`](Packages/ProjXCore/Sources/ProjXCore/PlaybackSchedule.swift)
 
@@ -209,7 +230,7 @@ The debug-only venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-devel
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/DeliveryWindowEstimator.swift`](Packages/ProjXCore/Sources/ProjXCore/DeliveryWindowEstimator.swift)
 
-`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `finalizeReceivedFrame` accepts the capture reference time and local arrival with the receipt's clock estimate. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset.
+`DeliveryWindowEstimator.finalizeFrame` records a completed 10 ms sequence slot once. `finalizeReceivedFrame` accepts the capture reference time and local arrival with the receipt's clock estimate. `estimate` measures availability over the rolling window and `DeliveryBound.minimumDelayNanos` incorporates decoder and output latency. The receiver queries it from its control path and starts a new instance after a stream epoch or clock-mapping reset. `isReliable` says whether 95 % of the window came within a time, which lets a speaker keep its plan through a short outage.
 
 - **Tests:** [`DeliveryWindowEstimatorTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/DeliveryWindowEstimatorTests.swift) uses the [shared delivery vectors](../docs/delivery-window-vectors.tsv) and [arrival-clock vectors](../docs/frame-availability-vectors.tsv), and checks rollover and invalid slots.
 
@@ -264,11 +285,11 @@ Stereo and surround on the device ([PROTOCOL §11](../docs/PROTOCOL.md#11-stereo
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramRenderer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramRenderer.swift)
 
-`ProgramRenderer` plays consecutive slots on the output's frame counter without a seam ([PROTOCOL §4.1](../docs/PROTOCOL.md#41-continuous-playback)). One fractional cursor reads the content through `SincReader`, the `dsp` `resample` kernel's interpolator. Its rate follows each slot's output frame through drift, clock corrections and delay changes. An error over 240 frames fades out and starts again. Its constants are design values.
+`ProgramRenderer` plays consecutive slots on the output's frame counter without a seam ([PROTOCOL §4.1](../docs/PROTOCOL.md#41-continuous-playback)). One fractional cursor reads the content through `SincReader`, the `dsp` `resample` kernel's interpolator. Its rate starts from the output clock's measured rate and follows each slot's output frame through drift, clock corrections and delay changes. An error over 240 frames fades out and starts again. Its constants are design values.
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/ProgramPlayer.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramPlayer.swift)
 
-`ProgramPlayer` is one speaker's playback of one stream epoch. It owns `ProgramReceiver`, `ChannelMixer`, `BandEqualizer`, `ProgramRenderer` and the plan's `DelayTrajectory`. Call `offer` for each datagram, `follow` for each playable plan, `nextSlot` to learn what to decode now, and `finish` with the decoded slot to get the PCM write. `ProgramOutputState` carries the writer's clock, its first writable frame and the acoustic latency. After a queue-clear decision, start a new writer and call `resetOutput`. Serialize every call on the decode worker. `minimumDelayNanos` is the window minimum to report.
+`ProgramPlayer` is one speaker's playback of one stream epoch. It owns `ProgramReceiver`, `ChannelMixer`, `BandEqualizer`, `ProgramRenderer` and the plan's `DelayTrajectory`. Call `offer` for each datagram, `follow` for each playable plan, `nextSlot` to learn what to decode now, and `finish` with the decoded slot to get the PCM write. `ProgramOutputState` carries the writer's clock, its first writable frame and the acoustic latency. After a queue-clear decision, start a new writer and call `resetOutput`. Serialize every call on the decode worker. `minimumDelayNanos` is the window minimum to report. `measuredDelivery` leaves out the first 100 slots, and `minimumDelayNanos` keeps the plan's delay while it is reliable (§10.2).
 
 - **Tests:** [`ProgramRendererTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramRendererTests.swift) runs the [renderer trace](../docs/program-renderer-vectors.tsv) and the band filter's vectors, and checks drift, delay ramps, restarts and the output clock's rate. [`ProgramPlayerTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramPlayerTests.swift) plays a stream from datagrams to PCM through plans, gaps and resets.
 
@@ -291,13 +312,13 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-12-23: 23 suites, 124 tests pass)
+# Core tests on macOS (verified 2026-12-30: 26 suites, 140 tests pass)
 swift test --package-path ios/Packages/ProjXCore
 
 # Validate a hand-edited project file
 plutil -lint ios/ProjX.xcodeproj/project.pbxproj
 
-# Build the app (verified 2026-09-27 for an iPhone 17 simulator, iOS 27; use -destination 'platform=iOS Simulator,id=<udid>' to install it)
+# Build the app (verified 2026-12-30 for an iPhone 17 simulator, iOS 27.2; use -destination 'platform=iOS Simulator,id=<udid>' to install it)
 xcodebuild -project ios/ProjX.xcodeproj -scheme ProjX -destination 'generic/platform=iOS Simulator' build
 ```
 
@@ -319,6 +340,12 @@ Driving a simulated phone of the venue simulator from a Debug build on the iOS S
 xcrun simctl launch booted com.projx.app -ProjXSimulatorURL http://127.0.0.1:8790 -ProjXSimulatorDevice f40
 ```
 
+Joining a live party ([BRIDGE §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only); verified 2026-12-30 on the iPhone 17 simulator against `experiment:transport -- --serve`):
+
+```sh
+xcrun simctl launch booted com.projx.app -ProjXHelperURL ws://127.0.0.1:8787/ws -ProjXPartyCode ABC234 -ProjXStageMs 400
+```
+
 Scene phones are `p1`–`p10` on the hill, `f1`–`f130` in the festival, and `g1`–`g10` in the garden (for example `g6`, the PA top the planner excludes, and `g5`, a boombox facing the stage). Verified 2026-09-26 on the hill and the garden: auto-join, in sync, leave, pick and connect, settings and back, and the party-code form. Verified again 2026-09-27 on the garden's `g5` (a Debug build from `xcodebuild -destination 'platform=iOS Simulator,id=<udid>' -derivedDataPath <dir>`, launched with `simctl launch`): in sync, leave (the planner re-planned the garden without it), and connect again (the same plan). Verified again 2026-10-03 on the festival's `f95` (relaying): "In sync" and the Sound check (BRIDGE §4 `details`, passed through the link unchanged). With `xcode-select` on the Command Line Tools, prefix `xcodebuild` and `xcrun simctl` with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. The first screenshot after a cold boot can be blank while the WebView starts; take another a few seconds later.
 
 Driving the app by hand: a bridge call through the link takes about a second, so check the screen a second after a tap (`xcrun simctl io booted screenshot` reads it reliably); screenshots taken at once can show the state before the tap, which looks like a missed tap.
@@ -332,12 +359,14 @@ Driving the app by hand: a bridge call through the link takes about a second, so
 
 ### Audio session and background (Planned work)
 
+- `PartyConnection` sets the `.playback` category, and the screen stays on while the debug link exists.
+
 - **Rule:** When audio output lands, use `AVAudioSession` category `.playback` and `INFOPLIST_KEY_UIBackgroundModes = audio`. A backgrounded WKWebView is suspended, so playback MUST be native and must not depend on JavaScript running.
 - **Status:** Planned.
 
 ### Local network permission (Planned work)
 
-- **Rule:** LAN helper or direct mode requires `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_projx._udp`).
+- **Rule:** LAN helper or direct mode requires `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_projx._udp`). The Debug configuration has the first, for the live helper link (BRIDGE §6). Release has neither.
 - **Status:** Planned.
 
 ## Next steps
@@ -345,9 +374,9 @@ Driving the app by hand: a bridge call through the link takes about a second, so
 Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); each contract change goes first to `docs/`, with the Kotlin twin in the same change.
 
 1. **Native discovery and joining (bridge v2).** Implement `party.nearby`, `party.join`, and `party.leave` in `BridgeRouter` and the host ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)), with the helper's session join and location-based reach (§8, once its privacy decision is made). The debug simulator link (§5) stays a development tool; it is not the product path.
-2. **The helper client.** Wire the WebSocket and app lifecycle to `SpeakerSession` for joins, clock probes (§2), reports, state and plan acknowledgements. Drive the bridge's silent states from `plannerState`. Pass `playablePlan` to the playback worker (step 3), which executes it.
-3. **Transport for playback.** Start `ProgramPlaybackWorker` from `SpeakerSession.programStream`. Feed it datagrams, the session's playable plan and clock estimate, and local repair deadlines. Report its window minimum (§10.2). Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
-4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); the transport choice is an open decision (root Known Gaps) and any library needs approval.
+2. **The helper client.** `PartyConnection` does it in debug builds ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)). Release builds need discovery (step 1), the network permissions and the app lifecycle: reset the clock on wake, and keep playing in the background.
+3. **Playback on phones.** The program arrives and plays through [§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds) on this Mac, the iOS Simulator and the Android emulator. Run it on phones over real Wi-Fi. Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
+4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); on the LAN they are UDP (§10.8). The transport over the internet is an open decision (root Known Gaps), and any library needs approval.
 5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the edges fixed by hand (no white safe areas, light and dark).

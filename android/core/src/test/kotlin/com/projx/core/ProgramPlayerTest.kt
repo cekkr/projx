@@ -35,6 +35,20 @@ class ProgramPlayerTest {
         }
     }
 
+    /** 1,294 ppm is a Mac's converter. A clock step used to hold the loop at its limit, below the rate it needed. */
+    @Test
+    fun staysInStepOnAFarOffConverterWhenTheClockMoves() {
+        for (drift in listOf(-1_900e-6, 1_294e-6)) {
+            val rig = Rig(drift)
+            rig.player.follow(plan(delay = 80_000_000))
+            rig.run(slots = 50)
+            rig.clockErrorNanos = if (drift < 0) 800_000 else -800_000
+            rig.run(slots = 1_150)
+            assertEquals(0, rig.seams)
+            assertTrue(rig.worstErrorMicros(from = 9.0, to = 11.5) { if (drift < 0) 80.8 else 79.2 } < 20)
+        }
+    }
+
     @Test
     fun movesToANewDelayAlongTheRamp() {
         val rig = Rig(drift = 40e-6)
@@ -139,6 +153,35 @@ class ProgramPlayerTest {
             min(DeliveryWindowEstimator.MAX_DELAY_NANOS, receiver + BandEqualizer.LATENCY_NANOS + ProgramRenderer.REACH_NANOS), own,
         )
         assertEquals(3_000_000_000L, rig.player.minimumDelayNanos(outputLatencyNanos = 0, decodeNanos = Long.MAX_VALUE, paOutputLatencyNanos = 0))
+    }
+
+    @Test
+    fun keepsAPlanThatNearlyAllFramesStillMeet() {
+        val rig = Rig(drift = 0.0)
+        rig.run(slots = 100)
+        rig.player.finalizeDueDeliverySlots(nowLocalNanos = Long.MAX_VALUE) { if (it < 90) Long.MAX_VALUE else null }
+        val minimum = rig.player.minimumDelayNanos(outputLatencyNanos = 10_000_000, decodeNanos = 1_000_000, paOutputLatencyNanos = 0)
+        // The minimum holds 20 ms of margin, so a plan just under it is still met. One far under it is not.
+        for ((delay, reported) in listOf(minimum - 15_000_000 to minimum - 15_000_000, 0L to minimum, minimum + 5_000_000 to minimum)) {
+            rig.player.follow(plan(delay = delay))
+            assertEquals(reported, rig.player.minimumDelayNanos(outputLatencyNanos = 10_000_000, decodeNanos = 1_000_000, paOutputLatencyNanos = 0))
+        }
+    }
+
+    @Test
+    fun leavesTheFirstSecondOutOfTheDeliveryWindow() {
+        val rig = Rig(drift = 0.0)
+        // An app that is still starting reads its first frames late.
+        rig.stallNanos = 300_000_000
+        rig.run(slots = 250)
+        for (judged in listOf(60L, 120L, 180L)) {
+            rig.player.finalizeDueDeliverySlots(nowLocalNanos = Long.MAX_VALUE) { if (it < judged) Long.MAX_VALUE else null }
+            assertEquals(null, rig.player.measuredDelivery)
+        }
+        rig.player.finalizeDueDeliverySlots(nowLocalNanos = Long.MAX_VALUE) { if (it < 240) Long.MAX_VALUE else null }
+        val delivery = requireNotNull(rig.player.measuredDelivery)
+        assertEquals(0, delivery.missingFrameCount)
+        assertTrue(requireNotNull(delivery.availabilityNanos) <= 30_000_000)
     }
 
     @Test

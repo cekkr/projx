@@ -482,6 +482,15 @@ Program delivery (PROTOCOL §10), pure and seeded.
 - [`src/experiments/playback-trial/`](src/experiments/playback-trial): a Swift package whose decoder, writer and worker are symbolic links to the iOS app's own files. `Replay.swift` runs a trace against a simulated output. `Live.swift` plays it on the Mac's output, muted, and taps what each writer renders. A new writer must be tapped and muted before it plays.
 - [`test/playback.test.ts`](test/playback.test.ts): the trace is deterministic, and the measurement finds known delays, levels and drift.
 
+### Transport experiment files
+
+- [`TRANSPORT_EXPERIMENTS.md`](TRANSPORT_EXPERIMENTS.md): curated by hand from runs. Update it after changing the helper's sending path, the phones' `PartyLink` or `ProgramTransport`, or the clock estimator.
+- [`src/experiments/transport.ts`](src/experiments/transport.ts): `FaultyLink`, a seeded proxy in front of one phone's control and datagram paths, `PHONES`, and `ProgramHost`, a minimal DJ. Its `Schedule` places work to a fraction of a millisecond, because `setTimeout` alone biased the phones' clocks by 0.5 ms.
+- [`src/experiments/transport-main.ts`](src/experiments/transport-main.ts): the entry point. `--music` plays five phones (macOS), `--load` loads the helper, and `--serve` hosts a party for the debug apps.
+- [`src/experiments/transport-load.ts`](src/experiments/transport-load.ts): one helper and up to 250 datagram speakers on another thread, with the planner solving throughout.
+- `Party.swift` in [`playback-trial`](src/experiments/playback-trial) runs the iOS app's `PartyConnection` on this Mac, muted, and records what it plays.
+- [`test/transport.test.ts`](test/transport.test.ts): a clean, a blocked and a lossy link, and a small load run.
+
 ### Host sides experiment files
 
 - [`HOST_SIDES_EXPERIMENTS.md`](HOST_SIDES_EXPERIMENTS.md): curated by hand from a run.
@@ -590,7 +599,7 @@ The table uses the 60 dB near floor. Lowering it to 55 dB resolved 21 more model
 Run from the repository root.
 
 ```sh
-npm run check -w projx-simulator   # typecheck + tests (2026-10-10: 141 passed, plus new live have-map test separately)
+npm run check -w projx-simulator   # typecheck + tests (2026-12-30: 203 passed, about 4 min)
 npm start -w projx-simulator       # dashboard on http://127.0.0.1:8790, helper on ws://127.0.0.1:8788/ws
 npm run start:festival -w projx-simulator   # the 130-phone festival (or SIM_SCENE=festival)
 npm run start:garden -w projx-simulator     # guests' loudspeakers (or SIM_SCENE=garden)
@@ -613,6 +622,7 @@ npm run experiment:passive-calibration -w projx-simulator -- --music ~/Music/tra
 npm run experiment:moving-car -w projx-simulator  # 100 km/h direct-path trial, optionally -- --music <file> --out <new.wav>
 npm run experiment:channels -w projx-simulator # stereo and surround across three scenes: CHANNEL_EXPERIMENTS.md (about 20 s)
 npm run experiment:playback -w projx-simulator -- --music ~/Music/track.mp3 [--live] [--kotlin]   # PLAYBACK_EXPERIMENTS.md, macOS (about 4 min)
+npm run experiment:transport -w projx-simulator -- --music ~/Music/track.mp3   # TRANSPORT_EXPERIMENTS.md, macOS (about 1 min); or --load; or with --serve 120
 npm run experiment:host-sides -w projx-simulator -- --music ~/Music/track.mp3   # HOST_SIDES_EXPERIMENTS.md, macOS (about 75 s)
 npm run experiment:relay-dominance -w projx-simulator # fixed leaders and edge echo guard on three seeded scenes
 npm run experiment:optimization -w projx-simulator # joint delay/level/transport sweeps; OPTIMIZATION_EXPERIMENTS.md

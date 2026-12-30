@@ -1,7 +1,9 @@
 package com.projx.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeakerSessionTest {
@@ -244,6 +246,27 @@ class SpeakerSessionTest {
         assertEquals(8L, session.programStream?.epoch)
         session.receive(mapOf("v" to 0, "type" to "session.closed", "sessionCode" to "ABC234", "reason" to "host_left"), atNanos = 0)
         assertNull(session.programStream)
+    }
+
+    @Test
+    fun takesTheDatagramPathItsClockAndTheSpeakerCount() {
+        val session = checkNotNull(SpeakerSession.start("ABC234", usesLanReference = true))
+        val sample = ClockSample(clientSend = 0, hostReceive = 1_100, hostSend = 1_150, clientReceive = 250)
+        session.receive(welcome, atNanos = 0)
+        assertFalse(session.addClockSample(sample))
+        session.receive(joined + ("datagrams" to mapOf("port" to 9_000, "token" to "0a".repeat(16))), atNanos = 0)
+        assertEquals(9_000, session.datagramOffer?.port)
+        val peers = listOf("host" to "host", "speaker" to "speaker", "b" to "speaker").map { (id, role) -> mapOf("peerId" to id, "role" to role) }
+        session.receive(mapOf("type" to "session.peers", "v" to 0, "sessionCode" to "ABC234", "peers" to peers), atNanos = 0)
+        assertEquals(2, session.speakerCount)
+        assertTrue(session.addClockSample(sample))
+        assertEquals(ClockEstimate(offsetNanos = 1_000, uncertaintyNanos = 100), session.clockEstimate(300))
+        assertEquals(200L, session.helperRoundTripNanos(300))
+        session.disconnect()
+        assertNull(session.datagramOffer)
+        assertEquals(0, session.speakerCount)
+        assertFalse(session.addClockSample(sample))
+        assertNull(joinedSession().datagramOffer)
     }
 
     private fun planningState(state: String, version: Long) =

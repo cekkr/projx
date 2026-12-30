@@ -91,6 +91,7 @@ struct ProgramDatagramTests {
             let epoch = try #require(Double(fields[1]))
             var message: [String: Any] = ["epoch": epoch, "firstSequence": String(fields[2]), "opusHead": String(fields[3])]
             if fields[6] != "-" { message["layout"] = String(fields[6]) }
+            if fields[7] != "-" { message["paLatencyNanos"] = Double(fields[7]) ?? String(fields[7]) }
             let stream = ProgramStream.parse(message)
             if fields[4] == "reject" {
                 #expect(stream == nil, Comment(rawValue: String(fields[0])))
@@ -100,6 +101,7 @@ struct ProgramDatagramTests {
                 #expect(accepted.firstSequence == Int64(fields[2]))
                 #expect(accepted.opusHead == fields[3])
                 #expect(accepted.layout.rawValue == fields[5])
+                #expect(accepted.paLatencyNanos == Int64(fields[7]) ?? 0)
             }
         }
     }

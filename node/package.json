@@ -7,6 +7,8 @@
   "exports": {
     "./app": "./src/app.ts",
     "./config": "./src/config.ts",
+    "./datagrams": "./src/datagrams.ts",
+    "./planner-worker": "./src/planner-worker.ts",
     "./protocol": "./src/protocol.ts",
     "./spatial": "./src/spatial/index.ts"
   },

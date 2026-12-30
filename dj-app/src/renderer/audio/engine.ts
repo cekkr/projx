@@ -12,6 +12,8 @@ export const FFT_SIZE = 2048;
 export const REPORTS_PER_SECOND = 30;
 /** Upper bound requested from devices; Chromium may deliver fewer channels (see dj-app/AGENTS.md). */
 const MAX_CAPTURE_CHANNELS = 32;
+/** What a program announcement may carry (docs/PROTOCOL.md §10.4). */
+const MAX_PA_LATENCY_NANOS = 1_000_000_000;
 
 export interface AnalysisFrame extends AnalyzerReport {
   sourceId: string;
@@ -212,7 +214,8 @@ export class AudioEngine {
     if (!clock || set !== this.#djSet) throw new Error('The LAN output clock is unavailable');
     if (set.stopProgram) throw new Error('The program is already being encoded');
     set.timing.discardBefore(set.mix.context.currentTime);
-    const disconnect = tapProgram(set.mix, set.layout, this.#sink!, set.timing, clock, readClock, onPacket, (error) => {
+    const paLatencyNanos = Math.min(MAX_PA_LATENCY_NANOS, Math.round((sample.outputLatencyS ?? 0) * 1e9));
+    const disconnect = tapProgram(set.mix, set.layout, this.#sink!, set.timing, clock, paLatencyNanos, readClock, onPacket, (error) => {
       set.stopProgram = undefined;
       onError(error);
     });

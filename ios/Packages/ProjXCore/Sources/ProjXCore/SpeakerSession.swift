@@ -21,6 +21,12 @@ public struct SpeakerSession: Sendable {
     public private(set) var acceptedPlan: SpeakerPlan?
     public private(set) var plannerState: SpeakerPlanningState?
     public private(set) var programStream: ProgramStream?
+    /// The helper's datagram path, when it has one (§10.8).
+    public private(set) var datagramOffer: DatagramOffer?
+    /// Speakers in the party, this one included.
+    public private(set) var speakerCount = 0
+    /// What the DJ called this party's host, at most 40 characters.
+    public private(set) var hostName: String?
     private var capabilities: SpeakerCapabilities?
 
     /// The accepted plan can be used only while the latest planner snapshot permits it.
@@ -29,7 +35,7 @@ public struct SpeakerSession: Sendable {
         return plannerState.state.isPlaying && plannerState.planVersion == acceptedPlan?.version ? acceptedPlan : nil
     }
 
-    private var estimator = ClockSyncEstimator()
+    private var estimator = ClockDriftEstimator()
     private var probeOrigin: Int64?
     private var lastProbeSent: Int64?
     private var pendingProbe: (wireTimestamp: Int64, sent: Int64)?
@@ -70,7 +76,13 @@ public struct SpeakerSession: Sendable {
                let id = Self.readPeerId(fields["peerId"]), id == peerId,
                let host = Self.readPeerId(fields["hostPeerId"]), host != id {
                 hostPeerId = host
+                datagramOffer = DatagramOffer.parse(fields["datagrams"])
                 phase = .joined
+            }
+        case "session.peers":
+            if phase == .joined, let peers = fields["peers"] as? [[String: Any]] {
+                speakerCount = peers.count { $0["role"] as? String == DeviceRole.speaker.rawValue }
+                hostName = (peers.first { $0["peerId"] as? String == hostPeerId }?["name"] as? String).map { String($0.prefix(40)) }
             }
         case "session.closed":
             if phase == .joined, fields["sessionCode"] as? String == sessionCode,
@@ -111,6 +123,13 @@ public struct SpeakerSession: Sendable {
     }
 
     /// Discards local state immediately. Send the returned message before closing the connection.
+    /// Asks for the program over this connection, because its datagrams stopped arriving (§10.8).
+    func programFallback(from sequence: Int64?) -> [String: Any] {
+        var message: [String: Any] = ["v": Self.protocolVersion, "type": "program.fallback"]
+        if let sequence { message["from"] = String(sequence) }
+        return message
+    }
+
     public mutating func leave() -> [String: Any]? {
         let joined = phase == .joined
         disconnect()
@@ -124,13 +143,16 @@ public struct SpeakerSession: Sendable {
         acceptedPlan = nil
         plannerState = nil
         programStream = nil
+        datagramOffer = nil
+        speakerCount = 0
+        hostName = nil
         capabilities = nil
         resetClock()
     }
 
     /// Discards timing after wake while keeping the wire origin and retired probe timestamps.
     public mutating func resetClock() {
-        estimator = ClockSyncEstimator()
+        estimator = ClockDriftEstimator()
         pendingProbe = nil
         lastMeasurement = nil
     }
@@ -151,11 +173,11 @@ public struct SpeakerSession: Sendable {
     }
 
     public func clockEstimate(atNanos now: Int64) -> ClockEstimate? {
-        usesLanReference && hasFreshMeasurement(at: now) ? estimator.estimate : nil
+        usesLanReference && hasFreshMeasurement(at: now) ? estimator.estimate(atNanos: now) : nil
     }
 
     public func helperRoundTripNanos(atNanos now: Int64) -> Int64? {
-        hasFreshMeasurement(at: now) ? estimator.bestSample?.roundTripNanos : nil
+        hasFreshMeasurement(at: now) ? estimator.minRoundTripNanos : nil
     }
 
     private mutating func receiveProbe(_ fields: [String: Any], atNanos received: Int64) {
@@ -165,10 +187,17 @@ public struct SpeakerSession: Sendable {
               let t1 = SpeakerPlan.integer(fields["t1"]), let t2 = SpeakerPlan.integer(fields["t2"])
         else { return }
         let sample = ClockSample(clientSend: pending.sent, hostReceive: t1, hostSend: t2, clientReceive: received)
-        if !hasFreshMeasurement(at: received) { estimator = ClockSyncEstimator() }
-        guard estimator.add(sample) else { return }
-        pendingProbe = nil
-        lastMeasurement = received
+        if addClockSample(sample) { pendingProbe = nil }
+    }
+
+    /// Takes an exchange with the same helper over its datagram path (§10.8).
+    @discardableResult
+    public mutating func addClockSample(_ sample: ClockSample) -> Bool {
+        guard phase == .joined else { return false }
+        if !hasFreshMeasurement(at: sample.clientReceive) { estimator = ClockDriftEstimator() }
+        guard estimator.add(sample) else { return false }
+        lastMeasurement = sample.clientReceive
+        return true
     }
 
     private mutating func receivePlan(_ fields: [String: Any]) -> [String: Any]? {

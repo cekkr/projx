@@ -8,6 +8,8 @@ class ProgramStream private constructor(
     val firstSequence: Long,
     val opusHead: String,
     val layout: ProgramLayout,
+    /** From capture to the PA's sound without its look-ahead (§10.8), counted in the window minimum (§10.2). */
+    val paLatencyNanos: Long,
 ) {
     /** The header's pre-skip in 48 kHz samples: the encoder's algorithmic delay (PROTOCOL §10.4). */
     val preSkip: Int
@@ -40,11 +42,15 @@ class ProgramStream private constructor(
             if (firstSequence < 0 || firstSequence.toString() != wireSequence) return null
             val opusHead = fields["opusHead"] as? String ?: return null
             if (opusHead.length != 38 || !OPUS_HEAD.matches(opusHead)) return null
+            var paLatency = 0L
+            if (fields.containsKey("paLatencyNanos")) {
+                paLatency = SpeakerPlan.jsonInteger(fields["paLatencyNanos"])?.takeIf { it in 0..1_000_000_000L } ?: return null
+            }
             val coded = if (opusHead.startsWith("02", 18)) ProgramLayout.STEREO else ProgramLayout.MONO
-            if (!fields.containsKey("layout")) return ProgramStream(epoch, firstSequence, opusHead, coded)
+            if (!fields.containsKey("layout")) return ProgramStream(epoch, firstSequence, opusHead, coded, paLatency)
             // Three stereo packets per slot share one header (§11.1).
             if (fields["layout"] != ProgramLayout.SURROUND.wireName || coded != ProgramLayout.STEREO) return null
-            return ProgramStream(epoch, firstSequence, opusHead, ProgramLayout.SURROUND)
+            return ProgramStream(epoch, firstSequence, opusHead, ProgramLayout.SURROUND, paLatency)
         }
     }
 }

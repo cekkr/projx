@@ -1,5 +1,6 @@
 import type { DjApi } from '../shared/ipc.ts';
 import { AudioEngine } from './audio/engine.ts';
+import { ProgramSender } from './audio/program-sender.ts';
 import { runSmokeTest } from './smoke.ts';
 import { h } from './ui/dom.ts';
 import { renderMusic } from './ui/inputs-panel.ts';
@@ -44,6 +45,8 @@ document.getElementById('app')!.append(
 // to each delay its plans accept, along the §9.6 ramp.
 let djSetUpdate = 0;
 let clockSession: string | null = null;
+// Its program goes to the speakers of a LAN party, whose clock the DJ set's output is stamped on (§10.8).
+const program = new ProgramSender(engine, api, (error) => party.showAudioError(`Speakers are not receiving the music: ${error.message}`));
 let clockPending = false;
 
 async function measureOutputClock(): Promise<void> {
@@ -65,11 +68,15 @@ api.party.onStatus((status) => {
   const previous = clockSession;
   clockSession = status.state === 'live' && status.djSet && status.mode?.kind === 'lan' ? status.sessionCode : null;
   if (clockSession !== previous) party.showOutputClock(null);
+  if (clockSession !== previous || clockSession === null) program.stop();
   if (status.state === 'live' && status.djSet) {
     void engine.setDjSet(status.djSet.lookaheadMs / 1000, status.programLayout ?? 'mono').then(() => {
       if (update !== djSetUpdate) return;
       if (status.djSet?.delayMs != null) engine.rampDjSet(status.djSet.delayMs / 1000);
       if (clockSession !== previous) void measureOutputClock();
+      const host = status.peers.find((peer) => peer.role === 'host');
+      // The smoke test drives the encoder itself first.
+      if (clockSession && host && !info.smokeTest) program.start(host.peerId);
     }).catch((error: unknown) => {
       if (update === djSetUpdate) party.showAudioError(`Cannot play the DJ set: ${String(error)}`);
     });
@@ -79,5 +86,5 @@ api.party.onStatus((status) => {
 });
 
 if (info.smokeTest) {
-  api.smoke.report(await runSmokeTest(api, engine));
+  api.smoke.report(await runSmokeTest(api, engine, program));
 }

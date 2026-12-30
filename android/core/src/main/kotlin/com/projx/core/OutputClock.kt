@@ -29,6 +29,10 @@ class OutputClock private constructor(
         return if (frames <= Long.MAX_VALUE - latest.framePosition) latest.framePosition + frames else null
     }
 
+    /** Seconds one frame lasts, in frames at the nominal rate. */
+    internal val frameDuration: Double
+        get() = timeDelta.toDouble() * ProgramPcmFrame.SAMPLE_RATE / 1e9 / frameDelta
+
     internal fun isCurrent(atLocalNanos: Long): Boolean = elapsedNanos(atLocalNanos) != null
 
     private fun elapsedNanos(localNanos: Long): Long? =

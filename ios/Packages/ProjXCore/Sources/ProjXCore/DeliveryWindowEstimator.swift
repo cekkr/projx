@@ -80,6 +80,11 @@ public struct DeliveryWindowEstimator: Sendable {
         return availability
     }
 
+    /// Whether at most 5 % of the window's frames were missing or came later than this.
+    public func isReliable(withinNanos limit: Int64) -> Bool {
+        frameCount > 0 && frames.prefix(frameCount).count { $0 < 0 || $0 > limit } * 20 <= frameCount
+    }
+
     /// Queries the current window. Call when preparing reports, outside the audio callback.
     public func estimate() -> DeliveryBound {
         var availabilityNanos: Int64?

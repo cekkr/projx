@@ -31,6 +31,13 @@ await Promise.all([
   }),
   build({
     ...common,
+    entryPoints: [fileURLToPath(import.meta.resolve('projx-node-helper/planner-worker'))],
+    outfile: `${destination}/planner-worker.cjs`,
+    platform: 'node',
+    format: 'cjs',
+  }),
+  build({
+    ...common,
     entryPoints: ['src/preload/preload.ts'],
     outfile: `${destination}/preload.cjs`,
     platform: 'node',

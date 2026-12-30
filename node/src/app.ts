@@ -1,8 +1,9 @@
-// Composes the HTTP server, the WebSocket endpoint and the session registry. No process-level side
+// Composes the HTTP server, the WebSocket endpoint, the datagram socket and the session registry. No process-level side
 // effects: server.ts owns environment, signals and logging.
 
+import { createSocket, type Socket } from 'node:dgram';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { isIPv6, type AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import packageJson from '../package.json' with { type: 'json' };
 import { helperNowNanos } from './clock.ts';
@@ -13,6 +14,8 @@ import { attachSignaling } from './signaling.ts';
 import type { AcousticStatus } from './spatial/index.ts';
 
 export const WEBSOCKET_PATH = '/ws';
+/** Room for a burst of probes, and for one frame to every speaker. */
+const DATAGRAM_BUFFER_BYTES = 1 << 20;
 
 export interface HelperServer {
   readonly httpServer: Server;
@@ -43,6 +46,7 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
     handleHttp(request, response);
   });
 
+  let datagrams: Socket | null = null;
   const wss = new WebSocketServer({ server: httpServer, path: WEBSOCKET_PATH, maxPayload: config.maxMessageBytes });
   const stats = attachSignaling(wss, {
     registry,
@@ -51,7 +55,31 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
     maxBufferedBytes: config.maxBufferedBytes,
     planner: config.planner,
     ...(config.plannerOptions ? { plannerOptions: config.plannerOptions } : {}),
+    ...(config.plannerWorker ? { plannerWorker: config.plannerWorker } : {}),
+    datagrams: () => datagrams && {
+      port: datagrams.address().port,
+      // An unreachable speaker loses its datagrams, like any lost one.
+      send: (bytes, { address, port }) => datagrams?.send(bytes, port, address, () => {}),
+    },
   });
+
+  /** The program's port is the helper's own when it is free. Without any, speakers use their control connection. */
+  async function openDatagrams(preferredPort: number): Promise<void> {
+    for (const port of [preferredPort, 0]) {
+      const socket = createSocket({ type: isIPv6(config.host) ? 'udp6' : 'udp4', recvBufferSize: DATAGRAM_BUFFER_BYTES, sendBufferSize: DATAGRAM_BUFFER_BYTES });
+      const bound = await new Promise<boolean>((resolve) => {
+        socket.once('error', () => resolve(false));
+        socket.bind(port, config.host, () => resolve(true));
+      });
+      if (bound) {
+        socket.on('error', () => {});
+        socket.on('message', (bytes, from) => stats.receiveDatagram(bytes, from));
+        datagrams = socket;
+        return;
+      }
+      socket.close();
+    }
+  }
 
   function handleHttp(request: IncomingMessage, response: ServerResponse): void {
     const path = new URL(request.url ?? '/', 'http://helper').pathname;
@@ -64,6 +92,8 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
         sessions: registry.sessionCount,
         peers: stats.peerCount,
         droppedAudioFrames: stats.droppedFrames,
+        datagramPeers: stats.datagramPeers,
+        repairedFrames: stats.repairedFrames,
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       });
       return;
@@ -75,8 +105,8 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
     httpServer,
     sessions: () => registry.list(),
     plannerStatus: (code) => stats.plannerStatus(code),
-    listen() {
-      return new Promise((resolve, reject) => {
+    async listen() {
+      const address = await new Promise<AddressInfo>((resolve, reject) => {
         const listening = () => {
           wss.off('error', failed);
           resolve(httpServer.address() as AddressInfo);
@@ -90,12 +120,17 @@ export function createHelperServer(config: HelperConfig, now: () => number = hel
         wss.once('error', failed);
         httpServer.listen(config.port, config.host);
       });
+      if (config.datagrams) await openDatagrams(address.port);
+      return address;
     },
-    close() {
+    async close() {
+      datagrams?.close();
+      datagrams = null;
       for (const client of wss.clients) {
         client.terminate();
       }
-      return new Promise((resolve, reject) => {
+      await stats.close();
+      await new Promise<void>((resolve, reject) => {
         wss.close(() => {
           httpServer.close((error: NodeJS.ErrnoException | undefined) => {
             if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);

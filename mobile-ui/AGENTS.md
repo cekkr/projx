@@ -14,7 +14,7 @@ Phones are **players** (speakers) by default; the party host is the DJ desktop a
 - **Player screen (`#/`):** a schematic graph centered on "You", top-right settings, and a large Connect to party / Leave party button. It finds DJ sets nearby and joins the nearest one in reach automatically, or lets the user pick one. A set's reach grows with its speakers ([`PROTOCOL.md` §8](../docs/PROTOCOL.md#8-nearby-discovery-and-reach--planned)). A party code is the fallback when location is off.
 - **Settings (`#/settings`):** auto-join, and the phone **DJ mode**, which is shown as "Coming later" and kept out of the main flow.
 - There are **no manual distance, delay, or temperature inputs**. Placement comes from location, the helper, and inaudible acoustic tests ([`PROTOCOL.md` §7](../docs/PROTOCOL.md#7-automatic-calibration--planned)).
-- **Status:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the player screen shows "Coming soon", except in debug builds launched with the venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)), where it runs its real path against the simulator (verified on the iOS Simulator and the Android emulator). In a desktop browser it runs on simulated parties.
+- **Status:** the discovery bridge methods are Planned ([`BRIDGE.md` §4](../docs/BRIDGE.md#4-planned-party-discovery)). Inside the apps the player screen shows "Coming soon", except in debug builds launched with the venue simulator link ([`BRIDGE.md` §5](../docs/BRIDGE.md#5-development-the-venue-simulator-link-debug-builds-only)), where it runs its real path against the simulator (verified on the iOS Simulator and the Android emulator), or with the live helper link ([§6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)), where it shows a real party. In a desktop browser it runs on simulated parties.
 
 ## Local Rules
 
@@ -217,7 +217,7 @@ Changed on 2026-12-04 for real use rather than demonstration: guidance per sync 
 Changed on 2026-12-04 while retaking the README screenshots in both shells: a folded Sound check with no Plays row (a covered phone) no longer leaves an empty line, and an open one no longer repeats the Plays row in its summary. Checked in the iOS app (Debug, iPhone 17 Simulator) on `f95` and the Android app (Debug, Pixel 10 Pro emulator) on `f5` and `f40`.
 
 Still open:
-- **Silent phones say why only where native knows the planner's state.** In the simulator's own booth party they do (`standby`, `covered`, `no_signal`); a phone in a DJ-app party, and every real phone, cannot yet learn its state from the helper (PROTOCOL §10.2, Planned).
+- **Silent phones say why only where native knows the planner's state.** In the simulator's own booth party they do (`standby`, `covered`, `no_signal`); a debug build on the live helper link does too. Release builds join no party yet.
 
 ## Next steps
 

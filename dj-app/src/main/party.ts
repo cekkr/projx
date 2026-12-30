@@ -34,6 +34,7 @@ import {
 } from '../shared/ipc.ts';
 import { isProgramLayout, PROGRAM_FORMATS, type ProgramLayout } from '../shared/program-layout.ts';
 import { ClockSyncEstimator } from '../shared/clock-sync.ts';
+import { parseProgramDatagram } from '../shared/program-datagram.ts';
 
 export interface PartyServiceOptions {
   /** Display name announced in `session.create`. */
@@ -41,6 +42,8 @@ export interface PartyServiceOptions {
   /** Bind address of the embedded helper in `lan` mode: 0.0.0.0 to accept speakers on the network. */
   lanBindAddress: string;
   connectTimeoutMs?: number;
+  /** The embedded helper's planner thread, bundled with this app. Without it that helper plans on this thread. */
+  plannerWorker?: string;
   /** Planner tuning for this app's planner and the embedded helper's (tests); defaults are the §9.4 values. */
   plannerOptions?: Partial<PlannerOptions>;
 }
@@ -64,6 +67,9 @@ export const PA_REPORT: Readonly<AcousticReport> = {
 export function paReport(lookaheadMs: number, layout: ProgramLayout = 'mono'): AcousticReport {
   return { ...PA_REPORT, ...(layout === 'mono' ? {} : { channelLayout: layout }), delayWindow: { minNanos: 0, maxNanos: Math.round(lookaheadMs * 1e6) } };
 }
+
+/** Program frames wait for a slow remote helper this long, then are dropped: late ones would only delay the rest. */
+const MAX_BUFFERED_PROGRAM_BYTES = 64 * 1024;
 
 const clockOrigin = process.hrtime.bigint();
 const CLOCK_PROBE_INTERVAL_MS = 2_000;
@@ -181,14 +187,12 @@ export class PartyService {
   }
 
   /** Queues a decoder configuration on the current host connection and returns its new epoch. */
-  announceProgramStream(hostPeerId: unknown, firstSequence: unknown, opusHead: unknown): number | null {
-    const socket = this.#socket;
-    if (this.#status.state !== 'live' || !this.#selfId || hostPeerId !== this.#selfId || socket?.readyState !== WebSocket.OPEN) {
-      throw new Error('The program announcement does not belong to the live party');
-    }
+  announceProgramStream(hostPeerId: unknown, firstSequence: unknown, opusHead: unknown, paLatencyNanos?: unknown): number | null {
+    const socket = this.#liveSocket(hostPeerId);
+    if (!socket) throw new Error('The program announcement does not belong to the live party');
     const layout = this.#status.programLayout ?? 'mono';
     const stream = parseProgramStream({
-      epoch: this.#programEpoch + 1, firstSequence, opusHead, ...(layout === 'surround' ? { layout } : {}),
+      epoch: this.#programEpoch + 1, firstSequence, opusHead, ...(layout === 'surround' ? { layout } : {}), ...(paLatencyNanos === undefined ? {} : { paLatencyNanos }),
     });
     if (!stream) throw new Error('Invalid program stream configuration or exhausted epochs');
     // Byte 9 of the header is its channel count.
@@ -199,6 +203,20 @@ export class PartyService {
     socket.send(encode({ type: 'program.stream', ...stream }));
     this.#programEpoch = stream.epoch;
     return stream.epoch;
+  }
+
+  /** Hands one datagram of the current epoch to the helper. False when it was dropped. */
+  sendProgramFrame(hostPeerId: unknown, datagram: unknown): boolean {
+    const socket = this.#liveSocket(hostPeerId);
+    if (!socket || !(datagram instanceof Uint8Array) || socket.bufferedAmount > MAX_BUFFERED_PROGRAM_BYTES) return false;
+    if (this.#programEpoch === 0 || parseProgramDatagram(datagram)?.epoch !== this.#programEpoch) return false;
+    socket.send(datagram, { binary: true });
+    return true;
+  }
+
+  #liveSocket(hostPeerId: unknown): WebSocket | undefined {
+    const socket = this.#socket;
+    return this.#status.state === 'live' && this.#selfId && hostPeerId === this.#selfId && socket?.readyState === WebSocket.OPEN ? socket : undefined;
   }
 
   async start(mode: PartyMode): Promise<PartyStatus> {
@@ -229,8 +247,10 @@ export class PartyService {
       let joinUrls: string[];
       if (mode.kind === 'lan') {
         const bind = this.#options.lanBindAddress;
-        const plannerOptions = this.#options.plannerOptions;
-        this.#helper = createHelperServer({ ...DEFAULT_CONFIG, host: bind, port: mode.port, ...(plannerOptions ? { plannerOptions } : {}) }, nowNanos);
+        const { plannerOptions, plannerWorker } = this.#options;
+        this.#helper = createHelperServer({
+          ...DEFAULT_CONFIG, host: bind, port: mode.port, ...(plannerOptions ? { plannerOptions } : {}), ...(plannerWorker ? { plannerWorker } : {}),
+        }, nowNanos);
         const { port } = await this.#helper.listen();
         signal.throwIfAborted();
         helperUrl = `ws://127.0.0.1:${port}${WEBSOCKET_PATH}`;

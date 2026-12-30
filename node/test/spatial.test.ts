@@ -988,6 +988,16 @@ describe('AcousticPlanner', () => {
     assert.equal(planner.dueAt(), 1_150);
   });
 
+  test('reports that never pause delay a solve by the minimum interval at most', () => {
+    const planner = new AcousticPlanner({ debounceNanos: 100, minIntervalNanos: 1_000 });
+    planner.addMember('A', 'speaker');
+    for (let at = 50; at <= 1_010; at += 80) planner.report('A', reportOf([]), at);
+    assert.equal(planner.dueAt(), 1_050);
+    planner.solve(1_050);
+    planner.report('A', reportOf([]), 1_060);
+    assert.equal(planner.dueAt(), 2_050);
+  });
+
   // Level regulation (§9.4 step 10, P2P §19–§23): far speakers where the host is faint, each heard only by
   // its own microphone, with band levels in their reports.
   function regulatedParty(options: Partial<PlannerOptions> = {}, boxLevels = [104, 104, 104, 104, 104, 104]) {

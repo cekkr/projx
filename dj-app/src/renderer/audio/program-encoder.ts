@@ -9,6 +9,8 @@ export interface ProgramPacket {
   referenceNanos: bigint;
   /** Position through the PA delay line, before acoustic latency. */
   outputReferenceNanos: bigint;
+  /** From the audio graph taking in a sample to its undelayed hardware position, fixed for the stream. */
+  paLatencyNanos: number;
   /** One 10 ms slot of the program, framed for its layout (PROTOCOL §11.1). */
   payload: Uint8Array<ArrayBuffer>;
   /** Present on the first packet and when a capture gap starts a new Opus stream. */
@@ -21,6 +23,7 @@ export function tapProgram(
   mutedSink: AudioNode,
   timing: DjSetDelay,
   clock: ProgramOutputClock,
+  paLatencyNanos: number,
   readClock: () => Promise<OutputClock | null>,
   onPacket: (packet: ProgramPacket) => void,
   onError: (error: Error) => void,
@@ -82,7 +85,7 @@ export function tapProgram(
       return;
     }
     try {
-      onPacket({ sequence, ...stamp, payload, decoderConfig });
+      onPacket({ sequence, ...stamp, paLatencyNanos, payload, decoderConfig });
     } finally {
       Atomics.sub(packetsInFlight, 0, 1);
     }

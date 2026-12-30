@@ -14,7 +14,7 @@ try {
   throw error;
 }
 
-const server = createHelperServer(config);
+const server = createHelperServer({ ...config, plannerWorker: new URL('./planner-worker.ts', import.meta.url) });
 const address = await server.listen();
 console.log(`projx-node-helper listening on http://${address.address}:${address.port} (WebSocket ${WEBSOCKET_PATH})`);
 

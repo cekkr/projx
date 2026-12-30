@@ -41,6 +41,7 @@ class ProgramPlayer private constructor(val receiver: ProgramReceiver) {
     /** The last slot's appointment on the reference clock: its presentation plus the delay it was given. */
     private var lastAppointment: Instant? = null
     private var contentRate = 1.0
+    private var deliveryHasSettled = false
 
     /** Whether audio runs on the output timeline. */
     val isPlaying: Boolean get() = renderer.isRunning
@@ -84,16 +85,33 @@ class ProgramPlayer private constructor(val receiver: ProgramReceiver) {
     }
 
     /** Closes delivery slots whose repair deadline passed (§10.2). */
-    fun finalizeDueDeliverySlots(nowLocalNanos: Long, repairDeadlineLocalNanos: (Long) -> Long?): Int =
-        receiver.finalizeDueDeliverySlots(nowLocalNanos, repairDeadlineLocalNanos)
+    fun finalizeDueDeliverySlots(nowLocalNanos: Long, repairDeadlineLocalNanos: (Long) -> Long?): Int {
+        val finalized = receiver.finalizeDueDeliverySlots(nowLocalNanos, repairDeadlineLocalNanos)
+        if (!deliveryHasSettled && receiver.deliveryBound().frameCount >= JUDGED_SLOTS) {
+            deliveryHasSettled = true
+            receiver.forgetDelivery()
+        }
+        return finalized
+    }
 
-    /** The window minimum to report (§10.2). [outputLatencyNanos] runs from the first writable frame to sound. */
+    /**
+     * How the last 30 s arrived (§10.2), once a second of slots has been judged. The first second is left out:
+     * it measures the app starting up, and would count against the speaker for as long as the window lasts.
+     */
+    val measuredDelivery: DeliveryBound?
+        get() = if (deliveryHasSettled) receiver.deliveryBound().takeIf { it.frameCount >= JUDGED_SLOTS } else null
+
+    /**
+     * The window minimum to report (§10.2). [outputLatencyNanos] runs from the first writable frame to sound.
+     * A short disturbance does not cost the plan: its delay stands while 95 % of the frames still make it.
+     */
     fun minimumDelayNanos(outputLatencyNanos: Long, decodeNanos: Long, paOutputLatencyNanos: Long): Long {
         if (decodeNanos !in 0..DeliveryWindowEstimator.MAX_DELAY_NANOS) return DeliveryWindowEstimator.MAX_DELAY_NANOS
-        return receiver.minimumDelayNanos(
-            outputLatencyNanos = outputLatencyNanos, decodeNanos = decodeNanos + ProgramRenderer.REACH_NANOS,
-            paOutputLatencyNanos = paOutputLatencyNanos,
-        )
+        val decode = decodeNanos + ProgramRenderer.REACH_NANOS
+        val minimum = receiver.minimumDelayNanos(outputLatencyNanos, decode, paOutputLatencyNanos)
+        val planned = plan?.delayNanos ?: return minimum
+        val holds = planned < minimum && receiver.deliversReliably(planned, outputLatencyNanos, decode, paOutputLatencyNanos)
+        return if (holds) planned else minimum
     }
 
     /**
@@ -147,7 +165,7 @@ class ProgramPlayer private constructor(val receiver: ProgramReceiver) {
         val content = FloatArray(ProgramPcmFrame.FRAMES_PER_SLOT) { if (it < missing) 0f else samples[it - missing].toFloat() }
         val write = renderer.render(
             equalizer.process(content), startFrame = decision.write?.let { it.startFrame - missing },
-            contentRate = contentRate, earliestWritableFrame = output.earliestWritableFrame,
+            contentRate = contentRate * output.clock.frameDuration, earliestWritableFrame = output.earliestWritableFrame,
         )
         return ProgramPcmDecision(write, clearQueuedAudio = false)
     }
@@ -197,6 +215,9 @@ class ProgramPlayer private constructor(val receiver: ProgramReceiver) {
 
         /** A missing packet is waited for until this many frames are left. */
         internal const val REPAIR_AHEAD_FRAMES = 960L
+
+        /** Slots to judge before a delivery measurement says anything. */
+        private const val JUDGED_SLOTS = 100
 
         /** Presentation instants beyond 73 years are not a clock's, and could overflow with a delay added. */
         private const val MAX_INSTANT = 1L shl 61

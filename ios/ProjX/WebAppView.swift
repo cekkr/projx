@@ -6,7 +6,21 @@ import WebKit
 /// Hosts the shared web UI in a `WKWebView` and answers its bridge calls. See `docs/BRIDGE.md`.
 struct WebAppView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
-        Coordinator(simulator: Self.simulatorLink())
+        Coordinator(simulator: Self.simulatorLink(), helper: Self.helperLink())
+    }
+
+    /// Debug builds only: launch arguments `-ProjXHelperURL ws://192.168.1.20:8787/ws -ProjXPartyCode ABC234
+    /// -ProjXStageMs 35` join a DJ app's party directly (`docs/BRIDGE.md` §6). The last two are optional.
+    private static func helperLink() -> HelperLink? {
+        #if DEBUG
+        let defaults = UserDefaults.standard
+        return HelperLink.parse(
+            url: defaults.string(forKey: "ProjXHelperURL"), sessionCode: defaults.string(forKey: "ProjXPartyCode"),
+            stageMs: defaults.string(forKey: "ProjXStageMs")
+        )
+        #else
+        return nil
+        #endif
     }
 
     /// Debug builds only: launch arguments `-ProjXSimulatorURL http://127.0.0.1:8790 -ProjXSimulatorDevice f40`
@@ -51,7 +65,7 @@ struct WebAppView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        coordinator.stopSimulatorAudio()
+        coordinator.close()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.handlerName)
     }
 
@@ -74,8 +88,22 @@ struct WebAppView: UIViewRepresentable {
         private var audition: SimulatorAudition?
         private var auditionRequest = 0
 
-        init(simulator: SimulatorLink?) {
+        private let party: PartyConnection?
+
+        init(simulator: SimulatorLink?, helper: HelperLink?) {
             self.simulator = simulator
+            party = helper.map(PartyConnection.init)
+            super.init()
+            if let party, let code = helper?.sessionCode {
+                // A speaker is left alone on its stand.
+                UIApplication.shared.isIdleTimerDisabled = true
+                Task { _ = await party.join(code) }
+            }
+        }
+
+        func close() {
+            stopSimulatorAudio()
+            if let party { Task { await party.leave() } }
         }
 
         func userContentController(
@@ -88,6 +116,10 @@ struct WebAppView: UIViewRepresentable {
                   message.frameInfo.securityOrigin.host == BundleSchemeHandler.host
             else {
                 return (nil, "Bridge is only available to the bundled app page")
+            }
+            if let party, let request = message.body as? [String: Any],
+               let response = await answer(request["method"] as? String, params: request["params"], from: party) {
+                return (response.envelope, nil)
             }
             if let simulator, let request = message.body as? [String: Any], let method = request["method"] as? String {
                 if method == "simulator.stopListening" {
@@ -105,6 +137,23 @@ struct WebAppView: UIViewRepresentable {
                 }
             }
             return (router.handle(message.body).envelope, nil)
+        }
+
+        /// Answers the planned `party.*` methods from the live connection; `nil` for any other method.
+        private func answer(_ method: String?, params: Any?, from party: PartyConnection) async -> BridgeResponse? {
+            switch method {
+            case "party.nearby":
+                return .success(await party.nearby())
+            case "party.join":
+                let code = (params as? [String: Any])?["sessionCode"] as? String ?? ""
+                guard let error = await party.join(code) else { return .success([:]) }
+                return .failure(code: error, message: "Could not join this party.")
+            case "party.leave":
+                await party.leave()
+                return .success([:])
+            default:
+                return nil
+            }
         }
 
         func stopSimulatorAudio() {

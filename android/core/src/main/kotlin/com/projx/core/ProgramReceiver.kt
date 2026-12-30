@@ -105,7 +105,19 @@ class ProgramReceiver private constructor(
         return true
     }
 
+    /** Empties the window. Frames already received still count once their slots are judged. */
+    internal fun forgetDelivery() {
+        estimator = DeliveryWindowEstimator()
+    }
+
     fun deliveryBound(): DeliveryBound = estimator.estimate()
+
+    /** Whether at most 5 % of the last frames would miss their appointments at this delay (§10.2). */
+    internal fun deliversReliably(atDelayNanos: Long, outputLatencyNanos: Long, decodeNanos: Long, paOutputLatencyNanos: Long): Boolean {
+        val seconds = 0..DeliveryWindowEstimator.MAX_DELAY_NANOS
+        if (listOf(atDelayNanos, outputLatencyNanos, decodeNanos, paOutputLatencyNanos).any { it !in seconds }) return false
+        return estimator.isReliable(withinNanos = atDelayNanos + paOutputLatencyNanos - outputLatencyNanos - decodeNanos - leadNanos)
+    }
 
     /** The window minimum to report (§10.2), with the frames' lead counted as decoding time. */
     fun minimumDelayNanos(outputLatencyNanos: Long, decodeNanos: Long, paOutputLatencyNanos: Long): Long {

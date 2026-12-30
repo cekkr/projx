@@ -24,6 +24,18 @@ class SpeakerSession private constructor(
         private set
     var programStream: ProgramStream? = null
         private set
+
+    /** The helper's datagram path, when it has one (§10.8). */
+    var datagramOffer: DatagramOffer? = null
+        private set
+
+    /** Speakers in the party, this one included. */
+    var speakerCount = 0
+        private set
+
+    /** What the DJ called this party's host, at most 40 characters. */
+    var hostName: String? = null
+        private set
     private var capabilities: SpeakerCapabilities? = null
 
     /** The accepted plan can be used only while the latest planner snapshot permits it. */
@@ -35,7 +47,7 @@ class SpeakerSession private constructor(
 
     private data class PendingProbe(val wireTimestamp: Long, val sent: Long)
 
-    private var estimator = ClockSyncEstimator()
+    private var estimator = ClockDriftEstimator()
     private var probeOrigin: Long? = null
     private var lastProbeSent: Long? = null
     private var pendingProbe: PendingProbe? = null
@@ -68,8 +80,16 @@ class SpeakerSession private constructor(
                 val host = readPeerId(fields["hostPeerId"]) ?: return null
                 if (id == peerId && host != id) {
                     hostPeerId = host
+                    datagramOffer = DatagramOffer.parse(fields["datagrams"])
                     phase = Phase.JOINED
                 }
+            }
+            "session.peers" -> {
+                val peers = fields["peers"] as? List<*> ?: return null
+                if (phase != Phase.JOINED) return null
+                val members = peers.filterIsInstance<Map<*, *>>()
+                speakerCount = members.count { it["role"] == DeviceRole.SPEAKER.wireName }
+                hostName = (members.firstOrNull { it["peerId"] == hostPeerId }?.get("name") as? String)?.take(40)
             }
             "session.closed" -> {
                 if (phase == Phase.JOINED && fields["sessionCode"] == sessionCode && fields["reason"] == "host_left") {
@@ -109,6 +129,10 @@ class SpeakerSession private constructor(
     }
 
     /** Discards local state immediately. Send the returned message before closing the connection. */
+    /** Asks for the program over this connection, because its datagrams stopped arriving (§10.8). */
+    internal fun programFallback(from: Long?): Map<String, Any?> =
+        mapOf("v" to PROTOCOL_VERSION, "type" to "program.fallback") + if (from != null) mapOf("from" to from.toString()) else emptyMap()
+
     fun leave(): Map<String, Any?>? {
         val joined = phase == Phase.JOINED
         disconnect()
@@ -122,13 +146,16 @@ class SpeakerSession private constructor(
         acceptedPlan = null
         plannerState = null
         programStream = null
+        datagramOffer = null
+        speakerCount = 0
+        hostName = null
         capabilities = null
         resetClock()
     }
 
     /** Discards timing after wake while keeping the wire origin and retired probe timestamps. */
     fun resetClock() {
-        estimator = ClockSyncEstimator()
+        estimator = ClockDriftEstimator()
         pendingProbe = null
         lastMeasurement = null
     }
@@ -147,10 +174,10 @@ class SpeakerSession private constructor(
     }
 
     fun clockEstimate(atNanos: Long): ClockEstimate? =
-        if (usesLanReference && hasFreshMeasurement(atNanos)) estimator.estimate else null
+        if (usesLanReference && hasFreshMeasurement(atNanos)) estimator.estimate(atNanos) else null
 
     fun helperRoundTripNanos(atNanos: Long): Long? =
-        if (hasFreshMeasurement(atNanos)) estimator.bestSample?.roundTripNanos else null
+        if (hasFreshMeasurement(atNanos)) estimator.minRoundTripNanos else null
 
     private fun receiveProbe(fields: Map<*, *>, received: Long) {
         val pending = pendingProbe ?: return
@@ -159,11 +186,16 @@ class SpeakerSession private constructor(
         ) return
         val t1 = SpeakerPlan.jsonInteger(fields["t1"]) ?: return
         val t2 = SpeakerPlan.jsonInteger(fields["t2"]) ?: return
-        val sample = ClockSample(pending.sent, t1, t2, received)
-        if (!hasFreshMeasurement(received)) estimator = ClockSyncEstimator()
-        if (!estimator.add(sample)) return
-        pendingProbe = null
-        lastMeasurement = received
+        if (addClockSample(ClockSample(pending.sent, t1, t2, received))) pendingProbe = null
+    }
+
+    /** Takes an exchange with the same helper over its datagram path (§10.8). */
+    fun addClockSample(sample: ClockSample): Boolean {
+        if (phase != Phase.JOINED) return false
+        if (!hasFreshMeasurement(sample.clientReceive)) estimator = ClockDriftEstimator()
+        if (!estimator.add(sample)) return false
+        lastMeasurement = sample.clientReceive
+        return true
     }
 
     private fun receivePlan(fields: Map<*, *>): Map<String, Any?>? {

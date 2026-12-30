@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import com.projx.core.ClockEstimate
+import com.projx.core.DeliveryBound
 import com.projx.core.OutputClockTracker
 import com.projx.core.ProgramOutputState
 import com.projx.core.ProgramPcmFrame
@@ -17,8 +18,9 @@ internal class ProgramPlaybackStatus(
     val isPlaying: Boolean,
     /** Content ahead of its appointment. */
     val timingErrorNanos: Long,
-    /** The delivery window minimum to report (PROTOCOL §10.2), once the output's latency is known. */
+    /** The delivery window minimum to report (PROTOCOL §10.2), once the output's latency and a second of delivery are known. */
     val minimumDelayNanos: Long?,
+    val delivery: DeliveryBound?,
 )
 
 /**
@@ -38,6 +40,9 @@ internal class ProgramPlaybackWorker private constructor(
     private var output: ProgramAudioOutput? = null
     private var tracker = OutputClockTracker()
     private var estimate: ClockEstimate? = null
+
+    /** The output's last measured latency. It outlives the output, so a silent speaker still reports a window. */
+    private var latencyNanos: Long? = null
     private var retryAt = Long.MIN_VALUE
     private var observeAt = Long.MIN_VALUE
 
@@ -75,12 +80,14 @@ internal class ProgramPlaybackWorker private constructor(
     /** Reports from the worker's thread. */
     fun status(paOutputLatencyNanos: Long, report: (ProgramPlaybackStatus) -> Unit) {
         handler.post {
-            val latency = output?.let(::outputState)?.latencyNanos(atLocalNanos = System.nanoTime())
+            output?.let(::outputState)?.latencyNanos(atLocalNanos = System.nanoTime())?.let { latencyNanos = it }
+            val delivery = player.measuredDelivery
             report(
                 ProgramPlaybackStatus(
                     isPlaying = player.isPlaying,
                     timingErrorNanos = Math.round(player.timingErrorFrames * 1e9 / ProgramPcmFrame.SAMPLE_RATE),
-                    minimumDelayNanos = latency?.let { player.minimumDelayNanos(it, DECODE_NANOS, paOutputLatencyNanos) },
+                    minimumDelayNanos = latencyNanos?.takeIf { delivery != null }?.let { player.minimumDelayNanos(it, DECODE_NANOS, paOutputLatencyNanos) },
+                    delivery = delivery,
                 ),
             )
         }
@@ -93,7 +100,8 @@ internal class ProgramPlaybackWorker private constructor(
 
     private fun step() {
         val estimate = estimate
-        if (player.plan == null || estimate == null) return retire()
+        // A plan needs a report, and a report needs the output's latency: open once without a plan to measure it.
+        if (estimate == null || (player.plan == null && latencyNanos != null)) return retire()
         val output = output ?: open() ?: return
         val now = System.nanoTime()
         // Reading the timestamp is costly on some devices, and it moves slowly.

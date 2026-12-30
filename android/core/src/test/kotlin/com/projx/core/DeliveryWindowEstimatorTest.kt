@@ -9,6 +9,19 @@ import org.junit.Test
 
 class DeliveryWindowEstimatorTest {
     @Test
+    fun toleratesOneFrameInTwentyMissingOrLate() {
+        val estimator = DeliveryWindowEstimator()
+        assertFalse(estimator.isReliable(withinNanos = 100))
+        for (sequence in 0L until 100L) {
+            assertTrue(estimator.finalizeFrame(sequence, if (sequence < 3) null else if (sequence < 5) 101L else 100L))
+        }
+        assertTrue(estimator.isReliable(withinNanos = 100))
+        assertFalse(estimator.isReliable(withinNanos = 99))
+        assertTrue(estimator.finalizeFrame(100, null))
+        assertFalse(estimator.isReliable(withinNanos = 100))
+    }
+
+    @Test
     fun sharedFrameAvailabilityVectors() {
         val zeroOffset = ClockEstimate(offsetNanos = 0, uncertaintyNanos = 0)
         for (line in File("../../docs/frame-availability-vectors.tsv").readLines().drop(1)) {

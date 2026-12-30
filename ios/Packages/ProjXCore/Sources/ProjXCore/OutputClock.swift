@@ -36,6 +36,9 @@ public struct OutputClock: Sendable {
         return frameOverflow ? nil : frame
     }
 
+    /// Seconds one frame lasts, in frames at the nominal rate.
+    var frameDuration: Double { Double(timeDelta) * Double(ProgramPcmFrame.sampleRate) / 1e9 / Double(frameDelta) }
+
     func isCurrent(atLocalNanos localNanos: Int64) -> Bool { elapsedNanos(at: localNanos) != nil }
 
     private func elapsedNanos(at localNanos: Int64) -> Int64? {

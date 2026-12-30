@@ -38,6 +38,7 @@ export type ClientMessage =
   | { type: 'clock.probe'; t0: number }
   | { type: 'relay'; to: string; payload: Record<string, unknown> }
   | ({ type: 'program.stream' } & ProgramStream)
+  | { type: 'program.fallback'; from?: string }
   | ({ type: 'acoustic.report' } & AcousticReport)
   | ({ type: 'acoustic.ack' } & AcousticAck)
   | ({ type: 'acoustic.plan'; to: string } & SpeakerPlan)
@@ -56,12 +57,23 @@ export interface ProgramStream {
   opusHead: string;
   /** Present only for surround (§11.1); otherwise the header's channel count gives the layout. */
   layout?: 'surround';
+  /** From a frame's capture instant to its undelayed PA presentation; absent means 0 (§10.8). */
+  paLatencyNanos?: number;
+}
+
+export const MAX_PA_LATENCY_NANOS = 1_000_000_000;
+
+/** A speaker's datagram path on the helper's address (§10.8). */
+export interface DatagramOffer {
+  port: number;
+  /** 16 random bytes in hex. */
+  token: string;
 }
 
 export type ServerMessage =
   | { type: 'welcome'; peerId: string; protocolVersion: number }
   | { type: 'session.created'; sessionCode: string; peerId: string; planner: PlannerKind; speakerState?: true; programStream?: true; channelLayouts?: true }
-  | { type: 'session.joined'; sessionCode: string; peerId: string; hostPeerId: string }
+  | { type: 'session.joined'; sessionCode: string; peerId: string; hostPeerId: string; datagrams?: DatagramOffer }
   | { type: 'session.peers'; sessionCode: string; peers: PeerSummary[] }
   | { type: 'session.left'; sessionCode: string }
   | { type: 'session.closed'; sessionCode: string; reason: 'host_left' }
@@ -139,6 +151,10 @@ export function parseClientMessage(text: string): ParseResult {
       const stream = parseProgramStream(value);
       return stream ? ok({ type: 'program.stream', ...stream }) : fail('bad_message', 'invalid program stream announcement');
     }
+    case 'program.fallback': {
+      if (value.from === undefined) return ok({ type: 'program.fallback' });
+      return isSequence(value.from) ? ok({ type: 'program.fallback', from: value.from }) : fail('bad_message', 'from must be a frame sequence');
+    }
     case 'acoustic.report': {
       const report = parseAcousticReport(value);
       return report.ok ? ok({ type: 'acoustic.report', ...report.value }) : fail('bad_message', report.message);
@@ -168,17 +184,21 @@ export function parseClientMessage(text: string): ParseResult {
 
 export function parseProgramStream(value: unknown): ProgramStream | undefined {
   if (!isObject(value)) return undefined;
-  const { epoch, firstSequence, opusHead, layout } = value;
+  const { epoch, firstSequence, opusHead, layout, paLatencyNanos } = value;
   if (typeof epoch !== 'number' || !Number.isInteger(epoch) || epoch < 1 || epoch > 0xffff_ffff) return undefined;
-  if (typeof firstSequence !== 'string' || firstSequence.length > 19 || !/^[0-9]+$/.test(firstSequence)) return undefined;
-  const sequence = BigInt(firstSequence);
-  if (sequence > 0x7fff_ffff_ffff_ffffn || sequence.toString() !== firstSequence) return undefined;
+  if (!isSequence(firstSequence)) return undefined;
   // Magic, version 1 and one or two channels, then pre-skip and input rate, then zero gain and mapping family 0.
   if (typeof opusHead !== 'string' || opusHead.length !== 38 || !/^4f7075734865616401(01|02)[0-9a-f]{12}000000$/.test(opusHead)) {
     return undefined;
   }
-  if (layout === undefined) return { epoch, firstSequence, opusHead };
-  return layout === 'surround' && opusHead.slice(18, 20) === '02' ? { epoch, firstSequence, opusHead, layout } : undefined;
+  if (paLatencyNanos !== undefined && !(Number.isInteger(paLatencyNanos) && (paLatencyNanos as number) >= 0 && (paLatencyNanos as number) <= MAX_PA_LATENCY_NANOS)) return undefined;
+  if (layout !== undefined && (layout !== 'surround' || opusHead.slice(18, 20) !== '02')) return undefined;
+  return { epoch, firstSequence, opusHead, ...(layout ? { layout } : {}), ...(paLatencyNanos !== undefined ? { paLatencyNanos: paLatencyNanos as number } : {}) };
+}
+
+/** A frame sequence as an exact decimal string, 0 to 2^63 − 1. */
+function isSequence(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 19 && /^(0|[1-9][0-9]*)$/.test(value) && BigInt(value) <= 0x7fff_ffff_ffff_ffffn;
 }
 
 export function isSessionCode(code: string): boolean {

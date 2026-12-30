@@ -3,6 +3,19 @@ import Testing
 @testable import ProjXCore
 
 struct DeliveryWindowEstimatorTests {
+    @Test func toleratesOneFrameInTwentyMissingOrLate() {
+        var estimator = DeliveryWindowEstimator()
+        #expect(!estimator.isReliable(withinNanos: 100))
+        for sequence in 0..<100 as Range<Int64> {
+            let finalized = estimator.finalizeFrame(sequence: sequence, availabilityNanos: sequence < 3 ? nil : sequence < 5 ? 101 : 100)
+            #expect(finalized)
+        }
+        #expect(estimator.isReliable(withinNanos: 100))
+        #expect(!estimator.isReliable(withinNanos: 99))
+        let finalized = estimator.finalizeFrame(sequence: 100, availabilityNanos: nil)
+        #expect(finalized && !estimator.isReliable(withinNanos: 100))
+    }
+
     @Test func sharedFrameAvailabilityVectors() throws {
         let repo = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
         let vectors = try String(contentsOf: repo.appending(path: "docs/frame-availability-vectors.tsv"), encoding: .utf8)

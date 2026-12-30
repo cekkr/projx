@@ -21,11 +21,13 @@ const api: DjApi = {
     },
   },
   program: {
-    announceStream: (hostPeerId, firstSequence, opusHead) =>
-      ipcRenderer.invoke(IPC.programStream, hostPeerId, firstSequence, opusHead),
+    announceStream: (hostPeerId, firstSequence, opusHead, paLatencyNanos) =>
+      ipcRenderer.invoke(IPC.programStream, hostPeerId, firstSequence, opusHead, paLatencyNanos),
+    send: (hostPeerId, datagram) => ipcRenderer.send(IPC.programFrame, hostPeerId, datagram),
   },
   smoke: {
     report: (report) => ipcRenderer.send(IPC.smokeReport, report),
+    listen: (frames) => ipcRenderer.invoke(IPC.smokeListen, frames),
   },
 };
 

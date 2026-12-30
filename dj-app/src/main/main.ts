@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, protocol, 
 import { IPC, type AppInfo, type DjClockReply, type SmokeReport } from '../shared/ipc.ts';
 import { APP_ORIGIN, APP_SCHEME, mimeType, resolveAppFile, SECURITY_HEADERS, START_URL } from './app-files.ts';
 import { djNowNanos, parsePartyMode, PartyService } from './party.ts';
+import { listenAsSpeaker } from './smoke-speaker.ts';
 
 app.setName('projX DJ Set');
 
@@ -28,6 +29,7 @@ const party = new PartyService({
   hostName: 'DJ',
   // Smoke tests must not open a port on the network.
   lanBindAddress: smokeTest ? '127.0.0.1' : '0.0.0.0',
+  plannerWorker: join(__dirname, 'planner-worker.cjs'),
 });
 
 function serveAppProtocol(): void {
@@ -93,9 +95,13 @@ function registerIpc(): void {
     assertTrustedSender(event);
     return party.status;
   });
-  ipcMain.handle(IPC.programStream, (event, hostPeerId: unknown, firstSequence: unknown, opusHead: unknown) => {
+  ipcMain.handle(IPC.programStream, (event, hostPeerId: unknown, firstSequence: unknown, opusHead: unknown, paLatencyNanos: unknown) => {
     assertTrustedSender(event);
-    return party.announceProgramStream(hostPeerId, firstSequence, opusHead);
+    return party.announceProgramStream(hostPeerId, firstSequence, opusHead, paLatencyNanos);
+  });
+  ipcMain.on(IPC.programFrame, (event, hostPeerId: unknown, datagram: unknown) => {
+    assertTrustedSender(event);
+    party.sendProgramFrame(hostPeerId, datagram);
   });
   party.onStatus((status) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -179,6 +185,10 @@ function registerSmokeHarness(window: BrowserWindow): void {
   window.webContents.on('render-process-gone', (_event, details) => {
     console.error(`smoke test: renderer gone (${details.reason})`);
     app.exit(3);
+  });
+  ipcMain.handle(IPC.smokeListen, (event, frames: number) => {
+    assertTrustedSender(event);
+    return listenAsSpeaker(party.status.joinUrls[0]!, party.status.sessionCode!, frames);
   });
   ipcMain.on(IPC.smokeReport, (event, report: SmokeReport) => {
     assertTrustedSender(event);

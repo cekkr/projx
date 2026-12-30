@@ -141,7 +141,17 @@ public struct ProgramReceiver: Sendable {
         return true
     }
 
+    /// Empties the window. Frames already received still count once their slots are judged.
+    mutating func forgetDelivery() { estimator = DeliveryWindowEstimator() }
+
     public func deliveryBound() -> DeliveryBound { estimator.estimate() }
+
+    /// Whether at most 5 % of the last frames would miss their appointments at this delay (§10.2).
+    func deliversReliably(atDelayNanos delay: Int64, outputLatencyNanos: Int64, decodeNanos: Int64, paOutputLatencyNanos: Int64) -> Bool {
+        let seconds = 0...DeliveryWindowEstimator.maxDelayNanos
+        guard [delay, outputLatencyNanos, decodeNanos, paOutputLatencyNanos].allSatisfy(seconds.contains) else { return false }
+        return estimator.isReliable(withinNanos: delay + paOutputLatencyNanos - outputLatencyNanos - decodeNanos - leadNanos)
+    }
 
     /// The window minimum to report (§10.2), with the frames' lead counted as decoding time.
     public func minimumDelayNanos(outputLatencyNanos: Int64, decodeNanos: Int64, paOutputLatencyNanos: Int64) -> Int64 {

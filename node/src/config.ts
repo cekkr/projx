@@ -19,6 +19,13 @@ export interface HelperConfig {
   planner: boolean;
   /** Planner tuning for embedding programs and tests; the defaults are the §9.4 values. */
   plannerOptions?: Partial<PlannerOptions>;
+  /**
+   * The planner thread's script (`src/planner-worker.ts`, or an embedding program's bundle of it). Without one
+   * the helper plans on its own thread, and a large party's solve holds back the program.
+   */
+  plannerWorker?: URL | string;
+  /** Offer speakers the program by UDP on the helper's port (docs/PROTOCOL.md §10.8). */
+  datagrams: boolean;
 }
 
 export const DEFAULT_CONFIG: Readonly<HelperConfig> = {
@@ -30,6 +37,7 @@ export const DEFAULT_CONFIG: Readonly<HelperConfig> = {
   heartbeatIntervalMs: 30_000,
   maxBufferedBytes: 1024 * 1024,
   planner: true,
+  datagrams: true,
 };
 
 export class ConfigError extends Error {
@@ -44,6 +52,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): HelperConfig {
     maxSessions: integer(env, 'PROJX_MAX_SESSIONS', DEFAULT_CONFIG.maxSessions, 1, 100_000),
     maxPeersPerSession: integer(env, 'PROJX_MAX_PEERS_PER_SESSION', DEFAULT_CONFIG.maxPeersPerSession, 2, 1_000),
     planner: onOff(env, 'PROJX_PLANNER', DEFAULT_CONFIG.planner),
+    datagrams: onOff(env, 'PROJX_DATAGRAMS', DEFAULT_CONFIG.datagrams),
   };
 }
 

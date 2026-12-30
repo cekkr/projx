@@ -27,6 +27,12 @@ test('the planner is on by default and can be turned off', () => {
   assert.throws(() => loadConfig({ PROJX_PLANNER: 'yes' }), ConfigError);
 });
 
+test('program datagrams are on by default and can be turned off', () => {
+  assert.equal(loadConfig({}).datagrams, true);
+  assert.equal(loadConfig({ PROJX_DATAGRAMS: 'off' }).datagrams, false);
+  assert.throws(() => loadConfig({ PROJX_DATAGRAMS: 'maybe' }), ConfigError);
+});
+
 test('rejects invalid numbers', () => {
   for (const env of [{ PROJX_PORT: 'http' }, { PROJX_PORT: '70000' }, { PROJX_PORT: '-1' }, { PROJX_MAX_PEERS_PER_SESSION: '1' }]) {
     assert.throws(() => loadConfig(env), ConfigError, JSON.stringify(env));

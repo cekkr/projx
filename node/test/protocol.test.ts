@@ -80,8 +80,11 @@ describe('parseClientMessage', () => {
   test('validates the shared program stream announcements and strips unknown fields', () => {
     const vectors = readFileSync(new URL('../../docs/program-stream-vectors.tsv', import.meta.url), 'utf8');
     for (const row of vectors.trimEnd().split('\n').slice(1)) {
-      const [name, epoch, firstSequence, opusHead, expected, , layout] = row.split('\t');
-      const stream = { type: 'program.stream', epoch: Number(epoch), firstSequence, opusHead, ...(layout === '-' ? {} : { layout }) };
+      const [name, epoch, firstSequence, opusHead, expected, , layout, paLatency] = row.split('\t');
+      const stream = {
+        type: 'program.stream', epoch: Number(epoch), firstSequence, opusHead, ...(layout === '-' ? {} : { layout }),
+        ...(paLatency === '-' ? {} : { paLatencyNanos: paLatency === 'text' ? paLatency : Number(paLatency) }),
+      };
       const result = parseClientMessage(frame({ ...stream, extra: true }));
       if (expected === 'accept') {
         assert.deepEqual(result, { ok: true, message: stream }, name);

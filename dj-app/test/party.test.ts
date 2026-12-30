@@ -4,6 +4,7 @@ import { after, test, type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createHelperServer } from 'projx-node-helper/app';
 import { DEFAULT_CONFIG } from 'projx-node-helper/config';
+import { encodeProgramDatagram } from '../src/shared/program-datagram.ts';
 import { djNowNanos, parsePartyMode, PartyService } from '../src/main/party.ts';
 import type { PartyStatus } from '../src/shared/ipc.ts';
 
@@ -238,7 +239,11 @@ const MS = 1_000_000;
 async function speakerClient(url: string, sessionCode: string) {
   const socket = await joinAsSpeaker(url, sessionCode, 'Hill');
   const inbox: Array<Record<string, any>> = [];
-  socket.on('message', (data) => inbox.push(JSON.parse(data.toString())));
+  const frames: Buffer[] = [];
+  socket.on('message', (data: Buffer, isBinary) => {
+    if (isBinary) frames.push(data);
+    else inbox.push(JSON.parse(data.toString()));
+  });
   const next = async (type: string): Promise<Record<string, any>> => {
     const deadline = Date.now() + 2_000;
     for (;;) {
@@ -250,7 +255,7 @@ async function speakerClient(url: string, sessionCode: string) {
   };
   const { peerId } = await next('session.joined');
   const send = (message: Record<string, unknown>) => socket.send(JSON.stringify({ v: 0, ...message }));
-  return { socket, next, send, peerId: peerId as string };
+  return { socket, next, send, frames, peerId: peerId as string };
 }
 
 /** The speaker hears the PA 20 ms after its own 5 ms self path, so it must wait 15 ms. */
@@ -291,6 +296,31 @@ test('the DJ announces increasing epochs and rejects stale callers across party 
   assert.throws(() => service.announceProgramStream(hostId, '100', opusHead), /does not belong/);
   assert.equal(service.announceProgramStream(newHostId, '0', opusHead), 1);
   await service.stop();
+});
+
+test('the live program reaches speakers only in the announced epoch and from its own party', async () => {
+  const service = newService();
+  const live = await service.start({ kind: 'lan', port: 0 });
+  const speaker = await speakerClient(live.joinUrls[0]!, live.sessionCode!);
+  const hostId = hostOf(await waitFor(service, (status) => status.peers.length === 2));
+  const frame = (epoch: number, sequence: bigint) => encodeProgramDatagram({
+    epoch, sequence, captureReferenceNanos: 5n, presentationReferenceNanos: 9n, payload: Uint8Array.of(0xf0, 1, 2),
+  })!;
+  assert.equal(service.sendProgramFrame(hostId, frame(1, 0n)), false, 'nothing is announced yet');
+  assert.throws(() => service.announceProgramStream(hostId, '0', opusHead, -1), /Invalid program stream/);
+  assert.equal(service.announceProgramStream(hostId, '0', opusHead, 23_000_000), 1);
+  assert.equal((await speaker.next('program.stream')).paLatencyNanos, 23_000_000);
+  assert.equal(service.sendProgramFrame(hostId, frame(1, 0n)), true);
+  assert.equal(service.sendProgramFrame(hostId, frame(2, 1n)), false, 'another epoch');
+  assert.equal(service.sendProgramFrame(speaker.peerId, frame(1, 1n)), false, 'another peer');
+  assert.equal(service.sendProgramFrame(hostId, 'frame'), false);
+  assert.equal(service.sendProgramFrame(hostId, Uint8Array.of(1, 2, 3)), false);
+  assert.equal(service.sendProgramFrame(hostId, frame(1, 2n)), true);
+  const deadline = Date.now() + 2_000;
+  while (speaker.frames.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(speaker.frames.map((bytes) => new Uint8Array(bytes)), [frame(1, 0n), frame(1, 2n)]);
+  await service.stop();
+  assert.equal(service.sendProgramFrame(hostId, frame(1, 3n)), false);
 });
 
 test('the DJ keeps older helpers free of program announcements', async (t) => {

@@ -7,8 +7,9 @@ struct ProgramPlaybackStatus: Sendable {
     let isPlaying: Bool
     /// Content ahead of its appointment.
     let timingErrorNanos: Int64
-    /// The delivery window minimum to report (PROTOCOL §10.2), once the output's latency is known.
+    /// The delivery window minimum to report (PROTOCOL §10.2), once the output's latency and a second of delivery are known.
     let minimumDelayNanos: Int64?
+    let delivery: DeliveryBound?
 }
 
 /// Plays one announced epoch: decodes each slot when it is due, renders it through `ProgramPlayer` and hands it to
@@ -34,6 +35,8 @@ actor ProgramPlaybackWorker {
     private(set) var output: ProgramAudioOutput?
     private var tracker = OutputClockTracker()
     private var estimate: ClockEstimate?
+    /// The output's last measured latency. It outlives the output, so a silent speaker still reports a window.
+    private var latencyNanos: Int64?
     private var retryAt = Int64.min
     private var timer: (any DispatchSourceTimer)?
 
@@ -61,6 +64,11 @@ actor ProgramPlaybackWorker {
         retire()
     }
 
+    /// Runs `body` on the worker's queue, after everything posted before it.
+    nonisolated func post(_ body: @escaping @Sendable (isolated ProgramPlaybackWorker) -> Void) {
+        queue.async { self.assumeIsolated(body) }
+    }
+
     func offer(_ datagram: Data, arrivalLocalNanos: Int64, clockAtReceipt: ClockEstimate?) {
         player.offer(datagram, arrivalLocalNanos: arrivalLocalNanos, clockAtReceipt: clockAtReceipt)
     }
@@ -77,18 +85,21 @@ actor ProgramPlaybackWorker {
     }
 
     func status(paOutputLatencyNanos: Int64) -> ProgramPlaybackStatus {
-        let latency = output.flatMap(outputState)?.latencyNanos(atLocalNanos: clock.nowNanos())
+        latencyNanos = output.flatMap(outputState)?.latencyNanos(atLocalNanos: clock.nowNanos()) ?? latencyNanos
+        let delivery = player.measuredDelivery
         return ProgramPlaybackStatus(
             isPlaying: player.isPlaying,
             timingErrorNanos: Int64((player.timingErrorFrames * 1e9 / Double(ProgramPcmFrame.sampleRate)).rounded()),
-            minimumDelayNanos: latency.map {
+            minimumDelayNanos: delivery == nil ? nil : latencyNanos.map {
                 player.minimumDelayNanos(outputLatencyNanos: $0, decodeNanos: Self.decodeNanos, paOutputLatencyNanos: paOutputLatencyNanos)
-            }
+            },
+            delivery: delivery
         )
     }
 
     private func step() {
-        guard player.plan != nil, let estimate else { return retire() }
+        // A plan needs a report, and a report needs the output's latency: open once without a plan to measure it.
+        guard let estimate, player.plan != nil || latencyNanos == nil else { return retire() }
         guard let output = output ?? open() else { return }
         guard output.isRunning else { return retire() }
         if let anchor = output.observe(), !tracker.observe(anchor) { return retire() }

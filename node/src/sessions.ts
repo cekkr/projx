@@ -80,6 +80,10 @@ export class SessionRegistry {
     }));
   }
 
+  session(code: string): Session | undefined {
+    return this.#sessions.get(code);
+  }
+
   sessionOf(peerId: string): Session | undefined {
     const code = this.#peerSessions.get(peerId);
     return code === undefined ? undefined : this.#sessions.get(code);

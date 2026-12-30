@@ -30,7 +30,7 @@ public struct ClockSample: Sendable, Equatable {
         (clientReceive - clientSend) - (hostSend - hostReceive)
     }
 
-    fileprivate var isValid: Bool {
+    var isValid: Bool {
         guard clientReceive >= clientSend, hostSend >= hostReceive else { return false }
         let (elapsed, elapsedOverflow) = clientReceive.subtractingReportingOverflow(clientSend)
         let (processing, processingOverflow) = hostSend.subtractingReportingOverflow(hostReceive)

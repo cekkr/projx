@@ -33,6 +33,8 @@ public struct ProgramPlayer: Sendable {
     static let repairAheadFrames: Int64 = 960
     /// Presentation instants beyond 73 years are not a clock's, and could overflow with a delay added.
     private static let maxInstantMagnitude: UInt64 = 1 << 61
+    /// Slots to judge before a delivery measurement says anything.
+    private static let judgedSlots = 100
     private static let slotNanos = DeliveryWindowEstimator.frameDurationNanos
 
     private struct Instant: Sendable {
@@ -53,6 +55,7 @@ public struct ProgramPlayer: Sendable {
     /// The last slot's appointment on the reference clock: its presentation plus the delay it was given.
     private var lastAppointment: Instant?
     private var contentRate = 1.0
+    private var deliveryHasSettled = false
 
     private init(receiver: ProgramReceiver) {
         self.receiver = receiver
@@ -104,16 +107,34 @@ public struct ProgramPlayer: Sendable {
     /// Closes delivery slots whose repair deadline passed (§10.2).
     @discardableResult
     public mutating func finalizeDueDeliverySlots(nowLocalNanos: Int64, repairDeadlineLocalNanos: (Int64) -> Int64?) -> Int {
-        receiver.finalizeDueDeliverySlots(nowLocalNanos: nowLocalNanos, repairDeadlineLocalNanos: repairDeadlineLocalNanos)
+        let finalized = receiver.finalizeDueDeliverySlots(nowLocalNanos: nowLocalNanos, repairDeadlineLocalNanos: repairDeadlineLocalNanos)
+        if !deliveryHasSettled, receiver.deliveryBound().frameCount >= Self.judgedSlots {
+            deliveryHasSettled = true
+            receiver.forgetDelivery()
+        }
+        return finalized
+    }
+
+    /// How the last 30 s arrived (§10.2), once a second of slots has been judged. The first second is left out:
+    /// it measures the app starting up, and would count against the speaker for as long as the window lasts.
+    public var measuredDelivery: DeliveryBound? {
+        guard deliveryHasSettled else { return nil }
+        let bound = receiver.deliveryBound()
+        return bound.frameCount >= Self.judgedSlots ? bound : nil
     }
 
     /// The window minimum to report (§10.2). `outputLatencyNanos` runs from the first writable frame to sound.
+    /// A short disturbance does not cost the plan: its delay stands while 95 % of the frames still make it.
     public func minimumDelayNanos(outputLatencyNanos: Int64, decodeNanos: Int64, paOutputLatencyNanos: Int64) -> Int64 {
         guard decodeNanos >= 0, decodeNanos <= DeliveryWindowEstimator.maxDelayNanos else { return DeliveryWindowEstimator.maxDelayNanos }
-        return receiver.minimumDelayNanos(
-            outputLatencyNanos: outputLatencyNanos, decodeNanos: decodeNanos + ProgramRenderer.reachNanos,
-            paOutputLatencyNanos: paOutputLatencyNanos
+        let decode = decodeNanos + ProgramRenderer.reachNanos
+        let minimum = receiver.minimumDelayNanos(
+            outputLatencyNanos: outputLatencyNanos, decodeNanos: decode, paOutputLatencyNanos: paOutputLatencyNanos
         )
+        guard let plan, plan.delayNanos < minimum, receiver.deliversReliably(
+            atDelayNanos: plan.delayNanos, outputLatencyNanos: outputLatencyNanos, decodeNanos: decode, paOutputLatencyNanos: paOutputLatencyNanos
+        ) else { return minimum }
+        return plan.delayNanos
     }
 
     /// The next slot once it is due: its packet has arrived, or it is too late to wait for one. Decode it and pass
@@ -162,7 +183,7 @@ public struct ProgramPlayer: Sendable {
         let content = [Float](repeating: 0, count: missing) + samples.map(Float.init)
         let write = renderer.render(
             equalizer.process(content), startFrame: decision.write.map { $0.startFrame - Int64(missing) },
-            contentRate: contentRate, earliestWritableFrame: output.earliestWritableFrame
+            contentRate: contentRate * output.clock.frameDuration, earliestWritableFrame: output.earliestWritableFrame
         )
         return ProgramPcmDecision(write: write, clearQueuedAudio: false)
     }

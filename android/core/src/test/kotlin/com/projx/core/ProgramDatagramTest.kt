@@ -91,8 +91,10 @@ class ProgramDatagramTest {
     fun sharedProgramStreamVectors() {
         for (fields in vectors("program-stream-vectors.tsv")) {
             val (name, epoch, firstSequence, opusHead, expected) = fields
-            val message = mapOf("epoch" to epoch.toDouble(), "firstSequence" to firstSequence, "opusHead" to opusHead)
-            val stream = ProgramStream.parse(if (fields[6] == "-") message else message + ("layout" to fields[6]))
+            val message = mutableMapOf<String, Any>("epoch" to epoch.toDouble(), "firstSequence" to firstSequence, "opusHead" to opusHead)
+            if (fields[6] != "-") message["layout"] = fields[6]
+            if (fields[7] != "-") message["paLatencyNanos"] = fields[7].toDoubleOrNull() ?: fields[7]
+            val stream = ProgramStream.parse(message)
             if (expected == "reject") {
                 assertNull(name, stream)
             } else {
@@ -101,6 +103,7 @@ class ProgramDatagramTest {
                 assertEquals(name, firstSequence.toLong(), accepted.firstSequence)
                 assertEquals(name, opusHead, accepted.opusHead)
                 assertEquals(name, fields[5], accepted.layout.wireName)
+                assertEquals(name, fields[7].toLongOrNull() ?: 0L, accepted.paLatencyNanos)
             }
         }
     }

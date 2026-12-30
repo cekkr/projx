@@ -1,6 +1,6 @@
 # Playback experiment
 
-A phone's whole playback path ([`PROTOCOL.md` §4.1](../docs/PROTOCOL.md#41-continuous-playback)) with real music, from the DJ app's encoder to output frames. Curated from a run on 2026-12-23. The track is not in the repository, so no test compares these tables.
+A phone's whole playback path ([`PROTOCOL.md` §4.1](../docs/PROTOCOL.md#41-continuous-playback)) with real music, from the DJ app's encoder to output frames. Curated from a run on 2026-12-30. The track is not in the repository, so no test compares these tables.
 
 ```sh
 npm run experiment:playback -w projx-simulator -- --music <stereo file> [--offsets 1740,4260] [--live] [--kotlin]
@@ -27,31 +27,31 @@ It needs macOS. `--live` also plays two trials on this Mac's own audio output, m
 
 | Trial | Slots decoded / not decoded | Late, median / 95 % / worst (µs) | Correlation, median / lowest | Level, lowest / highest (dB) | Audible seams | Frames missing | Window minimum (ms) | Render a slot, mean / worst (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bench, 1740 s | 3000 / 0 | -1 / 40 / 48 | 0.9962 / 0.988 | -0.1 / 0.2 | 0 | 0.00 % | 103 | 124 / 2341 |
-| Booth, 1740 s | 3000 / 0 | 19 / 75 / 97 | 0.9960 / 0.987 | -0.1 / 0.2 | 0 | 0.00 % | 122 | 146 / 14774 |
-| Festival, 1740 s | 2924 / 76 | -46 / 226 / 248 | 0.9946 / 0.913 | -0.3 / 0.5 | 0 | 2.55 % | 224 | 128 / 5221 |
-| Relay, 1740 s | 2899 / 101 | 3 / 459 / 534 | 0.9897 / 0.875 | -1.2 / 1.0 | 0 | 3.37 % | 311 | 124 / 4438 |
-| Bench, 4260 s | 3000 / 0 | -2 / 40 / 49 | 0.9969 / 0.982 | -0.2 / 0.2 | 0 | 0.00 % | 103 | 136 / 4056 |
-| Booth, 4260 s | 3000 / 0 | 17 / 78 / 95 | 0.9967 / 0.982 | -0.3 / 0.2 | 0 | 0.00 % | 122 | 116 / 2668 |
-| Festival, 4260 s | 2924 / 76 | -49 / 224 / 245 | 0.9969 / 0.847 | -1.5 / 0.5 | 0 | 2.55 % | 224 | 135 / 5626 |
-| Relay, 4260 s | 2899 / 101 | 6 / 459 / 534 | 0.9919 / 0.899 | -3.5 / 1.5 | 0 | 3.37 % | 311 | 145 / 11086 |
+| Bench, 1740 s | 3000 / 0 | -1 / 3 / 5 | 0.9962 / 0.988 | -0.1 / 0.2 | 0 | 0.00 % | 100 | 146 / 12206 |
+| Booth, 1740 s | 3000 / 0 | 19 / 86 / 104 | 0.9960 / 0.987 | -0.1 / 0.2 | 0 | 0.00 % | 121 | 141 / 16445 |
+| Festival, 1740 s | 2924 / 76 | -45 / 236 / 266 | 0.9946 / 0.913 | -0.3 / 0.5 | 0 | 2.57 % | 223 | 148 / 11363 |
+| Relay, 1740 s | 2899 / 101 | 1 / 458 / 526 | 0.9894 / 0.876 | -1.2 / 1.0 | 0 | 3.45 % | 311 | 149 / 8605 |
+| Bench, 4260 s | 3000 / 0 | -1 / 5 / 41 | 0.9969 / 0.982 | -0.2 / 0.2 | 0 | 0.00 % | 100 | 142 / 11035 |
+| Booth, 4260 s | 3000 / 0 | 20 / 89 / 102 | 0.9967 / 0.982 | -0.3 / 0.2 | 0 | 0.00 % | 121 | 159 / 10425 |
+| Festival, 4260 s | 2924 / 76 | -49 / 235 / 264 | 0.9969 / 0.847 | -1.5 / 0.5 | 0 | 2.57 % | 223 | 140 / 9786 |
+| Relay, 4260 s | 2899 / 101 | 3 / 456 / 528 | 0.9917 / 0.899 | -3.5 / 1.5 | 0 | 3.45 % | 311 | 144 / 9759 |
 
 Of 11,738,248 output frames, the Kotlin core played none differently from the Swift core.
 
-- **The code itself adds at most 49 µs.** Bench has perfect clocks, and half a frame is 10 µs.
+- **The code itself adds a few µs.** Bench has perfect clocks, and half a frame is 10 µs. 95 % of its windows were within 5 µs, and the worst was 41 µs off. On 2026-12-23, before the rate started from the converter's measured speed, that was 40 and 49 µs.
 - **Clock estimates set the rest.** Playback follows each 2 s estimate, so a 200 µs error in the estimate is heard as about 200 µs.
 - **Losses leave no seam.** Up to two missing slots are concealed, and longer gaps fade. Correlation dips where a slot was concealed.
 - **Delay changes do not click.** The plan change in Festival and the PA's look-ahead ramp in Relay play as rate changes under 0.1 %.
-- **The window minimum has room to spare.** It counts what the codec, mixer, filter and renderer hold back, plus 20 ms of margin. Bench plays every slot 3 ms under it.
+- **The window minimum has room to spare.** It counts what the codec, mixer, filter and renderer hold back, plus 20 ms of margin. Bench plays every slot at its reported minimum.
 
 ## A Mac's real output
 
 | On this Mac's output | Late, median / 95 % / worst (µs) | Correlation, median / lowest | Level, lowest / highest (dB) | Seconds measured | Converter (ppm) | Writers | Reported latency / window minimum (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Booth, 1740 s | -22 / 461 / 549 | 0.9959 / 0.887 | -0.9 / 0.2 | 30 | 1293.9 | 1 | 38.0 / 178 |
-| Relay, 1740 s | -48 / 569 / 647 | 0.9890 / 0.881 | -1.1 / 1.1 | 30 | 1293.8 | 1 | 38.0 / 360 |
+| Booth, 1740 s | 12 / 78 / 95 | 0.9961 / 0.988 | -0.1 / 0.2 | 30 | 1293.9 | 1 | 38.0 / 176 |
+| Relay, 1740 s | -3 / 444 / 520 | 0.9891 / 0.870 | -1.1 / 1.1 | 30 | 1293.8 | 1 | 38.0 / 368 |
 
-The output was a virtual 44.1 kHz device whose converter ran 1,294 ppm fast. The large errors are the first 5 s, while the loop learns that rate. After them Booth stays within 57 µs in a run with the same settings.
+The output was a virtual 44.1 kHz device whose converter ran 1,294 ppm fast. The player starts from the rate its output clock measures, so the first seconds are as good as the rest. On 2026-12-23 the loop had to learn that rate, and 95 % of Booth's windows were within 461 µs instead of 78 µs.
 
 ## An Android emulator
 
@@ -68,6 +68,6 @@ The Android worker, decoder and `AudioTrack` writer ran for 30 s in a temporary 
 ## Limits
 
 - No physical phone played this, and nobody has listened to it.
-- The network is simulated. The apps have no transport yet, so nothing in them starts the workers.
+- The network is simulated. The [transport experiment](TRANSPORT_EXPERIMENTS.md) runs the same worker behind the live transport.
 - The acoustic latency after the hardware timestamp is given, not measured.
-- Rendering a slot takes about 0.13 ms on this Mac. The worst slot took 15 ms, and why was not traced.
+- Rendering a slot takes about 0.15 ms on this Mac. The worst slot took 16 ms, and why was not traced.

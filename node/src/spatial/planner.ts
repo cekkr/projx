@@ -344,6 +344,7 @@ export class AcousticPlanner {
   readonly #members = new Map<string, Member>();
   #version = 0;
   #dirty = false;
+  #dirtySince = 0;
   #changedAt = -Infinity;
   #solvedAt = -Infinity;
   #maxArrivalSpread: number | null = null;
@@ -423,7 +424,10 @@ export class AcousticPlanner {
     if (!this.#dirty) {
       return undefined;
     }
-    return Math.max(this.#changedAt + this.#options.debounceNanos, this.#solvedAt + this.#options.minIntervalNanos);
+    const { debounceNanos, minIntervalNanos } = this.#options;
+    // A big party always has someone reporting, so waiting for a pause has a limit.
+    const settledAt = Math.min(this.#changedAt + debounceNanos, this.#dirtySince + Math.max(debounceNanos, minIntervalNanos));
+    return Math.max(settledAt, this.#solvedAt + minIntervalNanos);
   }
 
   /** Solves the current reports; returns the plan entries to send (empty when nothing changed). */
@@ -845,6 +849,7 @@ export class AcousticPlanner {
   }
 
   #markDirty(nowNanos: number): void {
+    if (!this.#dirty) this.#dirtySince = nowNanos;
     this.#dirty = true;
     this.#changedAt = nowNanos;
   }

@@ -7,13 +7,14 @@ import type { DjApi, SmokeReport, PartyStatus } from '../shared/ipc.ts';
 import { FFT_SIZE, type AnalysisFrame, type AudioEngine } from './audio/engine.ts';
 import { createProgramBuffer, PROGRAM_FRAME_US, ProgramBufferWriter, type ProgramEncoderMessage } from './audio/program-buffer.ts';
 import type { ProgramPacket } from './audio/program-encoder.ts';
+import type { ProgramSender } from './audio/program-sender.ts';
 import { DjSetDelay } from './audio/dj-set-delay.ts';
 import { measureLag, OPUS_RATE, opusPreSkip, toneSum } from './audio/codec-delay.ts';
 import { createNetworkGraph } from 'projx-mobile-ui/network-graph';
 import { renderNetwork } from './ui/network-panel.ts';
 import { idleStatus } from '../shared/ipc.ts';
 import { PROGRAM_FORMATS, type ProgramLayout } from '../shared/program-layout.ts';
-import { encodeProgramDatagram, parseProgramDatagram } from '../shared/program-datagram.ts';
+import { encodeProgramDatagram, parseProgramDatagram, type ProgramDatagram } from '../shared/program-datagram.ts';
 import { renderPlayer } from 'projx-mobile-ui/www/js/views/player.js';
 import { renderParty } from './ui/party-panel.ts';
 
@@ -49,6 +50,27 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 4_00
 async function decodeProgramRms(packets: readonly ProgramPacket[], epoch: number): Promise<number> {
   const config = packets[0]?.decoderConfig;
   if (!config) throw new Error('No Opus decoder configuration was returned');
+  return decodeRms(config, packets.map((packet) => {
+    // Capture and acoustic latency are fixture values. The delayed hardware position is live.
+    const frame = {
+      epoch,
+      sequence: BigInt(packet.sequence),
+      captureReferenceNanos: packet.referenceNanos - 15_000_000n,
+      presentationReferenceNanos: packet.outputReferenceNanos + 15_000_000n,
+      payload: packet.payload,
+    };
+    const wire = encodeProgramDatagram(frame);
+    const received = wire && parseProgramDatagram(wire);
+    if (!received || received.epoch !== frame.epoch || received.sequence !== frame.sequence
+      || received.captureReferenceNanos !== frame.captureReferenceNanos
+      || received.presentationReferenceNanos !== frame.presentationReferenceNanos) {
+      throw new Error('The Opus datagram did not preserve its timing fields');
+    }
+    return received;
+  }));
+}
+
+async function decodeRms(config: AudioDecoderConfig, frames: readonly Pick<ProgramDatagram, 'sequence' | 'payload'>[]): Promise<number> {
   let decoded = 0;
   let sumSquares = 0;
   let samples = 0;
@@ -69,22 +91,7 @@ async function decodeProgramRms(packets: readonly ProgramPacket[], epoch: number
   });
   try {
     decoder.configure(config);
-    for (const packet of packets) {
-      // Capture and acoustic latency are fixture values. The delayed hardware position is live.
-      const frame = {
-        epoch,
-        sequence: BigInt(packet.sequence),
-        captureReferenceNanos: packet.referenceNanos - 15_000_000n,
-        presentationReferenceNanos: packet.outputReferenceNanos + 15_000_000n,
-        payload: packet.payload,
-      };
-      const wire = encodeProgramDatagram(frame);
-      const received = wire && parseProgramDatagram(wire);
-      if (!received || received.epoch !== frame.epoch || received.sequence !== frame.sequence
-        || received.captureReferenceNanos !== frame.captureReferenceNanos
-        || received.presentationReferenceNanos !== frame.presentationReferenceNanos) {
-        throw new Error('The Opus datagram did not preserve its timing fields');
-      }
+    for (const received of frames) {
       decoder.decode(new EncodedAudioChunk({
         type: 'key', timestamp: Number(received.sequence) * PROGRAM_FRAME_US,
         duration: PROGRAM_FRAME_US, data: received.payload,
@@ -288,7 +295,7 @@ async function verifyProgramGap(api: DjApi, hostPeerId: string): Promise<boolean
   }
 }
 
-export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<SmokeReport> {
+export async function runSmokeTest(api: DjApi, engine: AudioEngine, program: ProgramSender): Promise<SmokeReport> {
   const details: string[] = [];
   let ok = true;
   const check = (passed: boolean, message: string) => {
@@ -646,7 +653,7 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
         encoderClockProbes += 1;
         return api.clock.probe();
       };
-      await engine.startProgramEncoding(probe, (packet) => packets.push(packet), (error) => { encoderError = error; });
+      const stopEncoding = await engine.startProgramEncoding(probe, (packet) => packets.push(packet), (error) => { encoderError = error; });
       engine.rampDjSet(0.004);
       if (!await waitFor(() => packets.length >= 16 || encoderError !== undefined) || encoderError) {
         throw encoderError ?? new Error('No Opus packets from the PA mix');
@@ -684,6 +691,22 @@ export async function runSmokeTest(api: DjApi, engine: AudioEngine): Promise<Smo
       check(batch[0]!.outputReferenceNanos - batch[0]!.referenceNanos < 10_000n
         && realizedDelay >= 3_996_000n && realizedDelay <= 4_004_000n,
       `live Opus packets tracked the PA's look-ahead ramp to ${(Number(realizedDelay) / 1e6).toFixed(3)} ms`);
+      // The product's own path: encode, announce and send, with a speaker listening over UDP (PROTOCOL §10.8).
+      stopEncoding();
+      const { hostReceive: beforeSending } = await api.clock.probe();
+      program.start(hostPeerId);
+      const heard = await api.smoke.listen(100);
+      const { hostReceive: afterSending } = await api.clock.probe();
+      const live = heard.datagrams.map((bytes) => parseProgramDatagram(bytes));
+      const paLatency = BigInt(heard.stream.paLatencyNanos ?? -1);
+      const inOrder = live.every((frame, index) => frame !== undefined && frame.epoch === heard.stream.epoch
+        && (index === 0 || frame.sequence === live[index - 1]!.sequence + 1n)
+        && frame.captureReferenceNanos > beforeSending - 1_000_000_000n && frame.captureReferenceNanos < afterSending
+        && frame.presentationReferenceNanos - frame.captureReferenceNanos >= paLatency);
+      const description = Uint8Array.from(heard.stream.opusHead.match(/../g)!, (byte) => parseInt(byte, 16));
+      const liveRms = await decodeRms({ ...batch[0]!.decoderConfig!, description }, live.map((frame) => frame!));
+      check(heard.stream.epoch === epoch + 1 && paLatency >= 0n && inOrder && Math.abs(liveRms - expectedRms) < 1,
+        `a speaker received ${live.length} consecutive live frames by UDP at ${liveRms.toFixed(2)} dBFS RMS, ${heard.overControl} before its path opened, PA latency ${(Number(paLatency) / 1e6).toFixed(1)} ms`);
       const stopped = await api.party.stop();
       check(stopped.state === 'idle', `party stopped (${stopped.state})`);
       check(await waitFor(() => !document.body.textContent!.includes('DJ audio clock linked') && engine.djSetDelayS === null),
