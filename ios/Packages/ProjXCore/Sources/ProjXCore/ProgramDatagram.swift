@@ -82,6 +82,15 @@ public struct ProgramDatagram: Sendable, Equatable {
                         presentationReferenceNanos: presentation, payload: Data(bytes.dropFirst(headerBytes)))
         }
     }
+
+    func encode() -> Data {
+        var bytes = Data(capacity: Self.headerBytes + payload.count)
+        for value in [Self.format, epoch] { withUnsafeBytes(of: value.bigEndian) { bytes.append(contentsOf: $0) } }
+        for value in [sequence, captureReferenceNanos, presentationReferenceNanos] {
+            withUnsafeBytes(of: value.bigEndian) { bytes.append(contentsOf: $0) }
+        }
+        return bytes + payload
+    }
 }
 
 /// Receives datagrams for an epoch chosen on the control connection.

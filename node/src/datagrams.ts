@@ -1,17 +1,15 @@
 // The program's datagram path to speakers (docs/PROTOCOL.md §10.8): wire formats, address validation, clock
-// replies, recent frames and repairs. No sockets or timers: the caller passes datagrams and the clock in, and
+// replies, recent frames, what each speaker is due, and repairs. No sockets or timers: the caller passes datagrams and the clock in, and
 // sends what `receive` and `pathOf` tell it to.
 
 import { createHmac, randomBytes } from 'node:crypto';
+import { bundleFrames, programFrame } from './program.ts';
 
-/** "PXA", "PXP", "PXQ" and "PXN", each followed by version 1. */
-const PROGRAM_FORMAT = 0x50584101;
+/** "PXP", "PXQ" and "PXN", each followed by version 1. */
 const PROBE_FORMAT = 0x50585001;
 const REPLY_FORMAT = 0x50585101;
 const REPAIR_FORMAT = 0x50584e01;
 
-const PROGRAM_HEADER_BYTES = 32;
-const MAX_PROGRAM_BYTES = 1_024;
 const TOKEN_BYTES = 16;
 /** A probe is as long as its reply, so the helper never amplifies traffic towards an unvalidated address. */
 export const PROBE_BYTES = 36;
@@ -30,6 +28,15 @@ export interface DatagramAddress {
   port: number;
 }
 
+/** What a speaker asked for with `program.delivery`. */
+export interface ProgramDelivery {
+  framesPerDatagram: 1 | 2 | 4 | 8;
+  /** Only every other block of 8 slots, the even or the odd ones. A neighbour brings the rest over Bluetooth. */
+  half?: 0 | 1;
+}
+
+const HALF_SLOTS = 8n;
+
 interface SpeakerPath {
   peerId: string;
   token: string;
@@ -37,15 +44,11 @@ interface SpeakerPath {
   active: (DatagramAddress & { probedAt: number }) | undefined;
   repairs: number;
   repairsAt: number;
-}
-
-/** A program frame's place in its stream, or undefined for bytes that are not a program datagram v1. */
-export function programFrame(bytes: Uint8Array): { epoch: number; sequence: bigint } | undefined {
-  if (bytes.byteLength <= PROGRAM_HEADER_BYTES || bytes.byteLength > MAX_PROGRAM_BYTES) return undefined;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const epoch = view.getUint32(4), sequence = view.getBigInt64(8);
-  if (view.getUint32(0) !== PROGRAM_FORMAT || epoch === 0 || sequence < 0n || view.getBigInt64(24) < view.getBigInt64(16)) return undefined;
-  return { epoch, sequence };
+  delivery: ProgramDelivery;
+  /** Spreads the speakers' bundles over the slots, so that they do not all leave at once. */
+  stagger: bigint;
+  /** The first slot not sent yet, in the epoch being sent. */
+  next: { epoch: number; sequence: bigint } | undefined;
 }
 
 /** The latest frames of one epoch, for repairs. */
@@ -74,9 +77,16 @@ export class HeldFrames {
     return this.#frames.get(sequence);
   }
 
+  get newest(): bigint { return this.#newest; }
+
   /** The frames from `sequence` on, in order. */
   from(sequence: bigint): Uint8Array[] {
-    return [...this.#frames].filter(([held]) => held >= sequence).sort(([a], [b]) => (a < b ? -1 : 1)).map(([, frame]) => frame);
+    const frames: Uint8Array[] = [], oldest = this.#newest - BigInt(HELD_FRAMES) + 1n;
+    for (let s = sequence > oldest ? sequence : oldest; s <= this.#newest; s++) {
+      const frame = this.#frames.get(s);
+      if (frame) frames.push(frame);
+    }
+    return frames;
   }
 }
 
@@ -93,6 +103,7 @@ export class DatagramRelay {
   readonly #byToken = new Map<string, SpeakerPath>();
   readonly #byPeer = new Map<string, SpeakerPath>();
   readonly #secret = randomBytes(32);
+  #registered = 0n;
   repairedFrames = 0;
 
   constructor(options: DatagramRelayOptions) {
@@ -110,7 +121,10 @@ export class DatagramRelay {
   register(peerId: string): string {
     this.unregister(peerId);
     const token = randomBytes(TOKEN_BYTES).toString('hex');
-    const path: SpeakerPath = { peerId, token, active: undefined, repairs: REPAIRS_PER_SECOND, repairsAt: this.#options.now() };
+    const path: SpeakerPath = {
+      peerId, token, active: undefined, repairs: REPAIRS_PER_SECOND, repairsAt: this.#options.now(),
+      delivery: { framesPerDatagram: 1 }, stagger: this.#registered++, next: undefined,
+    };
     this.#byToken.set(token, path);
     this.#byPeer.set(peerId, path);
     return token;
@@ -121,6 +135,46 @@ export class DatagramRelay {
     if (!path) return;
     this.#byPeer.delete(peerId);
     this.#byToken.delete(path.token);
+  }
+
+  /** Changes how a speaker gets the program from the next frame on. */
+  deliver(peerId: string, delivery: ProgramDelivery): void {
+    const path = this.#byPeer.get(peerId);
+    if (path) path.delivery = delivery;
+  }
+
+  framesPerDatagram(peerId: string): number {
+    return this.#byPeer.get(peerId)?.delivery.framesPerDatagram ?? 1;
+  }
+
+  /**
+   * What to send a speaker now that the newest frame is held, over its path or its connection. Speakers that are due
+   * the same frames share one set of bytes through `made`, which lives as long as one frame is sent on.
+   */
+  due(peerId: string, held: HeldFrames, made: Map<string, Uint8Array[]>): Uint8Array[] {
+    const path = this.#byPeer.get(peerId), { newest, epoch } = held;
+    if (!path) return [held.frame(newest)!];
+    // Without a path the whole program goes over the connection.
+    const half = this.pathOf(peerId) && path.delivery.half, frames = BigInt(path.delivery.framesPerDatagram);
+    const stagger = half === undefined ? path.stagger : 0n;
+    if ((newest + stagger) % frames !== frames - 1n) return [];
+    const from = path.next?.epoch === epoch ? path.next.sequence : newest - frames + 1n;
+    path.next = { epoch, sequence: newest + 1n };
+    const key = `${from} ${frames} ${half}`;
+    let datagrams = made.get(key);
+    if (!datagrams) {
+      const all = held.from(from);
+      const due = half === undefined ? all : all.filter((frame) => (programFrame(frame)!.sequence / HALF_SLOTS) % 2n === BigInt(half));
+      made.set(key, datagrams = frames > 1n ? bundleFrames(due) : due);
+    }
+    return datagrams;
+  }
+
+  /** The held frames from `sequence` on, for a speaker whose path died. The frames after them follow as they come. */
+  resume(peerId: string, held: HeldFrames, sequence: bigint): Uint8Array[] {
+    const path = this.#byPeer.get(peerId), frames = held.from(sequence);
+    if (path) path.next = { epoch: held.epoch, sequence: held.newest + 1n };
+    return this.framesPerDatagram(peerId) > 1 ? bundleFrames(frames) : frames;
   }
 
   /** Where to send a speaker's program, or undefined while it has no live path. */
@@ -171,13 +225,15 @@ export class DatagramRelay {
     path.repairs = Math.min(REPAIRS_PER_SECOND, path.repairs + ((receivedAt - path.repairsAt) * REPAIRS_PER_SECOND) / 1e9);
     path.repairsAt = receivedAt;
     const first = view.getBigInt64(24), missing = view.getBigUint64(32);
+    const frames: Uint8Array[] = [];
     for (let slot = 0n; slot < BigInt(REPAIR_SLOTS) && path.repairs >= 1; slot++) {
       const frame = (missing >> slot) & 1n ? held.frame(first + slot) : undefined;
       if (!frame) continue;
       path.repairs--;
-      this.repairedFrames++;
-      this.#options.send(frame, to);
+      frames.push(frame);
     }
+    this.repairedFrames += frames.length;
+    for (const bytes of path.delivery.framesPerDatagram > 1 ? bundleFrames(frames) : frames) this.#options.send(bytes, to);
   }
 
   /** Never zero, which is what a speaker sends before it has one. */

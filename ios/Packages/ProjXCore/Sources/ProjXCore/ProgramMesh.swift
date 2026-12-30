@@ -78,7 +78,7 @@ public struct ProgramMesh: Sendable {
     @discardableResult
     public mutating func sendRepair(
         sequence: Int64, to linkID: String, nowLocalNanos: Int64, sendBeforeLocalNanos: Int64,
-        enqueue: (Data) -> Bool
+        afterNanos: Int64 = ProgramRelayBuffer.repairAfterNanos, enqueue: (Data) -> Bool
     ) -> Bool {
         guard let link = links[linkID], let snapshot = link.snapshot,
               link.attempts.packet(at: sequence) == nil, snapshot.map.has(sequence) == false
@@ -86,7 +86,7 @@ public struct ProgramMesh: Sendable {
         let age = nowLocalNanos.subtractingReportingOverflow(snapshot.receivedLocalNanos)
         guard !age.overflow, (0...Self.maxHaveMapAgeNanos).contains(age.partialValue),
               let packet = relay.repairDatagram(sequence: sequence, nowLocalNanos: nowLocalNanos,
-                                               sendBeforeLocalNanos: sendBeforeLocalNanos),
+                                               sendBeforeLocalNanos: sendBeforeLocalNanos, afterNanos: afterNanos),
               enqueue(packet)
         else { return false }
         _ = links[linkID]?.attempts.offer(sequence: sequence, packet: true)

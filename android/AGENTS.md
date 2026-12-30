@@ -129,7 +129,11 @@ WebView configuration and the bridge endpoint.
 
 ### [`app/src/main/java/com/projx/app/PartyConnection.kt`](app/src/main/java/com/projx/app/PartyConnection.kt)
 
-`PartyConnection` connects a debug build to a party's LAN helper ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) and plays its program. `PartyLink` decides what to send. This class owns the two sockets and the playback worker: one thread for decisions, and one reading thread per socket that also dates what arrives. It joins again 2 s after losing the connection. No automated tests. The iOS file also runs in the simulator's [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
+`PartyConnection` connects a debug build to a party's LAN helper ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) and plays its program. `PartyLink` decides what to send. This class owns the two sockets and the playback worker: one thread for decisions, and one reading thread per socket that also dates what arrives. It joins again 2 s after losing the connection. It takes an optional `NeighbourRadio`, which the app does not give it yet. No automated tests. The iOS file also runs in the simulator's [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
+
+### [`app/src/main/java/com/projx/app/NeighbourRadio.kt`](app/src/main/java/com/projx/app/NeighbourRadio.kt)
+
+The interface a Bluetooth adapter has to implement for `PartyConnection`: start, stop, send a whole message, and say how many bytes a link takes now. It reports links and messages as `NeighbourEvent`. No adapter exists; the iOS twin runs over a simulated link in the transport experiment.
 
 ### [`app/src/main/java/com/projx/app/ProgramPlaybackWorker.kt`](app/src/main/java/com/projx/app/ProgramPlaybackWorker.kt)
 
@@ -196,9 +200,17 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 `ProgramTransport` is the speaker's side of the datagram path ([§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)): probes, cookies, whether the path is open, the fallback after half a second of silence, and the repair requests of `ProgramRepair`, which also gives each slot's repair deadline. No sockets: it takes and returns bytes. [`ProgramTransportTest.kt`](core/src/test/kotlin/com/projx/core/ProgramTransportTest.kt) runs the [wire](../docs/datagram-path-vectors.tsv) and [repair](../docs/program-repair-vectors.tsv) vectors.
 
+### [`core/src/main/kotlin/com/projx/core/ProgramBundle.kt`](core/src/main/kotlin/com/projx/core/ProgramBundle.kt)
+
+Unpacks a bundle into its original program datagrams, and packs consecutive ones for a neighbour ([§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)). `ProgramArrival` is one frame with its sequence and the time it counts as received. `ProgramTransportTest.kt` runs the [shared vectors](../docs/program-bundle-vectors.tsv).
+
+### [`core/src/main/kotlin/com/projx/core/NeighbourExchange.kt`](core/src/main/kotlin/com/projx/core/NeighbourExchange.kt)
+
+Trades program frames with Bluetooth neighbours ([§10.9](../docs/PROTOCOL.md#109-sharing-the-stream-with-a-neighbour--implemented-in-the-cores-no-bluetooth-radio-yet)): standings and have-maps, pairing, the two halves, and frames for a neighbour that is cut off. No radio: it takes and returns bytes for each neighbour, and the caller says how much a link takes. [`NeighbourExchangeTest.kt`](core/src/test/kotlin/com/projx/core/NeighbourExchangeTest.kt) runs the [standing vectors](../docs/neighbour-standing-vectors.tsv) and pairs, third parties, lost links and slow links in memory.
+
 ### [`core/src/main/kotlin/com/projx/core/PartyLink.kt`](core/src/main/kotlin/com/projx/core/PartyLink.kt)
 
-`PartyLink` joins `SpeakerSession`, `ProgramTransport` and the delivery reports of §10.2 into one party connection. Give it what arrives and call `tick` every few milliseconds, then perform the effects it returns: send a control message, open datagrams, send a datagram, play a frame. `snapshot` builds the bridge's `joined` object. Tests: [`PartyLinkTest.kt`](core/src/test/kotlin/com/projx/core/PartyLinkTest.kt).
+`PartyLink` joins `SpeakerSession`, `ProgramTransport` and the delivery reports of §10.2 into one party connection. Give it what arrives and call `tick` every few milliseconds, then perform the effects it returns: send a control message, open datagrams, send a datagram, play a frame, send a message to a neighbour. It also chooses the bundle size from the slack between plan and delivery, and starts and ends sharing. `snapshot` builds the bridge's `joined` object. Tests: [`PartyLinkTest.kt`](core/src/test/kotlin/com/projx/core/PartyLinkTest.kt).
 
 ### [`core/src/main/kotlin/com/projx/core/HelperLink.kt`](core/src/main/kotlin/com/projx/core/HelperLink.kt)
 
@@ -355,7 +367,7 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from `android/`. `local.properties` must contain `sdk.dir`; Android Studio writes it. Use a Gradle JDK of 17 or newer; from a terminal, `JAVA_HOME` can point at Android Studio's bundled runtime (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
 
 ```sh
-./gradlew :core:test          # JVM unit tests (verified 2026-12-30: 151 tests, the playback trial skipped)
+./gradlew :core:test          # JVM unit tests (verified 2026-12-30: 165 tests, of which the playback trial is skipped)
 ./gradlew :app:assembleDebug  # APK with assets/www/ (verified 2026-09-27; release also assembles)
 ./gradlew :app:installDebug   # needs a device or emulator (verified 2026-12-30 on the Pixel_10_Pro AVD, Android 17)
 ./gradlew :app:lintDebug      # Android lint (first run 2026-09-26: 11 warnings, no errors)
@@ -405,7 +417,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 2. **The helper client.** `PartyConnection` does it in debug builds ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)). Release builds need discovery (step 1), the network permissions and the app lifecycle: reset the clock on wake, and keep playing in the background.
 3. **Playback on phones.** The program arrives and plays through [§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds) on this Mac, the iOS Simulator and the Android emulator. Run it on phones over real Wi-Fi. Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); on the LAN they are UDP (§10.8). The transport over the internet is an open decision (root Known Gaps), and any library needs approval.
-5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate BLE L2CAP connection-oriented channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) when the feature starts, and measure relay lifetime with a foreground service. Add feeder election and the DJ laptop's booth seed after validating repairs.
+5. **The Bluetooth mesh (§10.4).** Implement `NeighbourRadio` with party-scoped links: the exchange behind it ([§10.9](../docs/PROTOCOL.md#109-sharing-the-stream-with-a-neighbour--implemented-in-the-cores-no-bluetooth-radio-yet)) runs over simulated ones. Then measure inventory cadence, repair deadlines and hop limits. Evaluate BLE L2CAP connection-oriented channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` (API 31+) when the feature starts, and measure relay lifetime with a foreground service. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** Espresso or UI Automator tests that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the insets fixed by hand: the page below the status bar and the code field above the keyboard.
 8. **Android specifics.** Guard the web message listener with an `if (!WebViewFeature.isFeatureSupported(…))` so lint sees it; replace `allowBackup` with `dataExtractionRules` (no data is backed up: nothing is persisted); read the simulator link in `onNewIntent` too; report the output route's kind (`AudioDeviceInfo` type: Bluetooth A2DP/LE, line, USB) for the output check, since guests plug in every kind of loudspeaker (the simulator's garden); `INTERNET` moves to the main manifest with the helper client; a foreground service with the `mediaPlayback` type for playback.

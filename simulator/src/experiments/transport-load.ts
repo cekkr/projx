@@ -2,32 +2,46 @@
 // while its planner solves again and again. The helper runs on the caller's thread, the party on another, so what the
 // frames wait for is the helper. Both read the same monotonic clock.
 import { createSocket, type Socket } from 'node:dgram';
+import { performance } from 'node:perf_hooks';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { createHelperServer } from 'projx-node-helper/app';
 import { DEFAULT_CONFIG } from 'projx-node-helper/config';
+import { programFrame, programFrames } from 'projx-node-helper/program';
 import { mulberry32 } from '../world/random.ts';
 
 const SETTLE_FRAMES = 100, FRAME_BYTES = 160, NEIGHBOURS = 8;
 const HEAD = '4f707573486561640101380180bb0000000000';
 
 export interface Load {
-  /** From when each frame was due to when each speaker had it. */
+  /** From when each datagram's last frame was due to when each speaker had it. */
   latenessMs: number[];
+  /** Program frames the speakers had, all together. */
+  frames: number;
+  /** To all speakers together, with IP and UDP headers. */
+  datagramsPerSecond: number;
+  mbps: number;
+  /** The share of its time the helper's thread worked while it sent the program. */
+  busy: number;
   /** Plan versions the DJ saw. */
   solves: number;
   datagramPeers: number;
 }
 
-export async function loadHelper(speakers: number, plannerThread: boolean, frames = 600): Promise<Load> {
+export async function loadHelper(speakers: number, plannerThread: boolean, frames = 600, framesPerDatagram = 1): Promise<Load> {
   const helper = createHelperServer({
     ...DEFAULT_CONFIG, port: 0, maxPeersPerSession: speakers + 1,
     ...(plannerThread ? { plannerWorker: new URL(import.meta.resolve('projx-node-helper/planner-worker')) } : {}),
   });
   const { port } = await helper.listen();
-  const party = new Worker(new URL(import.meta.url), { workerData: { port, speakers, frames } });
+  const party = new Worker(new URL(import.meta.url), { workerData: { port, speakers, frames, framesPerDatagram } });
   try {
     return await new Promise<Load>((resolve, reject) => {
-      party.on('message', resolve);
+      let start = performance.eventLoopUtilization(), busy = 0;
+      party.on('message', (message: 'start' | 'stop' | Omit<Load, 'busy'>) => {
+        if (message === 'start') start = performance.eventLoopUtilization();
+        else if (message === 'stop') busy = performance.eventLoopUtilization(start).utilization;
+        else resolve({ ...message, busy });
+      });
       party.on('error', reject);
     });
   } finally {
@@ -50,7 +64,7 @@ async function connect(port: number, onMessage: (message: Message, send: (messag
   return socket;
 }
 
-async function party(port: number, count: number, frames: number): Promise<Load> {
+async function party(port: number, count: number, frames: number, framesPerDatagram: number): Promise<Omit<Load, 'busy'>> {
   const random = mulberry32(count);
   const bands = [true, true, true, true, true, true];
   const versions = new Set<number>();
@@ -68,6 +82,7 @@ async function party(port: number, count: number, frames: number): Promise<Load>
 
   const now = () => Number(process.hrtime.bigint() / 1_000n) / 1_000;
   const latenessMs: number[] = [];
+  let datagrams = 0, bytesSent = 0, framesHeard = 0;
   // Speakers 12 m apart on a square, its middle 150 m from the PA, hear the PA and their nearest neighbours.
   const side = Math.ceil(Math.sqrt(count));
   const places = Array.from({ length: count }, (_, i) => [150 + ((i % side) - side / 2) * 12 + 4 * random(), (Math.floor(i / side) - side / 2) * 12 + 4 * random()] as const);
@@ -90,6 +105,7 @@ async function party(port: number, count: number, frames: number): Promise<Load>
     }
     if (message.type !== 'session.joined') return;
     ids[i] = message.peerId as string;
+    if (framesPerDatagram > 1) send({ type: 'program.delivery', framesPerDatagram });
     const { port: datagramPort, token } = message.datagrams as { port: number; token: string };
     const socket = createSocket({ type: 'udp4', recvBufferSize: 1 << 20 });
     sockets.push(socket);
@@ -106,8 +122,12 @@ async function party(port: number, count: number, frames: number): Promise<Load>
         const next = bytes.readBigUInt64BE(28);
         if (next !== cookie) probe(cookie = next);
       } else if (bytes.length > 36) {
-        const sequence = Number(bytes.readBigInt64BE(8));
-        if (sequence >= SETTLE_FRAMES) latenessMs.push(now() - firstAt - 10 * sequence);
+        const packed = programFrames(bytes), sequence = Number(programFrame(packed.at(-1)!)!.sequence);
+        if (sequence < SETTLE_FRAMES) return;
+        latenessMs.push(now() - firstAt - 10 * sequence);
+        framesHeard += packed.length;
+        datagrams++;
+        bytesSent += bytes.length + 28;
       }
     });
     probe(0n);
@@ -117,6 +137,7 @@ async function party(port: number, count: number, frames: number): Promise<Load>
   for (const [i, socket] of speakers.entries()) socket.send(JSON.stringify({ v: 0, ...report(i) }));
   await wait(300);
 
+  parentPort!.postMessage('start');
   firstAt = now();
   for (let sequence = 0; sequence < frames; sequence++) {
     while (now() < firstAt + 10 * sequence) await wait(1);
@@ -130,10 +151,12 @@ async function party(port: number, count: number, frames: number): Promise<Load>
     // Every 200 ms another speaker measures the PA again, up to 1 ms off, so the planner keeps solving.
     if (sequence % 20 === 0) speakers[(sequence / 20) % count]!.send(JSON.stringify({ v: 0, ...report((sequence / 20) % count) }));
   }
+  parentPort!.postMessage('stop');
   // A held-back frame may still be on its way.
   await wait(3_000);
   const { datagramPeers } = await (await fetch(`http://127.0.0.1:${port}/health`)).json() as { datagramPeers: number };
-  return { latenessMs, solves: versions.size, datagramPeers };
+  const seconds = (frames - SETTLE_FRAMES) / 100;
+  return { latenessMs, frames: framesHeard, datagramsPerSecond: datagrams / seconds, mbps: bytesSent * 8e-6 / seconds, solves: versions.size, datagramPeers };
 }
 
 function wait(ms: number): Promise<void> {
@@ -141,6 +164,6 @@ function wait(ms: number): Promise<void> {
 }
 
 if (!isMainThread && workerData && typeof workerData === 'object' && 'speakers' in workerData) {
-  const { port, speakers, frames } = workerData as { port: number; speakers: number; frames: number };
-  parentPort!.postMessage(await party(port, speakers, frames));
+  const { port, speakers, frames, framesPerDatagram } = workerData as { port: number; speakers: number; frames: number; framesPerDatagram: number };
+  parentPort!.postMessage(await party(port, speakers, frames, framesPerDatagram));
 }

@@ -6,13 +6,23 @@ public struct DatagramOffer: Sendable, Equatable {
 
     public let port: UInt16
     public let token: Data
+    /// Whether the helper takes `program.delivery`.
+    public let bundles: Bool
 
     static func parse(_ value: Any?) -> Self? {
         guard let fields = value as? [String: Any], let port = SpeakerPlan.integer(fields["port"]).flatMap(UInt16.init(exactly:)), port > 0,
               let hex = fields["token"] as? String, hex.wholeMatch(of: /[0-9a-f]{32}/) != nil else { return nil }
         let digits = hex.utf8.map { $0 <= 0x39 ? $0 - 0x30 : $0 - 0x61 + 10 }
-        return Self(port: port, token: Data(stride(from: 0, to: digits.count, by: 2).map { digits[$0] << 4 | digits[$0 + 1] }))
+        return Self(port: port, token: Data(stride(from: 0, to: digits.count, by: 2).map { digits[$0] << 4 | digits[$0 + 1] }), bundles: fields["bundles"] as? Bool == true)
     }
+}
+
+/// A program frame, and when it was here. A frame that waited at the helper for its bundle to fill is dated as if it
+/// had been sent at once, because the speaker can have that at any time (§10.8).
+public struct ProgramArrival: Sendable, Equatable {
+    public let frame: Data
+    public let sequence: Int64
+    public let atNanos: Int64
 }
 
 /// The speaker's end of the program's datagram path (`docs/PROTOCOL.md` §10.8): probes that keep the path open and
@@ -21,7 +31,7 @@ public struct DatagramOffer: Sendable, Equatable {
 public struct ProgramTransport: Sendable {
     public enum Event: Sendable, Equatable {
         case clock(ClockSample)
-        case program(Data)
+        case program([ProgramArrival])
     }
 
     /// `from` is the first slot still wanted, once any was received.
@@ -40,6 +50,8 @@ public struct ProgramTransport: Sendable {
     static let probeNanos: Int64 = 250_000_000
     /// Two probes go unanswered and no frame comes for this long: the path is gone.
     static let silenceNanos: Int64 = 500_000_000
+    private static let minStallNanos: Int64 = 100_000_000
+    private static let stallMarginNanos: Int64 = 40_000_000
     private static let maxPendingProbes = 8
 
     private struct Probe: Sendable {
@@ -55,6 +67,7 @@ public struct ProgramTransport: Sendable {
     private var pending: [Probe] = []
     private var lastConfirmed: Int64?
     private var lastHeard: Int64 = 0
+    private var lastFromHelper: Int64?
     private var roundTripNanos: Int64 = 0
     private var epoch: UInt32?
     private var repair = ProgramRepair()
@@ -91,9 +104,10 @@ public struct ProgramTransport: Sendable {
     /// Takes a datagram from the helper. Anything else is ignored.
     public mutating func receive(_ datagram: Data, atNanos now: Int64) -> Event? {
         if let reply = Self.parseReply(datagram) { return receiveReply(reply, atNanos: now) }
-        guard receiveProgram(datagram, atNanos: now) else { return nil }
+        let arrivals = receiveProgram(datagram, atNanos: now)
+        guard !arrivals.isEmpty else { return nil }
         lastHeard = now
-        return .program(datagram)
+        return .program(arrivals)
     }
 
     /// Gives up on an open path that went silent. The caller then asks for the program over the control connection,
@@ -105,17 +119,37 @@ public struct ProgramTransport: Sendable {
         return Fallback(from: repair.firstWanted)
     }
 
-    /// Takes a program frame that came over either connection. False when it is not of the announced epoch.
-    @discardableResult
-    public mutating func receiveProgram(_ datagram: Data, atNanos now: Int64) -> Bool {
-        guard let frame = ProgramDatagram.parse(datagram), frame.epoch == epoch else { return false }
-        repair.receive(sequence: frame.sequence, captureReferenceNanos: frame.captureReferenceNanos, atNanos: now)
-        return true
+    /// Whether the helper has been quiet, on both connections, for as long as two lost datagrams would explain.
+    func isStalled(atNanos now: Int64, datagramNanos: Int64) -> Bool {
+        lastFromHelper.map { now - $0 > max(Self.minStallNanos, 2 * datagramNanos + Self.stallMarginNanos) } ?? false
     }
 
+    /// Takes the program frames of a datagram or bundle that came from the helper, over either connection. Those of
+    /// another epoch than the announced one are left out.
+    public mutating func receiveProgram(_ datagram: Data, atNanos now: Int64) -> [ProgramArrival] {
+        let packets = ProgramBundle.unpack(datagram).compactMap { data in ProgramDatagram.parse(data).map { (data, $0) } }
+        guard let last = packets.last?.1.sequence, packets[0].1.epoch == epoch else { return [] }
+        lastFromHelper = now
+        return packets.map { data, packet in
+            // A repaired frame did not wait.
+            let waited = repair.isMissing(packet.sequence) ? 0 : (last - packet.sequence) * DeliveryWindowEstimator.frameDurationNanos
+            repair.receive(sequence: packet.sequence, captureReferenceNanos: packet.captureReferenceNanos, atNanos: now)
+            return ProgramArrival(frame: data, sequence: packet.sequence, atNanos: now - waited)
+        }
+    }
+
+    /// Takes a frame a neighbour brought (§10.9).
+    mutating func receiveFromNeighbour(_ packet: ProgramDatagram, atNanos now: Int64) {
+        guard packet.epoch == epoch else { return }
+        repair.receive(sequence: packet.sequence, captureReferenceNanos: packet.captureReferenceNanos, atNanos: now)
+    }
+
+    var lateNeighbourSlots: Int { repair.lateNeighbourSlots }
+
     /// The next request for missing frames, while the path is open. Call again until it returns nil.
-    public mutating func repairRequest(atNanos now: Int64) -> Data? {
-        guard isActive(atNanos: now), let epoch, let request = repair.request(atNanos: now, roundTripNanos: roundTripNanos) else { return nil }
+    public mutating func repairRequest(atNanos now: Int64, fromNeighbour: (Int64) -> Bool = { _ in false }) -> Data? {
+        guard isActive(atNanos: now), let epoch,
+              let request = repair.request(atNanos: now, roundTripNanos: roundTripNanos, fromNeighbour: fromNeighbour) else { return nil }
         return Self.encodeRepair(token: token, epoch: epoch, firstSequence: request.firstSequence, missing: request.missing)
     }
 
@@ -139,6 +173,7 @@ public struct ProgramTransport: Sendable {
         }
         roundTripNanos = sample.roundTripNanos
         lastHeard = now
+        lastFromHelper = now
         return .clock(sample)
     }
 

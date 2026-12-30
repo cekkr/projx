@@ -130,6 +130,12 @@ public struct SpeakerSession: Sendable {
         return message
     }
 
+    func programDelivery(framesPerDatagram: Int, half: Int64?) -> [String: Any] {
+        var message: [String: Any] = ["v": Self.protocolVersion, "type": "program.delivery", "framesPerDatagram": framesPerDatagram]
+        if let half { message["half"] = half }
+        return message
+    }
+
     public mutating func leave() -> [String: Any]? {
         let joined = phase == .joined
         disconnect()

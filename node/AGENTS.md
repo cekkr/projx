@@ -75,7 +75,7 @@ Fixed in `DEFAULT_CONFIG` (not environment-configurable):
 
 ### [`package.json`](package.json)
 
-`projx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, `./spatial`, and `./planner-worker` (the worker's script), pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
+`projx-node-helper` `0.1.0` (the version is reported by `/health`). `"type": "module"`, engines `node >=24`. `exports`: `./app`, `./config`, `./protocol`, `./spatial`, `./program` (the program's wire formats), and `./planner-worker` (the worker's script), pointing at the `.ts` sources. Consumers run them through Node type stripping (tests) or bundle them with esbuild (dj-app).
 
 - **Scripts:** `start`, `dev` (`--watch`), `test`, `typecheck` (`tsc --noEmit`, TypeScript 7), and `check` (typecheck + test).
 - **Dependencies:** `ws`. **Dev dependencies:** `typescript`, `@types/node@24`, `@types/ws`.
@@ -129,6 +129,7 @@ Process entry.
   - `relay`: a speaker may address only `"host"` or the host id. The host may address `"all"` or a speaker id; otherwise `unknown_peer`.
   - `program.stream` requires the host and a strictly increasing epoch in either planner mode. It publishes the current configuration to speakers and replays it immediately after `session.joined`.
   - `fanOutAudio`: binary frames from the host only. A frame of the announced program goes by datagram to every speaker with an open path. The others get it over their connection, skipping speakers above `maxBufferedBytes` (counted in `droppedFrames`).
+  - `program.delivery`: passes the speaker's choice of bundle size and half to `DatagramRelay`. A repair sent over the connection is bundled too.
   - `program.fallback`: closes the sender's path and sends it the held frames over its connection.
   - `leave`: when the host leaves, remaining members get `session.closed`. Otherwise `session.peers` is re-broadcast.
   - Heartbeat interval: ping/pong liveness; `unref()`'d and cleared on WebSocket server close.
@@ -141,9 +142,14 @@ Process entry.
 The datagram path of [`PROTOCOL.md` §10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds). No sockets: `app.ts` passes datagrams in and a send function.
 
 - `DatagramRelay`: tokens, cookies (an HMAC of token and address, keyed per process), open paths, clock-probe replies, and repairs within each speaker's budget.
-- `HeldFrames`: the last 300 frames of the announced epoch.
+- `HeldFrames`: the last 300 frames of the announced epoch. A late or repeated frame from the host is held for repairs and not sent on.
+- `deliver`: what a speaker asked for with `program.delivery`, the frames in a datagram and the half it takes (§10.9). Speakers with single frames are served first, and the others' bundles are spread over the slots.
 - **Common mistakes:** answering a datagram whose token is unknown, or sending the program to an address that has not returned its cookie. Either lets a stranger aim traffic at someone else.
-- **Tests:** [`test/datagrams.test.ts`](test/datagrams.test.ts) runs the [shared wire vectors](../docs/datagram-path-vectors.tsv) and the path end to end: opening, moving, expiry, fallback, repair and its budget, and the planner worker with a crash and replacement.
+- **Tests:** [`test/datagrams.test.ts`](test/datagrams.test.ts) runs the [shared wire vectors](../docs/datagram-path-vectors.tsv) and the path end to end: opening, moving, expiry, fallback, repair and its budget, and the planner worker with a crash and replacement. It also runs the [bundle vectors](../docs/program-bundle-vectors.tsv) and checks bundles, halves and their repairs.
+
+### [`src/program.ts`](src/program.ts)
+
+The bytes of a program datagram and of a bundle (§10.8), pure. `bundleFrames` packs consecutive frames, and `programFrames` unpacks either format into the original datagrams, or into none when anything is malformed. Tested in [`test/datagrams.test.ts`](test/datagrams.test.ts).
 
 ### [`src/planning.ts`](src/planning.ts) and [`src/planner-worker.ts`](src/planner-worker.ts)
 
@@ -265,7 +271,7 @@ Cloud deployment (not yet verified): install production dependencies for this wo
 - No authentication or session secrets: anyone who knows a session code can join. Add tokens before any public deployment.
 - No rate limiting or connection caps per IP address.
 - No TLS in-process (use a proxy). No mDNS/Bonjour advertisement for LAN mode.
-- The program's datagrams are not encrypted, and every speaker gets its own copy ([`PROTOCOL.md` §10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)). A cloud helper needs an encrypted transport. Nothing was measured on real Wi-Fi.
+- The program's datagrams are not encrypted, and every speaker gets its own copy, or its own half when it shares with a neighbour ([`PROTOCOL.md` §10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)). A cloud helper needs an encrypted transport. Nothing was measured on real Wi-Fi.
 - Embedded LAN sessions use the DJ clock. Cloud timing authority and scheduling plan activation remain open ([`PROTOCOL.md` §5](../docs/PROTOCOL.md#5-connection-modes)).
 - The planner's cost grows with members and observations (at most 32 per report). The simulator's countryside (400 members, about 2 400 microphone points) solves in about 4 s over about 300 passes, after three changes made for it: microphone points eliminated before the windows are enforced (the cold solver needed over ten minutes: thousands of cold conjugate-gradient solves of 1 800 unknowns, one per pinned speaker), warm starts, and separate conflicts lowered in parallel. The simulator's plain (502 members within 1 km) takes about 10 s per plan; level regulation adds well under a second (with and without it the countryside plans in about 4 s). There is no per-session CPU budget yet.
 - Sessions do not survive a helper restart, and there is no horizontal scaling: one process holds all sessions.

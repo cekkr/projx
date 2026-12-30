@@ -92,7 +92,7 @@ struct WebAppView: UIViewRepresentable {
 
         init(simulator: SimulatorLink?, helper: HelperLink?) {
             self.simulator = simulator
-            party = helper.map(PartyConnection.init)
+            party = helper.map { PartyConnection(helper: $0) }
             super.init()
             if let party, let code = helper?.sessionCode {
                 // A speaker is left alone on its stand.

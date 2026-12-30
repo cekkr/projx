@@ -485,11 +485,11 @@ Program delivery (PROTOCOL §10), pure and seeded.
 ### Transport experiment files
 
 - [`TRANSPORT_EXPERIMENTS.md`](TRANSPORT_EXPERIMENTS.md): curated by hand from runs. Update it after changing the helper's sending path, the phones' `PartyLink` or `ProgramTransport`, or the clock estimator.
-- [`src/experiments/transport.ts`](src/experiments/transport.ts): `FaultyLink`, a seeded proxy in front of one phone's control and datagram paths, `PHONES`, and `ProgramHost`, a minimal DJ. Its `Schedule` places work to a fraction of a millisecond, because `setTimeout` alone biased the phones' clocks by 0.5 ms.
-- [`src/experiments/transport-main.ts`](src/experiments/transport-main.ts): the entry point. `--music` plays five phones (macOS), `--load` loads the helper, and `--serve` hosts a party for the debug apps.
+- [`src/experiments/transport.ts`](src/experiments/transport.ts): `FaultyLink`, a seeded proxy in front of one phone's control and datagram paths, `PHONES`, and `ProgramHost`, a minimal DJ. `BluetoothLink` is a simulated link between two phones with a rate, connection events, messages sent again and an outage, and `MIXED` the ten phones of `--mixed`. Its `Schedule` places work to a fraction of a millisecond, because `setTimeout` alone biased the phones' clocks by 0.5 ms.
+- [`src/experiments/transport-main.ts`](src/experiments/transport-main.ts): the entry point. `--music` plays five phones (macOS), `--mixed` ten with an internet-like network and Bluetooth pairs, `--single` refuses bundles, `--load` loads the helper with single and bundled frames, and `--serve` hosts a party for the debug apps.
 - [`src/experiments/transport-load.ts`](src/experiments/transport-load.ts): one helper and up to 250 datagram speakers on another thread, with the planner solving throughout.
-- `Party.swift` in [`playback-trial`](src/experiments/playback-trial) runs the iOS app's `PartyConnection` on this Mac, muted, and records what it plays.
-- [`test/transport.test.ts`](test/transport.test.ts): a clean, a blocked and a lossy link, and a small load run.
+- `Party.swift` in [`playback-trial`](src/experiments/playback-trial) runs the iOS app's `PartyConnection` on this Mac, muted, and records what it plays. `SimulatedRadio.swift` connects its `NeighbourRadio` to the `BluetoothLink`.
+- [`test/transport.test.ts`](test/transport.test.ts): a clean, a blocked and a lossy link, the Bluetooth link's rate and outage, and small load runs with and without bundles.
 
 ### Host sides experiment files
 
@@ -622,7 +622,7 @@ npm run experiment:passive-calibration -w projx-simulator -- --music ~/Music/tra
 npm run experiment:moving-car -w projx-simulator  # 100 km/h direct-path trial, optionally -- --music <file> --out <new.wav>
 npm run experiment:channels -w projx-simulator # stereo and surround across three scenes: CHANNEL_EXPERIMENTS.md (about 20 s)
 npm run experiment:playback -w projx-simulator -- --music ~/Music/track.mp3 [--live] [--kotlin]   # PLAYBACK_EXPERIMENTS.md, macOS (about 4 min)
-npm run experiment:transport -w projx-simulator -- --music ~/Music/track.mp3   # TRANSPORT_EXPERIMENTS.md, macOS (about 1 min); or --load; or with --serve 120
+npm run experiment:transport -w projx-simulator -- --music ~/Music/track.mp3   # TRANSPORT_EXPERIMENTS.md, macOS (1 to 1.5 min); with --mixed for Bluetooth pairs; or --load; or with --serve 120
 npm run experiment:host-sides -w projx-simulator -- --music ~/Music/track.mp3   # HOST_SIDES_EXPERIMENTS.md, macOS (about 75 s)
 npm run experiment:relay-dominance -w projx-simulator # fixed leaders and edge echo guard on three seeded scenes
 npm run experiment:optimization -w projx-simulator # joint delay/level/transport sweeps; OPTIMIZATION_EXPERIMENTS.md

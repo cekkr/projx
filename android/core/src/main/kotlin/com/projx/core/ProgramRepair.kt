@@ -14,6 +14,10 @@ class ProgramRepair {
         private set
     private var newestCapture = 0L
 
+    /** How often a neighbour did not bring a slot in time and the helper was asked for it. */
+    internal var lateNeighbourSlots = 0
+        private set
+
     fun receive(sequence: Long, captureReferenceNanos: Long, atNanos: Long) {
         val last = newestSequence
         if (last != null && sequence <= last) {
@@ -32,18 +36,25 @@ class ProgramRepair {
     val firstWanted: Long?
         get() = missing.keys.firstOrNull() ?: newestSequence?.takeIf { it != Long.MAX_VALUE }?.plus(1)
 
-    /** The next request due, as its first slot and a bitmap from it. Ask again until it returns null. */
-    fun request(atNanos: Long, roundTripNanos: Long): Request? {
+    internal fun isMissing(sequence: Long): Boolean = sequence in missing
+
+    /**
+     * The next request due, as its first slot and a bitmap from it. Ask again until it returns null. [fromNeighbour]
+     * tells which slots a neighbour is bringing.
+     */
+    fun request(atNanos: Long, roundTripNanos: Long, fromNeighbour: (Long) -> Boolean = { false }): Request? {
         val retry = maxOf(MIN_RETRY_NANOS, roundTripNanos + roundTripNanos / 2)
-        val due = missing.filterValues { gap ->
+        val due = missing.filter { (slot, gap) ->
             val asked = gap.asked
-            if (asked == null) atNanos - gap.noticed >= REORDER_NANOS else gap.requests < MAX_REQUESTS && atNanos - asked >= retry
+            if (asked == null) atNanos - gap.noticed >= (if (fromNeighbour(slot)) NEIGHBOUR_NANOS else REORDER_NANOS)
+            else gap.requests < MAX_REQUESTS && atNanos - asked >= retry
         }
         val first = due.keys.minOrNull() ?: return null
         var bitmap = 0L
         for ((slot, gap) in due) {
             if (slot - first >= REQUEST_SLOTS) continue
             bitmap = bitmap or (1L shl (slot - first).toInt())
+            if (gap.asked == null && fromNeighbour(slot)) lateNeighbourSlots++
             gap.asked = atNanos
             gap.requests++
         }
@@ -78,6 +89,9 @@ class ProgramRepair {
 
         /** Packets overtake each other by less than this. */
         internal const val REORDER_NANOS = 5_000_000L
+
+        /** A slot a neighbour brings has this much longer (§10.9). */
+        internal const val NEIGHBOUR_NANOS = 100_000_000L
         internal const val MIN_RETRY_NANOS = 20_000_000L
         internal const val MAX_REQUESTS = 4
     }

@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import type { RawData, WebSocket, WebSocketServer } from 'ws';
 import { encode, parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
-import { DatagramRelay, HeldFrames, programFrame, type DatagramAddress } from './datagrams.ts';
+import { DatagramRelay, HeldFrames, type DatagramAddress } from './datagrams.ts';
+import { programFrame } from './program.ts';
 import { inlinePlanners, workerPlanners, type PlannerCommand, type PlannerRunner, type PlannerUpdate } from './planning.ts';
 import {
   sameSpeakerPlanningState, speakerPlanningState,
@@ -205,7 +206,7 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
           sessionCode: result.session.code,
           peerId,
           hostPeerId: result.session.hostPeerId,
-          ...(datagrams ? { datagrams: { port: datagrams.port, token: relayed.register(peerId) } } : {}),
+          ...(datagrams ? { datagrams: { port: datagrams.port, token: relayed.register(peerId), bundles: true } } : {}),
         });
         if (result.session.programStream) send(peerId, { type: 'program.stream', ...result.session.programStream });
         broadcastPeers(result.session);
@@ -250,7 +251,13 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
         // Only a live path has anything to resume, so repeating this message costs nothing.
         const session = registry.sessionOf(peerId);
         if (!session || !relayed.close(peerId) || message.from === undefined) return;
-        for (const frame of heldFrames.get(session.code)?.from(BigInt(message.from)) ?? []) sendAudio(peerId, frame);
+        const held = heldFrames.get(session.code);
+        for (const bytes of held ? relayed.resume(peerId, held, BigInt(message.from)) : []) sendAudio(peerId, bytes);
+        return;
+      }
+      case 'program.delivery': {
+        const { type: _type, ...delivery } = message;
+        relayed.deliver(peerId, delivery);
         return;
       }
       case 'acoustic.report':
@@ -359,14 +366,22 @@ export function attachSignaling(wss: WebSocketServer, options: SignalingOptions)
     const frame = programFrame(bytes), held = heldFrames.get(session.code);
     const isProgram = frame !== undefined && frame.epoch === held?.epoch;
     if (isProgram) held!.hold(frame.sequence, bytes);
-    const datagrams = isProgram ? options.datagrams() : null;
-    for (const memberId of session.members.keys()) {
+    const speakers = [...session.members.keys()].filter((memberId) => memberId !== fromPeerId);
+    if (!isProgram) {
+      for (const memberId of speakers) sendAudio(memberId, bytes);
+      return;
+    }
+    // A late or repeated frame is held for repairs only.
+    if (frame.sequence !== held!.newest) return;
+    // Those who asked for single frames have the least time.
+    speakers.sort((a, b) => relayed.framesPerDatagram(a) - relayed.framesPerDatagram(b));
+    const datagrams = options.datagrams(), made = new Map<string, Uint8Array[]>();
+    for (const memberId of speakers) {
       const path = datagrams && relayed.pathOf(memberId);
-      if (path) {
-        datagrams!.send(bytes, path);
-        continue;
+      for (const due of relayed.due(memberId, held!, made)) {
+        if (path) datagrams!.send(due, path);
+        else sendAudio(memberId, due);
       }
-      if (memberId !== fromPeerId) sendAudio(memberId, bytes);
     }
   }
 

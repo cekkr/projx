@@ -265,7 +265,7 @@ struct SpeakerSessionTests {
         let early = session.addClockSample(sample)
         #expect(!early)
         session.receive(changing(joined, "datagrams", to: ["port": 9_000, "token": String(repeating: "0a", count: 16)]), atNanos: 0)
-        #expect(session.datagramOffer == DatagramOffer(port: 9_000, token: Data(repeating: 10, count: 16)))
+        #expect(session.datagramOffer == DatagramOffer(port: 9_000, token: Data(repeating: 10, count: 16), bundles: false))
         let peers = [["peerId": "host", "role": "host"], ["peerId": "speaker", "role": "speaker"], ["peerId": "b", "role": "speaker"]]
         session.receive(["type": "session.peers", "v": 0, "sessionCode": "ABC234", "peers": peers], atNanos: 0)
         #expect(session.speakerCount == 2)

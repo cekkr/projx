@@ -136,6 +136,7 @@ Client → helper:
 | `program.stream` | `epoch`, `firstSequence`, `opusHead`, `layout?`, `paLatencyNanos?` (§10.4, §11.1) | Host only, in either planner mode. Send only when `session.created.programStream` is true. The helper keeps and forwards the latest valid announcement to speakers in the session. A non-increasing epoch is `bad_message`. |
 | *(binary frame)* | audio bytes | Host only. Forwarded unchanged to every speaker, by datagram where a speaker's path is open and the frame belongs to the announced program (§10.8), else over its connection. A speaker whose send buffer exceeds 1 MiB misses that frame (counted in `/health`). |
 | `program.fallback` | `from?` (a frame sequence as a decimal string) | Speaker: its open datagram path went silent (§10.8). Closes the path and sends the held frames from `from` on over this connection. Without an open path it has no effect. |
+| `program.delivery` | `framesPerDatagram` (1, 2, 4 or 8), `half?` (0 or 1) | Speaker, when the helper offered `bundles`: how it wants the program from now on (§10.8, §10.9). The helper starts with 1 and no `half`. |
 | `acoustic.report` | §9.3 fields | Any member. Helper planner: replaces the member's previous report and schedules a solve. Host planner: forwarded to the host with `from`; the host itself gets `forbidden`. |
 | `acoustic.ack` | `version`, `accepted`, `reason?` (§9.5) | Any member. Helper planner: recorded in `acoustic.status`. Host planner: forwarded to the host with `from`; the host itself gets `forbidden`. |
 | `acoustic.plan` | `to`, §9.5 fields | Host only, in host-planner sessions only (otherwise `forbidden`). Forwarded to speaker `to` without `to` (`unknown_peer` if it is not a speaker of the session). |
@@ -145,7 +146,7 @@ Helper → client:
 
 - `welcome` `{ peerId, protocolVersion }`: first message on every connection.
 - `session.created` `{ sessionCode, peerId, planner, speakerState?, programStream?, channelLayouts? }`: `planner` is the effective planner (§9.1). `speakerState: true` advertises support for forwarding the host's speaker state updates. Missing means the host continues with plans and acknowledgements. `programStream: true` advertises support for program announcements. `channelLayouts: true` advertises stereo and surround announcements and plans (§11). Without it the host sends a mono program.
-- `session.joined` `{ sessionCode, peerId, hostPeerId, datagrams? }`: `datagrams` `{ port, token }` offers a datagram path (§10.8): the UDP port on the same host, and the speaker's secret, 16 random bytes in lower-case hex. Missing means the program comes over this connection only.
+- `session.joined` `{ sessionCode, peerId, hostPeerId, datagrams? }`: `datagrams` `{ port, token, bundles? }` offers a datagram path (§10.8): the UDP port on the same host, and the speaker's secret, 16 random bytes in lower-case hex. `bundles: true` means the helper takes `program.delivery`. Missing means the program comes over this connection only.
 - `session.peers` `{ sessionCode, peers: [{ peerId, role, name }] }`: sent to every member after each membership change. The host is listed first.
 - `session.left` `{ sessionCode }`
 - `session.closed` `{ sessionCode, reason: "host_left" }`
@@ -430,7 +431,7 @@ A set bit means the peer holds that sequence. A clear bit inside the window mean
 
 The native mesh core keeps one snapshot per connected neighbour, up to four. It stamps snapshots with the local monotonic receipt time. At each repair send, it requires a snapshot no more than 100 ms old with the target bit clear. It fetches the original datagram only after 60 ms since local receipt and strictly before the latest useful send instant. The transport accounts for link queueing and the recipient's deadline when supplying that instant. An accepted enqueue consumes the link's single repair attempt for that slot. A full queue can decline the enqueue and allow another check later. Closing a link clears its inventory and attempt window. Reconnecting requires a fresh snapshot.
 
-Radio discovery, party binding, snapshot cadence, hop limits and live link adapters remain planned. Measure the 100 ms freshness limit and the snapshot traffic on physical devices before choosing a production cadence.
+[§10.9](#109-sharing-the-stream-with-a-neighbour--implemented-in-the-cores-no-bluetooth-radio-yet) uses these maps every 50 ms, with waits of its own in place of the 60 ms. Radio discovery, party binding, hop limits and live link adapters remain planned. Measure the 100 ms freshness limit and the snapshot traffic on physical devices before choosing a production cadence.
 
 The [festival experiment](../simulator/PHONE_EXPERIMENTS.md#4-delayed-have-maps-avoiding-redundant-bluetooth-payloads) compares periodic snapshots against idealised continuous inventory and a no-inventory baseline. It models loss, freshness and the radio budget consumed by snapshot attempts on stable links.
 
@@ -515,6 +516,7 @@ The DJ app sends each program datagram (§10.4) once, over its control connectio
 | Reply, helper → speaker | 36 | `0x50585101`, `t0` echoed, `t1`, `t2` (i64, helper clock), cookie (u64, never 0) |
 | Repair request, speaker → helper | 40 | `0x50584E01`, token (16), epoch (u32), first sequence (i64), missing slots (u64, bit `i` is first + `i`) |
 | Program, helper → speaker | 33–1,024 | Program datagram v1, unchanged |
+| Bundle, helper → speaker | up to 1,200 | 2–8 consecutive frames, below |
 
 - **Offer:** `session.joined.datagrams` (§6) gives the port and the speaker's token. The helper binds the UDP port of the same number as its own, or any free one. It offers nothing when `PROJX_DATAGRAMS=off` or the socket fails.
 - **Opening the path:** the helper answers every probe that carries a known token with a cookie for its source address, an HMAC (keyed hash) of token, address and port. A path opens when a probe brings back the cookie of the address it comes from, so a member cannot point the program at another machine. A reply is as long as its probe, so nothing is amplified. A datagram that is malformed or carries an unknown token gets no answer.
@@ -522,12 +524,38 @@ The DJ app sends each program datagram (§10.4) once, over its control connectio
 - **Keeping it open:** a speaker probes every 250 ms and accepts replies within 2 s. The helper closes a path 5 s after its last confirmed probe. While a speaker has no open path, its program comes over the control connection.
 - **Falling back:** when nothing came over an open path for 500 ms, neither a frame nor a reply, the speaker gives it up and sends `program.fallback` (§6) with the first slot it still wants. The helper closes the path and sends the frames it holds from there on over the control connection. The speaker then probes without its cookie, so the path opens again only when it works both ways.
 - **Repair:** the helper holds the last 300 frames (3 s) of the announced epoch. A speaker asks for a missing slot 5 ms after a later one arrived, and again after `max(20 ms, 1.5 · round trip)`, at most 4 times, for slots up to 100 behind the newest. The helper sends what it holds, at most 100 frames a second for each speaker.
+- **Bundles:** a speaker with time to spare takes 2, 4 or 8 frames in one datagram, which saves headers and packets. The format is `0x50584201`, then epoch, first sequence, first capture and first presentation as in program datagram v1, then the first frame as `length (u16), payload`, and every later one as `capture step (i16), presentation step (i16), length (u16), payload`. A step is how many nanoseconds the instant moved beyond 10 ms since the frame before. Unpacking gives back the original datagrams byte for byte. Steps that do not fit, a gap or the size limit start a new datagram. A bundle with fewer than 2 frames, or any malformed one, is dropped whole. Bundles also travel over the control connection.
+- **Choosing the size:** the slack is the planned delay minus the measured window minimum. A bundle of `n` frames needs a slack of `40 + 20 · n` ms, enough to fill it, lose it and send it again: 80, 120 and 200 ms. A speaker takes a smaller size at once and a larger one after 2 s of enough slack. A silent speaker takes single frames. The helper serves speakers with single frames first and spreads the others' bundles over the slots.
+- **Measuring with bundles:** a frame that waited for its bundle counts as if it had been sent at once: frame `k` of a bundle that ends with frame `m` arrived `(m − k) · 10 ms` before the datagram. The window minimum therefore does not depend on the size. Repaired frames get no such credit.
 - **Judging delivery:** a slot's repair deadline (§10.2) is 1 s after its capture, counted from the newest frame's capture at 10 ms a slot.
 - **Planning beside it:** the helper solves plans (§9) on a worker thread, because a solve takes from 0.02 s for 16 members to over a second for 250 and would hold up frames. Reports that arrive during a solve wait for the next one. A failed worker is replaced. A DJ app that plans itself (`"host"`) still does so on its main thread.
 - **Speaker side:** `PartyLink` in both cores decides what to send and what to play, and owns no socket. `PartyConnection` in each shell owns the sockets, the clock and the playback worker, and joins again every 2 s after a lost connection until the party is over or the user leaves.
-- **Not covered:** the audio is not encrypted, so anyone on the same Wi-Fi can listen. Each speaker gets its own copy, and 130 copies of a 96 kbit/s stereo program take about 19 Mbit/s with IP headers, before Wi-Fi's own overhead. Frames that overtake their announcement are dropped. Nothing was measured on a real Wi-Fi network or a phone.
+- **Not covered:** the audio is not encrypted, so anyone on the same Wi-Fi can listen. Each speaker gets its own copy, and 130 copies of a 96 kbit/s stereo program take about 19 Mbit/s with IP headers as single frames and 14 Mbit/s in bundles of 8, before Wi-Fi's own overhead. Frames that overtake their announcement are dropped. Nothing was measured on a real Wi-Fi network or a phone.
 
-Shared fixtures: [wire bytes](datagram-path-vectors.tsv), [repair requests](program-repair-vectors.tsv), [drift](clock-drift-vectors.tsv). Live trials with music: [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
+Shared fixtures: [wire bytes](datagram-path-vectors.tsv), [bundles](program-bundle-vectors.tsv), [repair requests](program-repair-vectors.tsv), [drift](clock-drift-vectors.tsv). Live trials with music: [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
+
+### 10.9 Sharing the stream with a neighbour — Implemented in the cores (no Bluetooth radio yet)
+
+Speakers of one party that are linked by Bluetooth trade frames beside the helper's. `NeighbourExchange` in both cores decides, on top of the relay buffer and have-maps of §10.4. The transport carries each message whole and in order and says how many bytes a link takes now. No shell has a Bluetooth adapter yet, so this has run only over simulated links.
+
+- **Messages:** every 50 ms a speaker sends each neighbour its standing and its have-map (§10.4). Program frames travel as program datagrams v1 or bundles (§10.8). A standing has 13 bytes: `0x50585301`, epoch (u32), rank (u32, random for each connection) and one byte:
+
+| Byte | Standing | Meaning |
+| ---: | --- | --- |
+| 0 | busy | Shares with another neighbour or with nobody |
+| 1 | willing | Has time to spare and looks for a partner |
+| 2 | chosen | Picked this neighbour |
+| 3 | cut off | Its network went silent, and it wants everything from this neighbour |
+
+- **Halves:** two speakers that chose each other share the program. Slots alternate in blocks of 8: half `h` holds those with `⌊sequence / 8⌋ mod 2 = h`. The lower rank takes half 0 from the helper, the higher one half 1, each with `program.delivery`. Each passes its frames on as soon as they arrive.
+- **Pairing:** a speaker picks the willing or choosing neighbour with the smallest `rank XOR rank`. Both ends see the same number, so the smallest of all pairs up first. Equal ranks never pair.
+- **When:** sharing starts with 150 ms of slack (§10.8) and an open datagram path, and lasts while 50 ms are left. It ends when the partner is silent for 300 ms or stops choosing, when the own network goes silent, or when more than 40 of the partner's slots in 2 s had to come from the helper. The speaker then takes the whole program again and rests for 10 s. Bundles have at most 4 frames meanwhile.
+- **Missing frames:** a speaker waits 100 ms for a slot of its partner's half before asking the helper, and 5 ms for its own. A neighbour also offers a frame it has held for 160 ms, in case the helper's repair failed.
+- **Cut off:** a speaker whose helper was silent, on both connections, for `max(100 ms, twice the time between its datagrams + 40 ms)` asks one neighbour for everything. It plays on until its clock estimate expires (6 s, §2).
+- **Reports:** while a speaker shares, and for 31 s after, it reports the window minimum it had before, as long as the plan still holds the measured one. The later frames are its own choice, and the planner need not move anyone for them.
+- **Open:** the Bluetooth adapters, proof that a neighbour belongs to the party, groups of more than two, and what the radio costs in battery and in air time next to Bluetooth audio.
+
+Shared fixture: [standings](neighbour-standing-vectors.tsv). Trials with music over simulated links: [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md#internet-and-bluetooth-together).
 
 ## 11. Stereo and surround — Implemented (planner, wire, cores; live playback Planned)
 

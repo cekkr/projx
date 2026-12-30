@@ -2,13 +2,13 @@ import Foundation
 import ProjXCore
 
 /// Joins a party through the app's own `PartyConnection` and plays it on this Mac's audio hardware, muted at the
-/// mixer. Records what the hardware clock pulled, and what the phone believed about its clock and its party.
-func party(url: String, code: String, stageMs: String, seconds: Double, to path: String) async throws {
+/// mixer, with a simulated Bluetooth radio when `radioPort` is not 0. Records what the hardware clock pulled, and what the phone believed about its clock and its party.
+func party(url: String, code: String, stageMs: String, seconds: Double, to path: String, radioPort: UInt16) async throws {
     guard let helper = HelperLink.parse(url: url, sessionCode: code, stageMs: stageMs) else { fatalError("bad helper link") }
     let clock = HostTimeClock()
     // Node's clock may count the time this Mac slept. Both advance alike while it is awake.
     let uptime = clock.nowNanos(), continuous = Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)), again = clock.nowNanos()
-    let connection = PartyConnection(helper: helper)
+    let connection = PartyConnection(helper: helper, radio: radioPort == 0 ? nil : SimulatedRadio(port: radioPort))
     if let error = await connection.join(code) { fatalError("could not join: \(error)") }
     let recorder = Recorder()
     let started = clock.nowNanos(), end = started + Int64(seconds * 1e9)

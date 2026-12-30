@@ -84,9 +84,9 @@ class ProgramTransportTest {
         assertNull("nothing is announced", transport.receive(frame(3, 10), 0))
         val stream = ProgramStream.parse(mapOf("epoch" to 3, "firstSequence" to "0", "opusHead" to "4f707573486561640101380180bb0000000000"))
         transport.follow(stream)
-        assertArrayEquals(frame(3, 10), (transport.receive(frame(3, 10), 0) as ProgramTransport.Event.Program).datagram)
+        assertEquals(listOf(10L to 0L), arrivals(transport.receive(frame(3, 10), 0)))
         assertNull(transport.receive(frame(2, 11), 0))
-        assertTrue(transport.receiveProgram(frame(3, 12), 20 * MS))
+        assertEquals(20 * MS, transport.receiveProgram(frame(3, 12), 20 * MS).single().atNanos)
         assertNull("the path is not open", transport.repairRequest(40 * MS))
 
         transport.probe(40 * MS)
@@ -105,6 +105,57 @@ class ProgramTransportTest {
         transport.follow(null)
         assertNull(transport.repairRequest(400 * MS))
         assertNull(transport.repairDeadlines(clock)(12))
+    }
+
+    @Test
+    fun datesBundledFramesAsIfTheyHadBeenSentAtOnce() {
+        val transport = ProgramTransport(token)
+        transport.follow(ProgramStream.parse(mapOf("epoch" to 3, "firstSequence" to "0", "opusHead" to "4f707573486561640101380180bb0000000000")))
+        fun bundle(sequences: LongRange) = ProgramBundle.pack(sequences.map { frame(3, it) }).single()
+        val event = transport.receive(bundle(0L..3), 45 * MS) as ProgramTransport.Event.Program
+        assertEquals((0L..3).map { it to (15 + 10 * it) * MS }, arrivals(event))
+        assertArrayEquals(frame(3, 2), event.arrivals[2].frame)
+        transport.receive(bundle(8L..11), 125 * MS)
+        // Repaired frames did not wait for a bundle.
+        assertEquals((4L..7).map { it to 150 * MS }, arrivals(transport.receive(bundle(4L..7), 150 * MS)))
+        assertNull(transport.receive(ProgramBundle.pack(listOf(frame(2, 12), frame(2, 13))).single(), 0))
+    }
+
+    @Test
+    fun sharedBundleVectors() {
+        for (fields in vectors("program-bundle-vectors.tsv")) {
+            val frames = if (fields[2] == "-") emptyList() else fields[2].split(',')
+            assertEquals(fields[0], frames, ProgramBundle.unpack(bytes(fields[1])).map(::hex))
+            if (frames.isNotEmpty()) assertEquals(fields[0], listOf(fields[1]), ProgramBundle.pack(frames.map(::bytes)).map(::hex))
+        }
+    }
+
+    @Test
+    fun splitsBundlesAtGapsAndEpochsAndTheSizeLimit() {
+        fun sizes(sequences: List<Long>, payload: Int = 1) =
+            ProgramBundle.pack(sequences.map { frame(3, it) + ByteArray(payload - 1) }).map { ProgramBundle.unpack(it).size }
+        assertEquals(listOf(2, 3, 1), sizes(listOf(1, 2, 4, 5, 6, 9)))
+        assertEquals(listOf(8, 2), sizes((0L..9).toList()))
+        assertEquals(listOf(3, 2), sizes(listOf(1, 2, 3, 4, 5), payload = 380))
+        assertEquals(emptyList<Int>(), sizes(emptyList()))
+        assertEquals(2, ProgramBundle.pack(listOf(frame(3, 1), frame(4, 2))).size)
+    }
+
+    @Test
+    fun givesANeighbourLongerBeforeAskingTheHelper() {
+        val repair = ProgramRepair()
+        repair.receive(6, 0, 0)
+        repair.receive(9, 0, 0)
+        val fromNeighbour = { sequence: Long -> sequence >= 8 }
+        assertEquals(ProgramRepair.Request(7, 1), repair.request(5 * MS, 0, fromNeighbour))
+        assertEquals(0, repair.lateNeighbourSlots)
+        assertNull(repair.request(6 * MS, 0, fromNeighbour))
+        repair.receive(7, 0, 50 * MS)
+        assertNull(repair.request(99 * MS, 0, fromNeighbour))
+        assertEquals(8L, repair.request(100 * MS, 0, fromNeighbour)?.firstSequence)
+        assertEquals(1, repair.lateNeighbourSlots)
+        assertEquals(8L, repair.request(120 * MS, 0, fromNeighbour)?.firstSequence)
+        assertEquals(1, repair.lateNeighbourSlots)
     }
 
     @Test
@@ -132,6 +183,8 @@ class ProgramTransportTest {
         val offer = requireNotNull(DatagramOffer.parse(mapOf("port" to 8_787, "token" to hex)))
         assertEquals(8_787, offer.port)
         assertArrayEquals(token, offer.token)
+        assertFalse(offer.bundles)
+        assertEquals(true, DatagramOffer.parse(mapOf("port" to 8_787, "token" to hex, "bundles" to true))?.bundles)
         for (bad in listOf(
             mapOf("port" to 0, "token" to hex), mapOf("port" to 65_536, "token" to hex), mapOf("port" to 1.5, "token" to hex), mapOf("port" to 1),
             mapOf("port" to 1, "token" to hex.dropLast(1)), mapOf("port" to 1, "token" to hex.uppercase()), null,
@@ -147,6 +200,11 @@ class ProgramTransportTest {
             .put(0xf0.toByte()).array()
 
     private fun bitmap(list: String, first: Long): Long = list.split(',').fold(0L) { bits, slot -> bits or (1L shl (slot.toLong() - first).toInt()) }
+
+    private fun arrivals(event: ProgramTransport.Event?): List<Pair<Long, Long>> =
+        (event as ProgramTransport.Event.Program).arrivals.map { it.sequence to it.atNanos }
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     private fun bytes(hex: String): ByteArray = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 

@@ -58,6 +58,7 @@ class ProgramMesh private constructor(private val relay: ProgramRelayBuffer, pri
         to: String,
         nowLocalNanos: Long,
         sendBeforeLocalNanos: Long,
+        afterNanos: Long = ProgramRelayBuffer.REPAIR_AFTER_NANOS,
         enqueue: (ByteArray) -> Boolean,
     ): Boolean {
         val link = links[to] ?: return false
@@ -66,7 +67,7 @@ class ProgramMesh private constructor(private val relay: ProgramRelayBuffer, pri
         if (nowLocalNanos < snapshot.receivedLocalNanos ||
             nowLocalNanos - snapshot.receivedLocalNanos !in 0..MAX_HAVE_MAP_AGE_NANOS
         ) return false
-        val packet = relay.repairDatagram(sequence, nowLocalNanos, sendBeforeLocalNanos) ?: return false
+        val packet = relay.repairDatagram(sequence, nowLocalNanos, sendBeforeLocalNanos, afterNanos) ?: return false
         if (!enqueue(packet)) return false
         link.attempts.offer(sequence, true)
         return true

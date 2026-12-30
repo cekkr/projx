@@ -6,8 +6,8 @@ import Testing
 private final class Phone {
     var link: PartyLink
 
-    init(stageNanos: Int64? = nil) {
-        link = PartyLink(session: SpeakerSession(sessionCode: "ABC234", usesLanReference: true)!, stageNanos: stageNanos)
+    init(stageNanos: Int64? = nil, rank: UInt32 = 0) {
+        link = PartyLink(session: SpeakerSession(sessionCode: "ABC234", usesLanReference: true)!, stageNanos: stageNanos, rank: rank)
     }
 
     func control(_ message: [String: Any], at now: Int64) -> [PartyLink.Effect] { link.receiveControl(message, atNanos: now) }
@@ -27,7 +27,7 @@ struct PartyLinkTests {
         #expect(messages(join).map { $0["type"] as? String } == ["session.join"])
         #expect(phone.link.snapshot(isPlaying: false)["sync"] as? String == "joining")
         guard case .openDatagrams(let offer)? = phone.control(joined, at: 0).first else { return #expect(Bool(false), "no datagram path") }
-        #expect(offer == DatagramOffer(port: 8_787, token: token))
+        #expect(offer == DatagramOffer(port: 8_787, token: token, bundles: true))
 
         _ = phone.control(announcement(epoch: 3), at: 0)
         #expect(phone.frame(frame(sequence: 4), at: 0).isEmpty, "no clock yet")
@@ -39,11 +39,10 @@ struct PartyLinkTests {
         _ = phone.tick(at: 3 * Self.ms)
         _ = phone.datagram(reply(t0: 3 * Self.ms), at: 5 * Self.ms)
 
-        guard case let .play(data, sequence, stream, _)? = phone.datagram(frame(sequence: 5), at: 6 * Self.ms).first else {
+        guard case let .play(arrival, stream, _)? = phone.datagram(frame(sequence: 5), at: 6 * Self.ms).first else {
             return #expect(Bool(false), "nothing played")
         }
-        #expect(data == frame(sequence: 5))
-        #expect(sequence == 5)
+        #expect(arrival == ProgramArrival(frame: frame(sequence: 5), sequence: 5, atNanos: 6 * Self.ms))
         #expect(stream.epoch == 3)
         // Frame 6 is missing, and the open path replaces control probes.
         #expect(phone.datagram(frame(sequence: 7), at: 26 * Self.ms).count == 1)
@@ -117,6 +116,105 @@ struct PartyLinkTests {
         #expect(sync(phone, isPlaying: true) == "no_signal")
     }
 
+    @Test func asksForAsMuchInADatagramAsThePlanLeavesTimeFor() throws {
+        let phone = Phone()
+        try open(phone, delayMs: 400)
+        #expect(deliveries(phone.tick(at: 10 * Self.ms, minimum: 190 * Self.ms)).isEmpty, "not yet for long enough")
+        #expect(deliveries(phone.tick(at: 2_009 * Self.ms, minimum: 190 * Self.ms)).isEmpty)
+        #expect(deliveries(phone.tick(at: 2_010 * Self.ms, minimum: 190 * Self.ms)) == [[8, -1]])
+        #expect(deliveries(phone.tick(at: 2_020 * Self.ms, minimum: 200 * Self.ms)).isEmpty)
+        // Less time than each size needs: 200, 120 and 80 ms.
+        #expect(deliveries(phone.tick(at: 2_030 * Self.ms, minimum: 201 * Self.ms)) == [[4, -1]])
+        #expect(deliveries(phone.tick(at: 2_040 * Self.ms, minimum: 281 * Self.ms)) == [[2, -1]])
+        #expect(deliveries(phone.tick(at: 2_050 * Self.ms, minimum: 321 * Self.ms)) == [[1, -1]])
+        // A moment without enough time starts the wait again.
+        #expect(deliveries(phone.tick(at: 2_060 * Self.ms, minimum: 190 * Self.ms)).isEmpty)
+        #expect(deliveries(phone.tick(at: 4_000 * Self.ms, minimum: 321 * Self.ms)).isEmpty)
+        #expect(deliveries(phone.tick(at: 4_070 * Self.ms, minimum: 190 * Self.ms)).isEmpty)
+        #expect(deliveries(phone.tick(at: 6_070 * Self.ms, minimum: 190 * Self.ms)) == [[8, -1]])
+        _ = phone.control(state("late", version: 1), at: 6_080 * Self.ms)
+        #expect(deliveries(phone.tick(at: 6_080 * Self.ms, minimum: 190 * Self.ms)) == [[1, -1]], "a silent speaker has no plan to spare")
+    }
+
+    @Test func asksNothingOfAnOlderHelper() throws {
+        let phone = Phone()
+        try open(phone, delayMs: 400, bundles: false)
+        #expect(deliveries(phone.tick(at: 10 * Self.ms, minimum: 50 * Self.ms)).isEmpty)
+        #expect(deliveries(phone.tick(at: 3_000 * Self.ms, minimum: 50 * Self.ms)).isEmpty)
+    }
+
+    @Test func sharesWithANeighbourAndSaysWhichHalfItTakes() throws {
+        let a = Phone(rank: 5), b = Phone(rank: 9)
+        try open(a, delayMs: 400)
+        try open(b, delayMs: 400)
+        a.link.connectNeighbour("b")
+        b.link.connectNeighbour("a")
+        var asked: [String: [[Int64]]] = [:], minimums: [Int64] = []
+        var minimum = 200 * Self.ms
+        /// Both helpers bring everything, or each only its phone's half.
+        func run(_ slots: Range<Int64>, halves: Bool = false) {
+            for slot in slots {
+                let now = slot * 10 * Self.ms
+                for (phone, half) in [(a, Int64(0)), (b, 1)] {
+                    if !halves || NeighbourExchange.half(of: slot) == half { _ = phone.datagram(frame(sequence: slot), at: now) }
+                }
+                for (name, phone, other) in [("a", a, b), ("b", b, a)] {
+                    let effects = phone.tick(at: now, minimum: minimum)
+                    asked[name, default: []] += deliveries(effects)
+                    minimums += windows(effects)
+                    for probe in datagrams(effects) where probe.count == 36 {
+                        let t0 = probe.dropFirst(20).prefix(8).reduce(Int64(0)) { $0 << 8 | Int64($1) }
+                        _ = phone.datagram(reply(t0: t0, at: now), at: now + Self.ms)
+                    }
+                    for case .neighbour(_, let message) in effects { _ = other.link.receiveNeighbour(message, from: name, atNanos: now) }
+                }
+            }
+        }
+        run(4..<40)
+        #expect(asked["a"]?.first == [1, 0])
+        #expect(asked["b"]?.first == [1, 1])
+        run(40..<800, halves: true)
+        #expect(asked["a"]?.last == [4, 0], "bundles stay short enough for half a program")
+        let details = try #require(a.link.snapshot(isPlaying: false)["details"] as? [String: Any])
+        let delivery = try #require(details["delivery"] as? [String: Any])
+        #expect(delivery["route"] as? String == "both")
+        #expect(abs(try #require(delivery["bluetoothPercent"] as? Double) - 47) < 4)
+
+        // Frames that take the second trip come later. The planner hears of it only when the plan cannot hold.
+        minimums = []
+        minimum = 340 * Self.ms
+        run(800..<1_100, halves: true)
+        #expect(minimums.allSatisfy { $0 == 200 * Self.ms })
+        #expect(asked["a"]?.last == [4, 0])
+        minimum = 360 * Self.ms
+        run(1_100..<1_110)
+        #expect(asked["a"]?.last == [1, -1], "too little time to go on")
+        minimum = 410 * Self.ms
+        run(1_110..<1_400)
+        #expect(minimums.last == 410 * Self.ms)
+    }
+
+    @Test func aNeighbourBridgesASilentNetwork() throws {
+        let phone = Phone(rank: 1), neighbour = Phone(rank: 2)
+        for phone in [phone, neighbour] { try open(phone, delayMs: 400) }
+        phone.link.connectNeighbour("n")
+        neighbour.link.connectNeighbour("p")
+        var played: Set<Int64> = []
+        for slot in Int64(4)..<150 {
+            let now = slot * 10 * Self.ms
+            var effects = slot < 50 ? phone.datagram(frame(sequence: slot), at: now) : []
+            _ = neighbour.datagram(frame(sequence: slot), at: now)
+            for case .neighbour(_, let message) in neighbour.tick(at: now, minimum: 300 * Self.ms) {
+                effects += phone.link.receiveNeighbour(message, from: "n", atNanos: now)
+            }
+            for case let .play(arrival, _, _) in effects { played.insert(arrival.sequence) }
+            for case .neighbour(_, let message) in phone.tick(at: now, minimum: 300 * Self.ms) {
+                _ = neighbour.link.receiveNeighbour(message, from: "p", atNanos: now)
+            }
+        }
+        #expect(played.isSuperset(of: 4..<148))
+    }
+
     @Test func takesDevelopmentHelpersOnPrivateAddressesOnly() {
         #expect(HelperLink.parse(url: "ws://192.168.1.20:8787/ws", sessionCode: " abc234", stageMs: "35.5")
             == HelperLink(host: "192.168.1.20", port: 8_787, sessionCode: "ABC234", stageNanos: 35_500_000))
@@ -135,10 +233,38 @@ struct PartyLinkTests {
         #expect(HelperLink.parse(url: nil, sessionCode: nil, stageMs: nil) == nil)
     }
 
+    /// Joined at time zero with a clock, an open path, a stream and a plan to play.
+    private func open(_ phone: Phone, delayMs: Int64, bundles: Bool = true) throws {
+        _ = phone.control(["v": 0, "type": "welcome", "protocolVersion": 0, "peerId": "speaker"], at: 0)
+        var joined = joined
+        joined["datagrams"] = ["port": 8_787, "token": "000102030405060708090a0b0c0d0e0f", "bundles": bundles] as [String: Any]
+        _ = phone.control(joined, at: 0)
+        _ = phone.control(announcement(epoch: 3), at: 0)
+        for t0 in [0, 2 * Self.ms] {
+            _ = phone.tick(at: t0)
+            _ = phone.datagram(reply(t0: t0), at: t0 + Self.ms)
+        }
+        _ = phone.tick(at: 4 * Self.ms, minimum: 0)
+        let plan: [String: Any] = [
+            "v": 0, "type": "acoustic.plan", "version": 1, "delayNanos": delayMs * Self.ms,
+            "bandGainDb": [0, 0, 0, 0, 0, 0], "bandDelayNanos": [0, 0, 0, 0, 0, 0],
+        ]
+        #expect(messages(phone.control(plan, at: 5 * Self.ms)).first?["accepted"] as? Bool == true)
+        _ = phone.control(state("aligned", version: 1), at: 5 * Self.ms)
+        #expect(phone.link.session.playablePlan != nil)
+    }
+
+    /// The `program.delivery` messages, as frames in a datagram and the half, or -1.
+    private func deliveries(_ effects: [PartyLink.Effect]) -> [[Int64]] {
+        messages(effects).filter { $0["type"] as? String == "program.delivery" }.map {
+            [Int64($0["framesPerDatagram"] as! Int), $0["half"] as? Int64 ?? -1]
+        }
+    }
+
     private var joined: [String: Any] {
         [
             "v": 0, "type": "session.joined", "sessionCode": "ABC234", "peerId": "speaker", "hostPeerId": "host",
-            "datagrams": ["port": 8_787, "token": "000102030405060708090a0b0c0d0e0f"] as [String: Any],
+            "datagrams": ["port": 8_787, "token": "000102030405060708090a0b0c0d0e0f", "bundles": true] as [String: Any],
         ]
     }
 
@@ -164,9 +290,9 @@ struct PartyLinkTests {
         messages(effects).compactMap { ($0["delayWindow"] as? [String: Any])?["minNanos"] as? Int64 }
     }
 
-    private func reply(t0: Int64) -> Data {
+    private func reply(t0: Int64, at reference: Int64 = 1_000_000) -> Data {
         var data = Data([0x50, 0x58, 0x51, 0x01])
-        for value in [t0, 1_000_000, 1_000_010, 7] { withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) } }
+        for value in [t0, reference, reference + 10, 7] { withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) } }
         return data
     }
 

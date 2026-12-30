@@ -5,6 +5,8 @@
 // deleted; everything stays on this machine. macOS only.
 //
 //   npm run experiment:transport -w projx-simulator -- --music <file> [--offset 1740]
+//   npm run experiment:transport -w projx-simulator -- --music <file> --mixed      (network and Bluetooth together)
+//   `--single` with either of them hides the helper's bundles from the phones, for comparison.
 //   npm run experiment:transport -w projx-simulator -- --load
 //   npm run experiment:transport -w projx-simulator -- --music <file> --serve 120   (a party for the debug apps, BRIDGE §6)
 import { execFile } from 'node:child_process';
@@ -20,13 +22,16 @@ import { DEFAULT_CONFIG } from 'projx-node-helper/config';
 import { argument, localStereo } from './local-track.ts';
 import { fitFrameTimes, measurePlayback, quantile, type PlaybackPlan, type PlaybackWindow } from './playback.ts';
 import { loadHelper } from './transport-load.ts';
-import { FaultyLink, PA_LATENCY_NANOS, PHONES, ProgramHost, SLOT_NANOS } from './transport.ts';
+import { BluetoothLink, FaultyLink, MIXED, PA_LATENCY_NANOS, PHONES, ProgramHost, SLOT_NANOS } from './transport.ts';
 
 /** The reference clock is another crystal than the phones'. */
 const REFERENCE_PPM = 40, REFERENCE_ORIGIN = 7_000_000_000;
 const SECONDS = 32, PLAY_SECONDS = 28;
-/** The phones stand 137 m from the PA, so that its sound leaves their delivery time. */
-const STAGE_MS = 400;
+const isMixed = process.argv.includes('--mixed'), singleFrames = process.argv.includes('--single');
+/** The phones stand 137 m from the PA, so that its sound leaves their delivery time, and 172 m over the internet. */
+const STAGE_MS = isMixed ? 500 : 400;
+/** Traffic is counted between these, once every phone has settled. */
+const COUNT_S = [8, 27] as const;
 
 const music = argument('--music', process.env.SIM_MUSIC);
 const withLoad = process.argv.includes('--load');
@@ -52,19 +57,19 @@ interface Phone {
   sync: string[];
   /** Every delay the phone played at. */
   delaysMs: number[];
-  delivery: { latencyMs?: number; lossPercent?: number } | null;
+  delivery: { latencyMs?: number; lossPercent?: number; bluetoothPercent?: number } | null;
 }
 
 try {
   if (music && serveSeconds) await serveParty(music, serveSeconds);
   else if (music) await playParty(music);
   if (withLoad) {
-    console.log('\n| Speakers | Planner | Solves | Frame lateness, median / 99 % / worst (ms) | Frames later than 20 ms | Speakers served by datagram |');
-    console.log('| ---: | --- | ---: | ---: | ---: | ---: |');
+    console.log('\n| Speakers | Planner | Frames in a datagram | Solves | Lateness, median / 99 % / worst (ms) | Later than 20 ms | Datagrams a second | Mbit/s | Sending thread busy | Speakers served by datagram |');
+    console.log('| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const speakers of [40, 130, 250]) {
-      for (const worker of [false, true]) {
-        const load = await loadHelper(speakers, worker);
-        console.log(`| ${speakers} | ${worker ? 'worker thread' : 'event loop'} | ${load.solves} | ${[0.5, 0.99, 1].map((q) => quantile(load.latenessMs, q).toFixed(1)).join(' / ')} | ${(100 * load.latenessMs.filter((ms) => ms > 20).length / load.latenessMs.length).toFixed(2)} % | ${load.datagramPeers} |`);
+      for (const [worker, bundled] of [[false, 1], [true, 1], [true, 8]] as const) {
+        const load = await loadHelper(speakers, worker, 500, bundled);
+        console.log(`| ${speakers} | ${worker ? 'worker thread' : 'same thread'} | ${bundled} | ${load.solves} | ${[0.5, 0.99, 1].map((q) => quantile(load.latenessMs, q).toFixed(1)).join(' / ')} | ${(100 * load.latenessMs.filter((ms) => ms > 20).length / load.latenessMs.length).toFixed(2)} % | ${load.datagramsPerSecond.toFixed(0)} | ${load.mbps.toFixed(1)} | ${(100 * load.busy).toFixed(0)} % | ${load.datagramPeers} |`);
       }
     }
   }
@@ -86,17 +91,36 @@ async function playParty(music: string): Promise<void> {
   const helper = createHelperServer({ ...DEFAULT_CONFIG, port: 0, plannerWorker: new URL(import.meta.resolve('projx-node-helper/planner-worker')) }, referenceNow);
   const { port } = await helper.listen();
   const host = await ProgramHost.open(port);
-  const links = await Promise.all(PHONES.map((faults) => FaultyLink.open(port, faults)));
+  const groups = isMixed ? MIXED : PHONES.map((faults) => ({ phones: [faults], radio: undefined }));
+  const links: FaultyLink[] = [], names: string[] = [], radios: { link: BluetoothLink; end: number }[] = [];
+  for (const { phones, radio } of groups) {
+    const opened = await Promise.all(phones.map((faults) => FaultyLink.open(port, { ...faults, singleFrames })));
+    if (radio) {
+      const link = await BluetoothLink.open(radio, [opened[0]!.delivered, opened[1]!.delivered]);
+      for (const end of [0, 1]) radios[links.length + end] = { link, end };
+    }
+    links.push(...opened);
+    names.push(...phones.map(({ name }) => name));
+  }
+  const traffic = COUNT_S.map((s) => new Promise<number[][]>((resolve) => {
+    setTimeout(() => resolve(links.map((link, i) => {
+      const radio = radios[i];
+      const sent = radio?.link.ends[radio.end], got = radio?.link.ends[radio.end];
+      return [link.programDatagrams, link.programBytes, sent?.bytes ?? 0, sent?.programBytes ?? 0, got?.first ?? 0];
+    })), 1_000 * s);
+  }));
   const firstCapture = host.stream(packets, opusHead, referenceNow);
   const phones = await Promise.all(links.map(async (link, index) => {
     const out = join(directory, `phone-${index}`);
     const { stdout } = await run(join(binaries.trim(), 'playback-trial'),
-      ['party', `ws://127.0.0.1:${link.controlPort}/ws`, host.sessionCode, String(STAGE_MS), String(PLAY_SECONDS), out], { maxBuffer: 1 << 24 });
+      ['party', `ws://127.0.0.1:${link.controlPort}/ws`, host.sessionCode, String(STAGE_MS), String(PLAY_SECONDS), out, String(radios[index]?.link.port(radios[index]!.end) ?? 0)], { maxBuffer: 1 << 24 });
     return { out, result: JSON.parse(stdout) as Phone };
   }));
   const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json() as { repairedFrames: number };
   host.close();
   for (const link of links) link.close();
+  for (const radio of radios) if (radio?.end === 0) radio.link.close();
+  const [before, after] = await Promise.all(traffic);
   await helper.close();
 
   const presentation = Float64Array.from({ length: packets.length + 1 }, (_, s) => firstCapture + s * SLOT_NANOS + PA_LATENCY_NANOS);
@@ -116,14 +140,20 @@ async function playParty(music: string): Promise<void> {
       return (offset! - (reference(machine(at!)) - at!)) / 1_000;
     });
     const windows = await measure(input, out, result, presentation, link.delivered, (uptime) => reference(machine(uptime)));
-    const first = Math.min(...link.delivered), last = Math.max(...link.delivered);
+    // The last second could still be repaired when the phone left.
+    const first = Math.min(...link.delivered), last = Math.max(...link.delivered) - 100;
     let missing = 0;
     for (let s = first; s <= last; s++) if (!link.delivered.has(s)) missing++;
     // The others are the fade-in at the start, and fades around frames that came too late.
     const heard = windows.filter((window) => Math.abs(window.levelDb) < 3);
     const { delivery } = result;
     if (new Set(result.delaysMs).size > 1) throw new Error(`the plan moved: ${result.delaysMs.join(', ')} ms`);
-    console.log(`| ${PHONES[index]!.name} | ${link.lost} / ${missing} | ${spread(clockErrors)} | ${spread(heard.map(({ lateUs }) => lateUs))} | ${quantile(heard.map(({ correlation }) => correlation), 0.5).toFixed(4)} / ${Math.min(...heard.map(({ correlation }) => correlation)).toFixed(3)} | ${(heard.length / 10).toFixed(1)} / ${((windows.length - heard.length) / 10).toFixed(1)} | ${delivery?.latencyMs?.toFixed(0) ?? '–'} | ${result.sync.join(' → ')} |`);
+    console.log(`| ${names[index]!} | ${link.lost} / ${missing} | ${spread(clockErrors)} | ${spread(heard.map(({ lateUs }) => lateUs))} | ${quantile(heard.map(({ correlation }) => correlation), 0.5).toFixed(4)} / ${Math.min(...heard.map(({ correlation }) => correlation)).toFixed(3)} | ${(heard.length / 10).toFixed(1)} / ${((windows.length - heard.length) / 10).toFixed(1)} | ${delivery?.latencyMs?.toFixed(0) ?? '–'} | ${result.sync.join(' → ')} |`);
+  }
+  console.log(`\n| Phone | Helper: datagrams a second | Helper: kbit/s | Frames first by Bluetooth | Bluetooth sent: kbit/s, of it program |\n| --- | ---: | ---: | ---: | ---: |`);
+  for (const [i, name] of names.entries()) {
+    const [datagrams, bytes, radio, program, first] = after![i]!.map((count, j) => (count - before![i]![j]!) / (COUNT_S[1] - COUNT_S[0])) as [number, number, number, number, number];
+    console.log(`| ${name} | ${datagrams.toFixed(1)} | ${(bytes * 0.008).toFixed(0)} | ${radios[i] ? `${first.toFixed(0)} %` : '–'} | ${radios[i] ? `${(radio * 0.008).toFixed(0)}, ${(program * 0.008).toFixed(0)}` : '–'} |`);
   }
   console.log(`\nThe helper repaired ${health.repairedFrames} frames.`);
 }

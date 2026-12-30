@@ -10,18 +10,21 @@ import { tmpdir } from 'node:os';
 import { after, describe, test } from 'node:test';
 import { createHelperServer, WEBSOCKET_PATH, type HelperServer } from '../src/app.ts';
 import { DEFAULT_CONFIG, type HelperConfig } from '../src/config.ts';
-import { DatagramRelay, HeldFrames, HELD_FRAMES, PATH_TIMEOUT_NANOS, PROBE_BYTES, programFrame, type DatagramAddress } from '../src/datagrams.ts';
+import { DatagramRelay, HeldFrames, HELD_FRAMES, PATH_TIMEOUT_NANOS, PROBE_BYTES, type DatagramAddress } from '../src/datagrams.ts';
+import { bundleFrames, MAX_BUNDLE_BYTES, programFrame, programFrames } from '../src/program.ts';
 
 type Message = Record<string, any>;
 const HEAD = '4f707573486561640101380180bb0000000000';
 const speaker: DatagramAddress = { address: '10.0.0.7', port: 40_000 };
 
-function frame(sequence: number, epoch = 1, payload = 90): Uint8Array {
+function frame(sequence: number, epoch = 1, payload = 90, paced = false): Uint8Array {
   const bytes = new Uint8Array(32 + payload), view = new DataView(bytes.buffer);
   view.setUint32(0, 0x50584101);
   view.setUint32(4, epoch);
   view.setBigInt64(8, BigInt(sequence));
-  view.setBigInt64(24, 1n);
+  const capture = paced ? BigInt(sequence) * 10_000_000n : 0n;
+  view.setBigInt64(16, capture);
+  view.setBigInt64(24, capture + 1n);
   return bytes;
 }
 
@@ -45,6 +48,32 @@ function repair(token: string, epoch: number, first: number, missing: bigint): U
 }
 
 const sequenceOf = (bytes: Uint8Array) => Number(programFrame(bytes)!.sequence);
+
+/** The sequences each datagram carries. */
+const carried = (datagrams: Uint8Array[]) => datagrams.map((bytes) => programFrames(bytes).map(sequenceOf));
+
+describe('program bundles', () => {
+  test('match the shared vectors, and unpack to the frames that went in', () => {
+    for (const line of readFileSync(new URL('../../docs/program-bundle-vectors.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1)) {
+      const [name, hex, wanted] = line.split('\t'), bytes = Buffer.from(hex!, 'hex');
+      const frames = wanted === '-' ? [] : wanted!.split(',').map((frameHex) => Buffer.from(frameHex, 'hex'));
+      assert.deepEqual(programFrames(bytes).map((f) => Buffer.from(f).toString('hex')), frames.map((f) => f.toString('hex')), name);
+      if (frames.length) assert.deepEqual(bundleFrames(frames).map((b) => Buffer.from(b).toString('hex')), [hex], name);
+    }
+  });
+
+  test('split at gaps, epochs, jumping clocks and the size limit', () => {
+    const slots = (...list: number[]) => list.map((s) => frame(s, 1, 90, true));
+    assert.deepEqual(carried(bundleFrames(slots(1, 2, 4, 5, 6, 9))), [[1, 2], [4, 5, 6], [9]]);
+    assert.deepEqual(carried(bundleFrames(slots(...Array(10).keys()))), [[0, 1, 2, 3, 4, 5, 6, 7], [8, 9]]);
+    assert.equal(bundleFrames([frame(1, 1, 90, true), frame(2, 2, 90, true)]).length, 2);
+    assert.equal(bundleFrames([frame(1), frame(2)]).length, 2, 'both captured at 0');
+    const large = bundleFrames([1, 2, 3, 4, 5].map((s) => frame(s, 1, 380, true)));
+    assert.deepEqual(carried(large), [[1, 2, 3], [4, 5]]);
+    assert.ok(large.every(({ byteLength }) => byteLength <= MAX_BUNDLE_BYTES));
+    assert.deepEqual(bundleFrames([]), []);
+  });
+});
 
 describe('datagram relay', () => {
   function relay() {
@@ -151,6 +180,41 @@ describe('datagram relay', () => {
     assert.equal(core.repairedFrames, 110);
   });
 
+  test('sends each speaker the bundles or the half it asked for', () => {
+    const { state, core, activate } = relay();
+    const got = new Map<string, number[][]>();
+    const stream = (from: number, to: number) => {
+      got.clear();
+      for (let s = from; s <= to; s++) {
+        state.held.hold(BigInt(s), frame(s, 1, 90, true));
+        const made = new Map<string, Uint8Array[]>();
+        for (const peer of ['near', 'far', 'left', 'right', 'new']) got.set(peer, [...got.get(peer) ?? [], ...carried(core.due(peer, state.held, made))]);
+      }
+      return got;
+    };
+    // Their order of joining staggers `far` by one slot.
+    for (const [i, peer] of ['near', 'far', 'left', 'right'].entries()) activate(core.register(peer), { ...speaker, port: 40_000 + i });
+    core.deliver('far', { framesPerDatagram: 4 });
+    core.deliver('left', { framesPerDatagram: 4, half: 0 });
+    core.deliver('right', { framesPerDatagram: 8, half: 1 });
+    stream(0, 15);
+    assert.deepEqual(got.get('near'), Array.from({ length: 16 }, (_, s) => [s]));
+    assert.deepEqual(got.get('new'), got.get('near'), 'without a registration');
+    assert.deepEqual(got.get('far'), [[0, 1, 2], [3, 4, 5, 6], [7, 8, 9, 10], [11, 12, 13, 14]]);
+    assert.deepEqual(got.get('left'), [[0, 1, 2, 3], [4, 5, 6, 7]]);
+    assert.deepEqual(got.get('right'), [[8, 9, 10, 11, 12, 13, 14, 15]]);
+
+    // Changing over loses nothing, and what a dead path had pending goes over the connection.
+    core.deliver('far', { framesPerDatagram: 1 });
+    assert.deepEqual(stream(16, 17).get('far'), [[15, 16], [17]].flatMap((group) => group.map((s) => [s])));
+    core.deliver('far', { framesPerDatagram: 8 });
+    stream(18, 20);
+    assert.deepEqual(carried(core.resume('far', state.held, 16n)), [[16, 17, 18, 19, 20]]);
+    assert.deepEqual(stream(21, 22).get('far'), [[21, 22]]);
+    core.close('left');
+    assert.deepEqual(stream(23, 31).get('left'), [[20, 21, 22, 23, 24, 25], [26, 27, 28, 29]], 'all of it without a path');
+  });
+
   test('held frames stay bounded across capture gaps and late arrivals', () => {
     const held = new HeldFrames(1);
     held.hold(5n, frame(5));
@@ -252,10 +316,23 @@ describe('helper over UDP', () => {
     assert.deepEqual(repaired.map(sequenceOf), [1, 3]);
     const health = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as Message;
     assert.deepEqual([health.datagramPeers, health.repairedFrames], [1, 2]);
+    assert.equal(near.joined.datagrams.bundles, true);
+    const bundled = once(socket, 'message');
+    for (const wrong of [{ framesPerDatagram: 3 }, { framesPerDatagram: 2, half: 2 }]) {
+      near.peer.send({ type: 'program.delivery', ...wrong });
+      assert.equal((await near.peer.type('error')).code, 'bad_message');
+    }
+    near.peer.send({ type: 'program.delivery', framesPerDatagram: 2 });
+    near.peer.send({ type: 'clock.probe', t0: 1 });
+    await near.peer.type('clock.reply');
+    for (let s = 6; s < 8; s++) host.socket.send(frame(s, 1, 90, true));
+    const [first] = await bundled as [Buffer];
+    assert.deepEqual(programFrames(first).map(sequenceOf), [6, 7]);
+    for (const s of [6, 7]) assert.equal(sequenceOf(new Uint8Array(await tcp.peer.binary())), s);
     near.peer.send({ type: 'session.leave' });
     await near.peer.type('session.left');
-    host.socket.send(frame(5));
-    assert.equal(sequenceOf(new Uint8Array(await tcp.peer.binary())), 5);
+    host.socket.send(frame(8));
+    assert.equal(sequenceOf(new Uint8Array(await tcp.peer.binary())), 8);
     assert.equal(program.at(-1), 3, 'a speaker that left receives nothing more');
     assert.equal(server.sessions()[0]!.members.length, 2);
   });

@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
  * what to send. This class owns the two sockets and the playback worker, on one thread. Each socket has a reading
  * thread, which also dates what arrives.
  */
-internal class PartyConnection(private val helper: HelperLink) : Closeable {
+internal class PartyConnection(private val helper: HelperLink, private val radio: NeighbourRadio? = null) : Closeable {
     private class Player(val stream: ProgramStream, val worker: ProgramPlaybackWorker)
 
     private val thread = HandlerThread("projx-party", Process.THREAD_PRIORITY_URGENT_AUDIO).apply { start() }
@@ -36,6 +36,7 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
     private var player: Player? = null
     private var status: ProgramPlaybackStatus? = null
     private var ticks = 0
+    private val neighbours = mutableSetOf<String>()
     private var joining: ((String?) -> Unit)? = null
 
     /** Joins a party and stays in it, reconnecting when the network drops. [done] gets an error code if it cannot. */
@@ -44,6 +45,10 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
             if (SpeakerSession.start(sessionCode, usesLanReference = true) == null) return@post done("invalid_params")
             leaveNow()
             joining = done
+            radio?.start { event ->
+                val now = System.nanoTime()
+                handler.post { follow(event, now) }
+            }
             connect(sessionCode)
         }
     }
@@ -72,12 +77,14 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
         if (socket != null && message != null) send(socket, message)
         disconnect()
         link = null
+        radio?.stop()
+        neighbours.clear()
         finishJoining("cancelled")
     }
 
     private fun connect(sessionCode: String) {
         val session = SpeakerSession.start(sessionCode, usesLanReference = true) ?: return
-        link = PartyLink(session, helper.stageNanos)
+        link = PartyLink(session, helper.stageNanos).also { neighbours.forEach(it::connectNeighbour) }
         val current = Any()
         attempt = current
         thread(name = "projx-control") {
@@ -113,10 +120,21 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
                 } catch (_: JSONException) {
                     return
                 }
-                perform(link.receiveControl(fields, now), now)
+                perform(link.receiveControl(fields, now))
                 followSession(link)
             }
-            is HelperSocket.Message.Binary -> perform(link.receiveFrame(message.bytes, now), now)
+            is HelperSocket.Message.Binary -> perform(link.receiveFrame(message.bytes, now))
+        }
+    }
+
+    private fun follow(event: NeighbourEvent, now: Long) {
+        when (event) {
+            is NeighbourEvent.Connected -> if (neighbours.add(event.id)) link?.connectNeighbour(event.id)
+            is NeighbourEvent.Disconnected -> {
+                neighbours.remove(event.id)
+                link?.disconnectNeighbour(event.id)
+            }
+            is NeighbourEvent.Received -> link?.let { perform(it.receiveNeighbour(event.message, event.from, now)) }
         }
     }
 
@@ -135,7 +153,7 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
         if (player?.stream !== session.programStream) stopPlayer()
     }
 
-    private fun perform(effects: List<PartyLink.Effect>, now: Long) {
+    private fun perform(effects: List<PartyLink.Effect>) {
         for (effect in effects) {
             when (effect) {
                 is PartyLink.Effect.Control -> control?.let { send(it, effect.message) }
@@ -147,7 +165,11 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
                     } catch (_: IOException) {
                     }
                 }
-                is PartyLink.Effect.Play -> workerFor(effect.stream, effect.sequence)?.offer(effect.frame, now, effect.clock)
+                is PartyLink.Effect.Neighbour -> radio?.send(effect.message, effect.id)
+                is PartyLink.Effect.Play -> {
+                    val arrival = effect.arrival
+                    workerFor(effect.stream, arrival.sequence)?.offer(arrival.frame, arrival.atNanos, effect.clock)
+                }
             }
         }
     }
@@ -174,7 +196,7 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
                 }
                 val now = System.nanoTime()
                 val bytes = packet.data.copyOf(packet.length)
-                onAttempt(current) { link?.let { perform(it.receiveDatagram(bytes, now), now) } }
+                onAttempt(current) { link?.let { perform(it.receiveDatagram(bytes, now)) } }
             }
         }
     }
@@ -192,7 +214,7 @@ internal class PartyConnection(private val helper: HelperLink) : Closeable {
     private fun tick(current: Any) {
         val link = link ?: return
         val now = System.nanoTime()
-        perform(link.tick(now, status?.minimumDelayNanos), now)
+        perform(link.tick(now, status?.minimumDelayNanos) { radio?.room(it) ?: 0 })
         ticks++
         if (ticks % FOLLOW_TICKS == 0) player?.let { player ->
             val clock = link.clock(now)

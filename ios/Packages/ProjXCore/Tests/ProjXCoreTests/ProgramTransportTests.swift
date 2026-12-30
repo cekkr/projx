@@ -11,7 +11,7 @@ private final class Phone {
     func isActive(atNanos now: Int64) -> Bool { transport.isActive(atNanos: now) }
     func probe(atNanos now: Int64) -> Data? { transport.probe(atNanos: now) }
     func receive(_ datagram: Data, atNanos now: Int64) -> ProgramTransport.Event? { transport.receive(datagram, atNanos: now) }
-    func receiveProgram(_ datagram: Data, atNanos now: Int64) -> Bool { transport.receiveProgram(datagram, atNanos: now) }
+    func receiveProgram(_ datagram: Data, atNanos now: Int64) -> [ProgramArrival] { transport.receiveProgram(datagram, atNanos: now) }
     func fallBack(atNanos now: Int64) -> ProgramTransport.Fallback? { transport.fallBack(atNanos: now) }
     func repairRequest(atNanos now: Int64) -> Data? { transport.repairRequest(atNanos: now) }
     func repairDeadlineNanos(sequence: Int64, clock: ClockEstimate?) -> Int64? { transport.repairDeadlineNanos(sequence: sequence, clock: clock) }
@@ -93,9 +93,9 @@ struct ProgramTransportTests {
         #expect(transport.receive(frame(epoch: 3, sequence: 10), atNanos: 0) == nil, "nothing is announced")
         let stream = try #require(ProgramStream.parse(["epoch": 3, "firstSequence": "0", "opusHead": "4f707573486561640101380180bb0000000000"]))
         transport.follow(stream)
-        #expect(transport.receive(frame(epoch: 3, sequence: 10), atNanos: 0) == .program(frame(epoch: 3, sequence: 10)))
+        #expect(transport.receive(frame(epoch: 3, sequence: 10), atNanos: 0) == .program([arrival(10, atNanos: 0)]))
         #expect(transport.receive(frame(epoch: 2, sequence: 11), atNanos: 0) == nil)
-        #expect(transport.receiveProgram(frame(epoch: 3, sequence: 12), atNanos: 20 * Self.ms))
+        #expect(transport.receiveProgram(frame(epoch: 3, sequence: 12), atNanos: 20 * Self.ms) == [arrival(12, atNanos: 20 * Self.ms)])
         #expect(transport.repairRequest(atNanos: 40 * Self.ms) == nil, "the path is not open")
 
         _ = transport.probe(atNanos: 40 * Self.ms)
@@ -114,6 +114,53 @@ struct ProgramTransportTests {
         transport.follow(nil)
         #expect(transport.repairRequest(atNanos: 400 * Self.ms) == nil)
         #expect(transport.repairDeadlineNanos(sequence: 12, clock: clock) == nil)
+    }
+
+    @Test func datesBundledFramesAsIfTheyHadBeenSentAtOnce() throws {
+        let transport = Phone(token: token)
+        transport.follow(try #require(ProgramStream.parse(["epoch": 3, "firstSequence": "0", "opusHead": "4f707573486561640101380180bb0000000000"])))
+        let bundle = { (sequences: ClosedRange<Int64>) in ProgramBundle.pack(sequences.map { frame(epoch: 3, sequence: $0) })[0] }
+        #expect(transport.receive(bundle(0...3), atNanos: 45 * Self.ms)
+            == .program((0...3).map { arrival($0, atNanos: (15 + 10 * $0) * Self.ms) }))
+        _ = transport.receive(bundle(8...11), atNanos: 125 * Self.ms)
+        // Repaired frames did not wait for a bundle.
+        #expect(transport.receive(bundle(4...7), atNanos: 150 * Self.ms) == .program((4...7).map { arrival($0, atNanos: 150 * Self.ms) }))
+        #expect(transport.receive(ProgramBundle.pack([frame(epoch: 2, sequence: 12), frame(epoch: 2, sequence: 13)])[0], atNanos: 0) == nil)
+    }
+
+    @Test func sharedBundleVectors() throws {
+        for fields in try vectors("program-bundle-vectors.tsv") {
+            let frames = fields[2] == "-" ? [] : fields[2].split(separator: ",").map { bytes($0) }, context = Comment(rawValue: String(fields[0]))
+            #expect(ProgramBundle.unpack(bytes(fields[1])) == frames, context)
+            if !frames.isEmpty { #expect(ProgramBundle.pack(frames) == [bytes(fields[1])], context) }
+        }
+    }
+
+    @Test func splitsBundlesAtGapsAndEpochsAndTheSizeLimit() {
+        func sizes(_ sequences: [Int64], payload: Int = 1) -> [Int] {
+            ProgramBundle.pack(sequences.map { frame(epoch: 3, sequence: $0) + Data(count: payload - 1) }).map { ProgramBundle.unpack($0).count }
+        }
+        #expect(sizes([1, 2, 4, 5, 6, 9]) == [2, 3, 1])
+        #expect(sizes(Array(0..<10)) == [8, 2])
+        #expect(sizes([1, 2, 3, 4, 5], payload: 380) == [3, 2])
+        #expect(sizes([]) == [])
+        #expect(ProgramBundle.pack([frame(epoch: 3, sequence: 1), frame(epoch: 4, sequence: 2)]).count == 2)
+    }
+
+    @Test func givesANeighbourLongerBeforeAskingTheHelper() {
+        var repair = ProgramRepair()
+        repair.receive(sequence: 6, captureReferenceNanos: 0, atNanos: 0)
+        repair.receive(sequence: 9, captureReferenceNanos: 0, atNanos: 0)
+        let fromNeighbour = { (sequence: Int64) in sequence >= 8 }
+        #expect(repair.request(atNanos: 5 * Self.ms, roundTripNanos: 0, fromNeighbour: fromNeighbour)?.missing == 1)
+        #expect(repair.lateNeighbourSlots == 0)
+        #expect(repair.request(atNanos: 6 * Self.ms, roundTripNanos: 0, fromNeighbour: fromNeighbour) == nil)
+        repair.receive(sequence: 7, captureReferenceNanos: 0, atNanos: 50 * Self.ms)
+        #expect(repair.request(atNanos: 99 * Self.ms, roundTripNanos: 0, fromNeighbour: fromNeighbour) == nil)
+        #expect(repair.request(atNanos: 100 * Self.ms, roundTripNanos: 0, fromNeighbour: fromNeighbour)?.firstSequence == 8)
+        #expect(repair.lateNeighbourSlots == 1)
+        #expect(repair.request(atNanos: 120 * Self.ms, roundTripNanos: 0, fromNeighbour: fromNeighbour)?.firstSequence == 8)
+        #expect(repair.lateNeighbourSlots == 1)
     }
 
     @Test func fallsBackWhenAnOpenPathGoesSilent() throws {
@@ -137,7 +184,8 @@ struct ProgramTransportTests {
 
     @Test func validatesTheHelpersOffer() {
         let hex = "000102030405060708090a0b0c0d0e0f"
-        #expect(DatagramOffer.parse(["port": 8_787, "token": hex]) == DatagramOffer(port: 8_787, token: token))
+        #expect(DatagramOffer.parse(["port": 8_787, "token": hex]) == DatagramOffer(port: 8_787, token: token, bundles: false))
+        #expect(DatagramOffer.parse(["port": 8_787, "token": hex, "bundles": true])?.bundles == true)
         let bad: [[String: Any]] = [
             ["port": 0, "token": hex], ["port": 65_536, "token": hex], ["port": 1.5, "token": hex], ["port": 1],
             ["port": 1, "token": String(hex.dropLast())], ["port": 1, "token": hex.uppercased()],
@@ -150,6 +198,10 @@ struct ProgramTransportTests {
         var data = bytes("50585101")
         for value in [UInt64(bitPattern: t0), 1_000, 1_010, cookie] { withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) } }
         return data
+    }
+
+    private func arrival(_ sequence: Int64, atNanos: Int64) -> ProgramArrival {
+        ProgramArrival(frame: frame(epoch: 3, sequence: sequence), sequence: sequence, atNanos: atNanos)
     }
 
     /// Slot `sequence` is captured at 10 ms times its number.

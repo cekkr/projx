@@ -9,6 +9,7 @@
     "./config": "./src/config.ts",
     "./datagrams": "./src/datagrams.ts",
     "./planner-worker": "./src/planner-worker.ts",
+    "./program": "./src/program.ts",
     "./protocol": "./src/protocol.ts",
     "./spatial": "./src/spatial/index.ts"
   },

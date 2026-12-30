@@ -1,5 +1,6 @@
 // Helper wire protocol, version 0. Normative description: docs/PROTOCOL.md §6 (and §9 for acoustic.*).
 
+import type { ProgramDelivery } from './datagrams.ts';
 import {
   parseAcousticAck,
   parseAcousticReport,
@@ -39,6 +40,7 @@ export type ClientMessage =
   | { type: 'relay'; to: string; payload: Record<string, unknown> }
   | ({ type: 'program.stream' } & ProgramStream)
   | { type: 'program.fallback'; from?: string }
+  | ({ type: 'program.delivery' } & ProgramDelivery)
   | ({ type: 'acoustic.report' } & AcousticReport)
   | ({ type: 'acoustic.ack' } & AcousticAck)
   | ({ type: 'acoustic.plan'; to: string } & SpeakerPlan)
@@ -68,6 +70,8 @@ export interface DatagramOffer {
   port: number;
   /** 16 random bytes in hex. */
   token: string;
+  /** The helper packs frames into bundles for a speaker that asks with `program.delivery`. */
+  bundles: true;
 }
 
 export type ServerMessage =
@@ -154,6 +158,12 @@ export function parseClientMessage(text: string): ParseResult {
     case 'program.fallback': {
       if (value.from === undefined) return ok({ type: 'program.fallback' });
       return isSequence(value.from) ? ok({ type: 'program.fallback', from: value.from }) : fail('bad_message', 'from must be a frame sequence');
+    }
+    case 'program.delivery': {
+      const { framesPerDatagram: frames, half } = value;
+      if (frames !== 1 && frames !== 2 && frames !== 4 && frames !== 8) return fail('bad_message', 'framesPerDatagram must be 1, 2, 4 or 8');
+      if (half !== undefined && half !== 0 && half !== 1) return fail('bad_message', 'half must be 0 or 1');
+      return ok({ type: 'program.delivery', framesPerDatagram: frames, ...(half === undefined ? {} : { half }) });
     }
     case 'acoustic.report': {
       const report = parseAcousticReport(value);

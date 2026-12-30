@@ -8,15 +8,12 @@ class ProgramRelayBuffer private constructor(
     val stream: ProgramStream,
     private val frames: ProgramFrameBuffer<Receipt>,
 ) {
-    private class Receipt(val datagram: ByteArray, val repairReadyLocalNanos: Long?)
+    private class Receipt(val datagram: ByteArray, val arrivalLocalNanos: Long)
 
     fun offer(datagram: ByteArray, arrivalLocalNanos: Long): Boolean {
         val frame = ProgramDatagram.parse(datagram) ?: return false
         if (frame.epoch != stream.epoch) return false
-        val ready = if (arrivalLocalNanos <= Long.MAX_VALUE - REPAIR_AFTER_NANOS) {
-            arrivalLocalNanos + REPAIR_AFTER_NANOS
-        } else null
-        return frames.offer(frame.sequence, Receipt(datagram.copyOf(), ready))
+        return frames.offer(frame.sequence, Receipt(datagram.copyOf(), arrivalLocalNanos))
     }
 
     fun advanceWindow(startingAt: Long): Boolean = frames.advance(to = startingAt)
@@ -35,12 +32,14 @@ class ProgramRelayBuffer private constructor(
         ProgramHaveMap.create(stream.epoch, first, availableSequences())
     }
 
-    /** Called only for a neighbour that still needs this sequence. */
-    fun repairDatagram(sequence: Long, nowLocalNanos: Long, sendBeforeLocalNanos: Long): ByteArray? {
+    /** Called only for a neighbour that still needs this sequence. [afterNanos] counts from the frame's receipt. */
+    fun repairDatagram(
+        sequence: Long, nowLocalNanos: Long, sendBeforeLocalNanos: Long, afterNanos: Long = REPAIR_AFTER_NANOS,
+    ): ByteArray? {
         if (nowLocalNanos >= sendBeforeLocalNanos) return null
         val receipt = frames.packet(at = sequence) ?: return null
-        val ready = receipt.repairReadyLocalNanos ?: return null
-        return if (nowLocalNanos >= ready) receipt.datagram.copyOf() else null
+        if (receipt.arrivalLocalNanos > Long.MAX_VALUE - afterNanos) return null
+        return if (nowLocalNanos >= receipt.arrivalLocalNanos + afterNanos) receipt.datagram.copyOf() else null
     }
 
     companion object {

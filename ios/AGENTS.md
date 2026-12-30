@@ -104,7 +104,11 @@ The debug clip uses a mono `AVAudioPCMBuffer` at 48 kHz, played by an `AVAudioPl
 
 ### [`ProjX/PartyConnection.swift`](ProjX/PartyConnection.swift)
 
-`PartyConnection` connects a debug build to a party's LAN helper ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) and plays its program. `PartyLink` decides what to send. This class owns the two sockets and the playback worker: Network framework, on one serial queue. The helper's pings arrive as messages without data. Treating them as a lost connection made the app rejoin every 30 s. It joins again 2 s after losing the connection. No automated tests. The iOS file also runs in the simulator's [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
+`PartyConnection` connects a debug build to a party's LAN helper ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)) and plays its program. `PartyLink` decides what to send. This class owns the two sockets and the playback worker: Network framework, on one serial queue. The helper's pings arrive as messages without data. Treating them as a lost connection made the app rejoin every 30 s. It joins again 2 s after losing the connection. It takes an optional `NeighbourRadio`, which the app does not give it yet. No automated tests. The iOS file also runs in the simulator's [transport experiment](../simulator/TRANSPORT_EXPERIMENTS.md).
+
+### [`ProjX/NeighbourRadio.swift`](ProjX/NeighbourRadio.swift)
+
+The interface a Bluetooth adapter has to implement for `PartyConnection`: start, stop, send a whole message, and say how many bytes a link takes now. It reports links and messages as `NeighbourEvent`. No adapter exists; the transport experiment implements one over a simulated link.
 
 ### [`ProjX/ProgramPlaybackWorker.swift`](ProjX/ProgramPlaybackWorker.swift)
 
@@ -157,9 +161,17 @@ While joined it accepts a validated `program.stream` descriptor when its epoch i
 
 `ProgramTransport` is the speaker's side of the datagram path ([§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)): probes, cookies, whether the path is open, the fallback after half a second of silence, and the repair requests of `ProgramRepair`, which also gives each slot's repair deadline. No sockets: it takes and returns bytes. [`ProgramTransportTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/ProgramTransportTests.swift) runs the [wire](../docs/datagram-path-vectors.tsv) and [repair](../docs/program-repair-vectors.tsv) vectors.
 
+### [`Packages/ProjXCore/Sources/ProjXCore/ProgramBundle.swift`](Packages/ProjXCore/Sources/ProjXCore/ProgramBundle.swift)
+
+Unpacks a bundle into its original program datagrams, and packs consecutive ones for a neighbour ([§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds)). `ProgramArrival` is one frame with its sequence and the time it counts as received. `ProgramTransportTests.swift` runs the [shared vectors](../docs/program-bundle-vectors.tsv).
+
+### [`Packages/ProjXCore/Sources/ProjXCore/NeighbourExchange.swift`](Packages/ProjXCore/Sources/ProjXCore/NeighbourExchange.swift)
+
+Trades program frames with Bluetooth neighbours ([§10.9](../docs/PROTOCOL.md#109-sharing-the-stream-with-a-neighbour--implemented-in-the-cores-no-bluetooth-radio-yet)): standings and have-maps, pairing, the two halves, and frames for a neighbour that is cut off. No radio: it takes and returns bytes for each neighbour, and the caller says how much a link takes. [`NeighbourExchangeTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/NeighbourExchangeTests.swift) runs the [standing vectors](../docs/neighbour-standing-vectors.tsv) and pairs, third parties, lost links and slow links in memory.
+
 ### [`Packages/ProjXCore/Sources/ProjXCore/PartyLink.swift`](Packages/ProjXCore/Sources/ProjXCore/PartyLink.swift)
 
-`PartyLink` joins `SpeakerSession`, `ProgramTransport` and the delivery reports of §10.2 into one party connection. Give it what arrives and call `tick` every few milliseconds, then perform the effects it returns: send a control message, open datagrams, send a datagram, play a frame. `snapshot` builds the bridge's `joined` object. Tests: [`PartyLinkTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PartyLinkTests.swift).
+`PartyLink` joins `SpeakerSession`, `ProgramTransport` and the delivery reports of §10.2 into one party connection. Give it what arrives and call `tick` every few milliseconds, then perform the effects it returns: send a control message, open datagrams, send a datagram, play a frame, send a message to a neighbour. It also chooses the bundle size from the slack between plan and delivery, and starts and ends sharing. `snapshot` builds the bridge's `joined` object. Tests: [`PartyLinkTests.swift`](Packages/ProjXCore/Tests/ProjXCoreTests/PartyLinkTests.swift).
 
 ### [`Packages/ProjXCore/Sources/ProjXCore/HelperLink.swift`](Packages/ProjXCore/Sources/ProjXCore/HelperLink.swift)
 
@@ -312,7 +324,7 @@ The transport registers links for one stream epoch and synchronously enqueues el
 Run from the repository root.
 
 ```sh
-# Core tests on macOS (verified 2026-12-30: 26 suites, 140 tests pass)
+# Core tests on macOS (verified 2026-12-30: 27 suites, 153 tests pass)
 swift test --package-path ios/Packages/ProjXCore
 
 # Validate a hand-edited project file
@@ -377,7 +389,7 @@ Ordered by what the simulator's festival showed ([`simulator/RESULTS.md`](../sim
 2. **The helper client.** `PartyConnection` does it in debug builds ([`BRIDGE.md` §6](../docs/BRIDGE.md#6-development-a-live-helper-debug-builds-only)). Release builds need discovery (step 1), the network permissions and the app lifecycle: reset the clock on wake, and keep playing in the background.
 3. **Playback on phones.** The program arrives and plays through [§10.8](../docs/PROTOCOL.md#108-the-program-over-the-lan--implemented-phones-debug-builds) on this Mac, the iOS Simulator and the Android emulator. Run it on phones over real Wi-Fi. Measure the route's acoustic latency and the clock residuals on phones, then listen to it.
 4. **Datagrams, not TCP, for the program.** TCP froze 15.0 s per phone-minute at the drop against 0.74 s for datagrams over the Bluetooth mesh ([`simulator/RESULTS.md`](../simulator/RESULTS.md)); on the LAN they are UDP (§10.8). The transport over the internet is an open decision (root Known Gaps), and any library needs approval.
-5. **The Bluetooth mesh (§10.4).** Connect party-scoped links to `ProgramMesh` and measure inventory cadence, repair deadlines and hop limits. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension. Add feeder election and the DJ laptop's booth seed after validating repairs.
+5. **The Bluetooth mesh (§10.4).** Implement `NeighbourRadio` with party-scoped links: the exchange behind it ([§10.9](../docs/PROTOCOL.md#109-sharing-the-stream-with-a-neighbour--implemented-in-the-cores-no-bluetooth-radio-yet)) runs over simulated ones. Then measure inventory cadence, repair deadlines and hop limits. Evaluate CoreBluetooth L2CAP channels using the [mesh references](../AGENTS.md#bluetooth-mesh-references). Request `NSBluetoothAlwaysUsageDescription` with the feature and measure background suspension. Add feeder election and the DJ laptop's booth seed after validating repairs.
 6. **Passive calibration (§7).** Correlate existing program material against on-device microphone capture, pass measured timing and route data to the native estimators, and send derived values through `acoustic.report`. Read the output route kind from `AVAudioSession.currentRoute`. Dedicated acoustic test signals stay offline.
 7. **Host tests.** XCUITest cases that launch the debug build with the simulator link and check the player screen (the host glue still has no automated tests), including the edges fixed by hand (no white safe areas, light and dark).
 8. **iOS specifics.** `NSLocalNetworkUsageDescription` and Bonjour for LAN mode; the `audio` background mode for playback; App Transport Security needed no exception for the loopback simulator link, but a LAN or cloud helper needs TLS.

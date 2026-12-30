@@ -29,16 +29,23 @@ actor PartyConnection {
     private var status: ProgramPlaybackStatus?
     private var timer: (any DispatchSourceTimer)?
     private var ticks = 0
+    private let radio: (any NeighbourRadio)?
+    private var neighbours: Set<String> = []
     private var joining: [CheckedContinuation<String?, Never>] = []
 
-    init(helper: HelperLink) {
+    init(helper: HelperLink, radio: (any NeighbourRadio)? = nil) {
         self.helper = helper
+        self.radio = radio
     }
 
     /// Joins a party and stays in it, reconnecting when the network drops. Returns an error code if it cannot.
     func join(_ sessionCode: String) async -> String? {
         guard SpeakerSession(sessionCode: sessionCode, usesLanReference: true) != nil else { return "invalid_params" }
         leave()
+        radio?.start { [weak self] event in
+            guard let self else { return }
+            self.queue.async { self.assumeIsolated { $0.follow(event) } }
+        }
         connect(sessionCode)
         return await withCheckedContinuation { joining.append($0) }
     }
@@ -47,6 +54,8 @@ actor PartyConnection {
         if var session = link?.session, let message = session.leave() { send(message) }
         close()
         link = nil
+        radio?.stop()
+        neighbours = []
         finishJoining("cancelled")
     }
 
@@ -64,6 +73,7 @@ actor PartyConnection {
         guard let session = SpeakerSession(sessionCode: sessionCode, usesLanReference: true),
               let url = URL(string: "ws://\(helper.host):\(helper.port)/ws") else { return }
         link = PartyLink(session: session, stageNanos: helper.stageNanos)
+        for id in neighbours { link?.connectNeighbour(id) }
         let parameters = NWParameters.tcp
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = true
@@ -134,11 +144,25 @@ actor PartyConnection {
                 receiveDatagrams(connection)
             case .datagram(let data):
                 datagrams?.send(content: data, completion: .idempotent)
-            case let .play(frame, sequence, stream, estimate):
-                guard let worker = worker(for: stream, from: sequence) else { continue }
-                let now = clock.nowNanos()
-                worker.post { $0.offer(frame, arrivalLocalNanos: now, clockAtReceipt: estimate) }
+            case let .neighbour(id, message):
+                radio?.send(message, to: id)
+            case let .play(arrival, stream, estimate):
+                guard let worker = worker(for: stream, from: arrival.sequence) else { continue }
+                worker.post { $0.offer(arrival.frame, arrivalLocalNanos: arrival.atNanos, clockAtReceipt: estimate) }
             }
+        }
+    }
+
+    private func follow(_ event: NeighbourEvent) {
+        switch event {
+        case .connected(let id):
+            neighbours.insert(id)
+            link?.connectNeighbour(id)
+        case .disconnected(let id):
+            neighbours.remove(id)
+            link?.disconnectNeighbour(id)
+        case let .received(message, id):
+            perform(link?.receiveNeighbour(message, from: id, atNanos: clock.nowNanos()))
         }
     }
 
@@ -170,7 +194,7 @@ actor PartyConnection {
 
     private func step() {
         let now = clock.nowNanos()
-        perform(link?.tick(atNanos: now, minimumDelayNanos: status?.minimumDelayNanos))
+        perform(link?.tick(atNanos: now, minimumDelayNanos: status?.minimumDelayNanos) { [radio] in radio?.room(for: $0) ?? 0 })
         ticks += 1
         guard ticks % Self.followTicks == 0, let link, let player else { return }
         let plan = link.session.playablePlan, estimate = link.clock(atNanos: now)

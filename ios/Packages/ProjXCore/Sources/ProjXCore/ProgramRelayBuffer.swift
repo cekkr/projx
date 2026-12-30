@@ -7,7 +7,7 @@ public struct ProgramRelayBuffer: Sendable {
 
     private struct Receipt: Sendable {
         let datagram: Data
-        let repairReadyLocalNanos: Int64?
+        let arrivalLocalNanos: Int64
     }
 
     public let stream: ProgramStream
@@ -28,10 +28,9 @@ public struct ProgramRelayBuffer: Sendable {
     @discardableResult
     public mutating func offer(_ datagram: Data, arrivalLocalNanos: Int64) -> Bool {
         guard let frame = ProgramDatagram.parse(datagram), frame.epoch == stream.epoch else { return false }
-        let ready = arrivalLocalNanos.addingReportingOverflow(Self.repairAfterNanos)
         return frames.offer(sequence: frame.sequence, packet: Receipt(
             datagram: datagram.withUnsafeBytes { Data($0) },
-            repairReadyLocalNanos: ready.overflow ? nil : ready.partialValue
+            arrivalLocalNanos: arrivalLocalNanos
         ))
     }
 
@@ -55,11 +54,12 @@ public struct ProgramRelayBuffer: Sendable {
         return ProgramHaveMap(epoch: stream.epoch, firstSequence: first, held: availableSequences())
     }
 
-    /// Called only for a neighbour that still needs this sequence.
-    public func repairDatagram(sequence: Int64, nowLocalNanos: Int64, sendBeforeLocalNanos: Int64) -> Data? {
-        guard nowLocalNanos < sendBeforeLocalNanos, let receipt = frames.packet(at: sequence),
-              let ready = receipt.repairReadyLocalNanos, nowLocalNanos >= ready
-        else { return nil }
-        return receipt.datagram
+    /// Called only for a neighbour that still needs this sequence. `afterNanos` counts from the frame's receipt.
+    public func repairDatagram(
+        sequence: Int64, nowLocalNanos: Int64, sendBeforeLocalNanos: Int64, afterNanos: Int64 = repairAfterNanos
+    ) -> Data? {
+        guard nowLocalNanos < sendBeforeLocalNanos, let receipt = frames.packet(at: sequence) else { return nil }
+        let (ready, overflow) = receipt.arrivalLocalNanos.addingReportingOverflow(afterNanos)
+        return !overflow && nowLocalNanos >= ready ? receipt.datagram : nil
     }
 }

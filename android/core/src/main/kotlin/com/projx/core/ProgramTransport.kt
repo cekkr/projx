@@ -3,7 +3,12 @@ package com.projx.core
 import java.nio.ByteBuffer
 
 /** Where the helper takes this speaker's datagrams, and the secret that names the speaker there (`session.joined`). */
-class DatagramOffer private constructor(val port: Int, val token: ByteArray) {
+class DatagramOffer private constructor(
+    val port: Int,
+    val token: ByteArray,
+    /** Whether the helper takes `program.delivery`. */
+    val bundles: Boolean,
+) {
     companion object {
         const val TOKEN_BYTES = 16
         private val TOKEN = Regex("[0-9a-f]{32}")
@@ -12,10 +17,17 @@ class DatagramOffer private constructor(val port: Int, val token: ByteArray) {
             val fields = value as? Map<*, *> ?: return null
             val port = SpeakerPlan.jsonInteger(fields["port"])?.takeIf { it in 1..65_535 } ?: return null
             val hex = (fields["token"] as? String)?.takeIf(TOKEN::matches) ?: return null
-            return DatagramOffer(port.toInt(), ByteArray(TOKEN_BYTES) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() })
+            val token = ByteArray(TOKEN_BYTES) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+            return DatagramOffer(port.toInt(), token, bundles = fields["bundles"] == true)
         }
     }
 }
+
+/**
+ * A program frame, and when it was here. A frame that waited at the helper for its bundle to fill is dated as if it
+ * had been sent at once, because the speaker can have that at any time (§10.8).
+ */
+class ProgramArrival(val frame: ByteArray, val sequence: Long, val atNanos: Long)
 
 /**
  * The speaker's end of the program's datagram path (`docs/PROTOCOL.md` §10.8): probes that keep the path open and
@@ -28,7 +40,7 @@ class ProgramTransport(token: ByteArray) {
 
     sealed interface Event {
         data class Clock(val sample: ClockSample) : Event
-        class Program(val datagram: ByteArray) : Event
+        class Program(val arrivals: List<ProgramArrival>) : Event
     }
 
     private class Probe(val wireTimestamp: Long, val sent: Long, val cookie: Long)
@@ -44,6 +56,7 @@ class ProgramTransport(token: ByteArray) {
     private val pending = ArrayDeque<Probe>()
     private var lastConfirmed: Long? = null
     private var lastHeard = 0L
+    private var lastFromHelper: Long? = null
     private var roundTripNanos = 0L
     private var epoch: Long? = null
     private var repair = ProgramRepair()
@@ -74,9 +87,10 @@ class ProgramTransport(token: ByteArray) {
     /** Takes a datagram from the helper. Anything else is ignored. */
     fun receive(datagram: ByteArray, atNanos: Long): Event? {
         parseReply(datagram)?.let { return receiveReply(it, atNanos) }
-        if (!receiveProgram(datagram, atNanos)) return null
+        val arrivals = receiveProgram(datagram, atNanos)
+        if (arrivals.isEmpty()) return null
         lastHeard = atNanos
-        return Event.Program(datagram)
+        return Event.Program(arrivals)
     }
 
     /**
@@ -90,19 +104,39 @@ class ProgramTransport(token: ByteArray) {
         return Fallback(repair.firstWanted)
     }
 
-    /** Takes a program frame that came over either connection. False when it is not of the announced epoch. */
-    fun receiveProgram(datagram: ByteArray, atNanos: Long): Boolean {
-        val frame = ProgramDatagram.parse(datagram) ?: return false
-        if (frame.epoch != epoch) return false
-        repair.receive(frame.sequence, frame.captureReferenceNanos, atNanos)
-        return true
+    /** Whether the helper has been quiet, on both connections, for as long as two lost datagrams would explain. */
+    internal fun isStalled(atNanos: Long, datagramNanos: Long): Boolean =
+        lastFromHelper?.let { atNanos - it > maxOf(MIN_STALL_NANOS, 2 * datagramNanos + STALL_MARGIN_NANOS) } ?: false
+
+    /**
+     * Takes the program frames of a datagram or bundle that came from the helper, over either connection. Those of
+     * another epoch than the announced one are left out.
+     */
+    fun receiveProgram(datagram: ByteArray, atNanos: Long): List<ProgramArrival> {
+        val packets = ProgramBundle.unpack(datagram).mapNotNull { data -> ProgramDatagram.parse(data)?.let { data to it } }
+        val last = packets.lastOrNull()?.second ?: return emptyList()
+        if (last.epoch != epoch) return emptyList()
+        lastFromHelper = atNanos
+        return packets.map { (data, packet) ->
+            // A repaired frame did not wait.
+            val waited = if (repair.isMissing(packet.sequence)) 0 else (last.sequence - packet.sequence) * DeliveryWindowEstimator.FRAME_DURATION_NANOS
+            repair.receive(packet.sequence, packet.captureReferenceNanos, atNanos)
+            ProgramArrival(data, packet.sequence, atNanos - waited)
+        }
     }
 
+    /** Takes a frame a neighbour brought (§10.9). */
+    internal fun receiveFromNeighbour(packet: ProgramDatagram, atNanos: Long) {
+        if (packet.epoch == epoch) repair.receive(packet.sequence, packet.captureReferenceNanos, atNanos)
+    }
+
+    internal val lateNeighbourSlots get() = repair.lateNeighbourSlots
+
     /** The next request for missing frames, while the path is open. Call again until it returns null. */
-    fun repairRequest(atNanos: Long): ByteArray? {
+    fun repairRequest(atNanos: Long, fromNeighbour: (Long) -> Boolean = { false }): ByteArray? {
         val epoch = epoch
         if (!isActive(atNanos) || epoch == null) return null
-        val request = repair.request(atNanos, roundTripNanos) ?: return null
+        val request = repair.request(atNanos, roundTripNanos, fromNeighbour) ?: return null
         return encodeRepair(token, epoch, request.firstSequence, request.missing)
     }
 
@@ -124,6 +158,7 @@ class ProgramTransport(token: ByteArray) {
         }
         roundTripNanos = sample.roundTripNanos
         lastHeard = now
+        lastFromHelper = now
         return Event.Clock(sample)
     }
 
@@ -144,6 +179,8 @@ class ProgramTransport(token: ByteArray) {
 
         /** Two probes go unanswered and no frame comes for this long: the path is gone. */
         internal const val SILENCE_NANOS = 500_000_000L
+        private const val MIN_STALL_NANOS = 100_000_000L
+        private const val STALL_MARGIN_NANOS = 40_000_000L
         private const val MAX_PENDING_PROBES = 8
 
         internal fun encodeProbe(token: ByteArray, t0: Long, cookie: Long): ByteArray =

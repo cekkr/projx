@@ -133,6 +133,10 @@ class SpeakerSession private constructor(
     internal fun programFallback(from: Long?): Map<String, Any?> =
         mapOf("v" to PROTOCOL_VERSION, "type" to "program.fallback") + if (from != null) mapOf("from" to from.toString()) else emptyMap()
 
+    internal fun programDelivery(framesPerDatagram: Int, half: Long?): Map<String, Any?> =
+        mapOf("v" to PROTOCOL_VERSION, "type" to "program.delivery", "framesPerDatagram" to framesPerDatagram) +
+            if (half != null) mapOf("half" to half) else emptyMap()
+
     fun leave(): Map<String, Any?>? {
         val joined = phase == Phase.JOINED
         disconnect()
